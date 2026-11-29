@@ -359,3 +359,49 @@ SELF-REVIEW VERDICT: PASS
 - PR #145 CI at this point: `web-unit`, `toml-conformance`, `supply-chain-lint`, `regen` and `advisory-decay` are
   **pass**. `unit` and `integration` are pending. `license/cla` is pending, the standing state; see SELF-REVIEW.
   The merge request at deliver waits for `unit` and `integration` to go green.
+
+## SELF-VERIFY
+
+Contract = the approved runbook + the bead focus (Step 4 verification points 1–5), checked point by point.
+- **Tier A: every STALE audit claim has a fix in the diff; no unverified claim entered — YES.**
+  - S1: README "Twenty-eight", with both formulas in the table and Usage §4.
+  - S2: CHANGELOG `## Unreleased` for #143.
+  - S3: `af telemetry report` described as "per-step timing, tokens and list-price dollars", at both
+    occurrences.
+  - S4: the console Telemetry paragraph rewritten.
+  - S5: "Recording is off in a new factory, and `af install --agents` turns it on (add `--no-telemetry` to
+    keep it off)".
+  - S6: the Roadmap binaries bullet was removed and an Installation line added.
+  - Every command, count and URL in the diff is proved in GATE-3.
+- **Tier B: every draft operator-resolved; none self-approved — YES.**
+  - The Medium draft has `Decision: READY` from the operator's PR #145 review 6104650394 (OWNER,
+    2026-11-29T20:28:20Z).
+  - LinkedIn is **SKIP** by operator decision on #144 ("APPROVE + MEDIUM (no LinkedIn)"), so no draft was
+    written. The story gate is `Decision: APPROVE` (#144 comment 7261729465).
+- **Tier law: zero external posts by me — YES.**
+  - Every outward action was on GitHub surfaces the operator owns (Tier A): issues #144 and #146 (notify and
+    ack, both closed), PR #145, and the branch push.
+  - Nothing was posted to Medium, LinkedIn or any off-GitHub venue. Nothing was scheduled.
+  - The console's Sling form was opened for a screenshot only, and nothing was submitted.
+- **Voice law — YES (n/a for EDITED).** The draft was approved READY with no operator edits, so there are no
+  reconciliation changes to enumerate.
+  - The publishable copy (paste vehicle body) has zero em dashes and uses spaced hyphens. The only `—` in
+    the .md are inside the two `[FIGURE: …]` agent notes, which are replaced by images.
+  - The body has no "proud / favorite / honest about / worth saying / limitation / gotcha" wording, and no
+    operator-facing diagnostic commands.
+- **Privacy mode: the diff matches the declared mode — YES.** `Privacy-Decision: COMMITTED`.
+  `git diff --stat origin/main...HEAD` shows the 7 `.marketing/cycle-af-b6091b1a-*` artifacts alongside
+  README.md and CHANGELOG.md.
+- **Bead focus, told positively — YES.** The flagship is the two new agents. The copy leads with the commands
+  typed and the outcome (a reviewed plan → a pull request) and claims no run result. No limits set piece.
+- **Branch → PR, operator merges, no push to `main` — YES so far.** All work is on `af/marketing-cycle-2380b5`
+  → PR #145. Merge belongs to the operator at deliver.
+
+Deviations (justified):
+1. No short-form draft, although Phase 4 asks for one. The operator chose Medium only *before* drafting
+   (#144). Drafting a piece he had already declined would be invented work.
+2. The README `--no-telemetry` / "turns it on" sentence states a behaviour, not a limitation. It is Tier A
+   precision (runbook "Honesty": never overclaim), not Tier B copy, so the 2026-11-01 no-gotchas rule for
+   public social copy does not apply to it.
+
+SELF-VERIFY VERDICT: PASS
