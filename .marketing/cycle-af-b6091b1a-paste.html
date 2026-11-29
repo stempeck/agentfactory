@@ -6,7 +6,8 @@
      Title (type into Medium's title):   I hand my agent factory a reviewed plan. It hands me back a pull request.
      Subtitle (small-T style; also Google's meta description):
        Two new autonomous agents for Claude Code build a reviewed plan phase by phase, into a pull request - multi-agent orchestration with agentfactory.
-     Images load from the relative src beside this file (.marketing/). The repo link is stable; there is no
+     Images load from their live URLs on the v0.6.0 tag (refreshed at Phase 5), so the paste carries https
+     image sources Medium can fetch, wherever this file is opened. The repo link is stable; there is no
      not-yet-live URL in this piece. Regenerable; deleted at Phase 6. -->
 <style>body{max-width:720px;margin:40px auto;font:18px/1.6 Georgia,serif;color:#222}pre{background:#f4f4f4;padding:12px;overflow:auto;font-size:14px}code{font-family:Menlo,monospace;font-size:.9em}img{max-width:100%}</style>
 </head><body>
@@ -23,7 +24,7 @@ af sling --agent rapid-soldesign-engineer "&lt;plan PR URL&gt;"</code></pre>
 
 <p>Give it the pull request that carries the plan (or the issue that PR closes, or the plan file itself) and it runs the phases in order. Each phase gets TWO fresh factory agents - <code>design-phase-impl</code> cuts that phase into a spec, and <code>fable-implement</code> builds it. They are real agents with their own identity, their own steps, their own quality gate, mail and crash recovery - not a sub-prompt inside one long session that slowly fills up.</p>
 
-<img src="cycle-af-b6091b1a-diagram.png" alt="From a reviewed plan to a pull request: rapid-soldesign-plan, then rapid-soldesign-engineer running design-phase-impl and fable-implement for each phase behind a make build and make test gate, finishing on green CI">
+<img src="https://raw.githubusercontent.com/stempeck/agentfactory/v0.6.0/.marketing/cycle-af-b6091b1a-diagram.png" alt="From a reviewed plan to a pull request: rapid-soldesign-plan, then rapid-soldesign-engineer running design-phase-impl and fable-implement for each phase behind a make build and make test gate, finishing on green CI">
 
 <p>Between phases there's no judgment call. A script drives the loop, and a phase has to pass <code>make build &amp;&amp; make test</code> before the next one starts. Progress gets committed to the pull request (<code>engineering-progress.md</code>), so an interrupted run picks up at the first phase that isn't done - not phase 1, and not "where was I?".</p>
 
@@ -46,7 +47,7 @@ af sling --agent fable-implement "&lt;plan PR URL&gt;"      # build it, on the s
 
 <p>Both agents show up in the web console like every other agent. Pick <code>rapid-soldesign-engineer</code> on the Sling screen and the form already has <code>design-phase-impl</code> and <code>fable-implement</code> filled in - paste the plan's pull request URL and sling it.</p>
 
-<img src="cycle-af-b6091b1a-screen-sling.png" alt="The agentfactory web console Sling screen with rapid-soldesign-engineer selected and design-phase-impl and fable-implement already filled in">
+<img src="https://raw.githubusercontent.com/stempeck/agentfactory/v0.6.0/.marketing/cycle-af-b6091b1a-screen-sling.png" alt="The agentfactory web console Sling screen with rapid-soldesign-engineer selected and design-phase-impl and fable-implement already filled in">
 
 <p>And if you'd rather label an issue than dispatch anything, the factory's dispatch config now carries a <code>feature-workflow</code> chain = plan, then engineer, then <code>fable-review</code>, then <code>fable-increment</code> on the review comments. New factories are seeded with it, ready to point at your repo.</p>
 
