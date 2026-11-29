@@ -303,3 +303,16 @@ GATE-3 VERDICT: PASS
     markdown appears outside `pre`.
   - The only non-code-looking match was the shell comment `# review the plan` inside a code block.
   - The repo link is stable, so there is no not-yet-live URL to placeholder.
+
+## GATE 4 — HOLD for operator draft approval
+
+- The Medium draft ends with the Operator Decision form, untouched (`Decision: ______`). There is no LinkedIn
+  draft (SKIP per #144).
+- Review surface per runbook §0: the branch `af/marketing-cycle-2380b5` was pushed, and PR
+  https://github.com/stempeck/agentfactory/pull/145 was opened with the full Medium draft and both figures
+  inline in its description (images via `blob/…?raw=true` on the branch). The Tier A summary and the
+  READY / EDITED / SKIP instructions are in the same PR. Notify issue: https://github.com/stempeck/agentfactory/issues/146.
+- Gate id: `af-1b234ebd` (the step's own bead id).
+- **HOLDING.** `af done --phase-complete --gate af-1b234ebd` is not run until the operator's keyword is
+  recorded in the draft's form. The keyword comes from a PR #145 comment, inline review or review, or an
+  issue #146 comment, by `stempeck`. Agents share that login, so content and context are checked too.
