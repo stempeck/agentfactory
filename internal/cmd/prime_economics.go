@@ -222,8 +222,8 @@ func outputEconomicsContext(ctx context.Context, out io.Writer, factoryRoot, rol
 	if primed == nil || cfg == nil {
 		return admission{}
 	}
-	adm := stepAdmission(factoryRoot, workDir, role, telemetryFormulaName(primed.formula),
-		primed.stepLabel, reading, cfg.Tokenomics, cfg.Recovery.ContextThresholdPct)
+	adm := stepAdmission(ctx, factoryRoot, workDir, role, telemetryFormulaName(primed.formula),
+		primed.stepLabel, reading, cfg.Tokenomics, cfg.Recovery.ContextThresholdPct, nil)
 	if adm.admits() {
 		return adm
 	}

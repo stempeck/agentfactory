@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/stempeck/agentfactory/internal/config"
+	"github.com/stempeck/agentfactory/internal/telemetry"
 )
 
 // authoredTokensView is the shipped per-step tokens view, embedded so the query the binary sends is
@@ -361,4 +362,18 @@ func telemetryTokensSQL(agent, instance string) (string, error) {
 		sql = strings.Replace(sql, splice.anchor, bracketed, 1)
 	}
 	return sql, nil
+}
+
+// validTelemetryStepFilter is the --step value rule an option must pass: one of the
+// four run-line names, or two instance-rule parts joined by exactly one "/". The instance rule
+// excludes "/" itself, so splitting on the first one and checking both halves leaves no second.
+// Formula validation only requires a step id to be non-empty and unique, so a shipped or plugin
+// step id can fail this; the fold then shows the step as a row but never offers it.
+func validTelemetryStepFilter(v string) bool {
+	switch v {
+	case telemetry.ScopeBeforeFirstStep, telemetry.ScopeBetweenSteps, telemetry.ScopeAfterLastStep, telemetry.ScopeImprovement:
+		return true
+	}
+	formula, step, ok := strings.Cut(v, "/")
+	return ok && validateTelemetryInstance(formula) == nil && validateTelemetryInstance(step) == nil
 }

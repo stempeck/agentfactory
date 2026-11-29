@@ -19,6 +19,7 @@ type call struct {
 	Verb  string
 	Args  []string
 	Stdin []byte // the payload piped to the child (nil for plain Run calls)
+	Ctx   context.Context
 }
 
 // fakeRunner is a hermetic, recording Runner double. It NEVER shells out, sleeps,
@@ -48,7 +49,7 @@ func (f *fakeRunner) Run(ctx context.Context, verb string, args ...string) (Resu
 // the verb. Both seam methods funnel through here so a test can assert argv AND stdin uniformly.
 func (f *fakeRunner) RunStdin(ctx context.Context, stdin []byte, verb string, args ...string) (Result, error) {
 	f.mu.Lock()
-	f.calls = append(f.calls, call{Verb: verb, Args: append([]string(nil), args...), Stdin: append([]byte(nil), stdin...)})
+	f.calls = append(f.calls, call{Verb: verb, Args: append([]string(nil), args...), Stdin: append([]byte(nil), stdin...), Ctx: ctx})
 	entered, block := f.entered, f.block
 	r, e := f.resp[verb], f.err[verb]
 	f.mu.Unlock()
@@ -997,9 +998,13 @@ func TestValidateTelemetryInstance(t *testing.T) {
 }
 
 // TestWrapper_TelemetryArgvExact byte-pins the argv of all three read methods. The subcommand is a
-// bare literal in each, so no caller input can displace it; filters ride as two-element flag pairs
-// and travel as single literal argv elements (argv-array exec, no shell).
+// bare literal in each, so no caller input can displace it. The two original filters ride as
+// two-element flag pairs; the four #780 filters ride as ONE `--flag=value` element each, so a value
+// can never occupy an argv slot of its own and be read as a flag or a positional.
 func TestWrapper_TelemetryArgvExact(t *testing.T) {
+	report := func(f TelemetryFilter) func(*Wrapper) error {
+		return func(w *Wrapper) error { _, err := w.TelemetryReport(context.Background(), f); return err }
+	}
 	cases := []struct {
 		name string
 		call func(*Wrapper) error
@@ -1010,31 +1015,28 @@ func TestWrapper_TelemetryArgvExact(t *testing.T) {
 			call: func(w *Wrapper) error { _, err := w.TelemetryStatus(context.Background()); return err },
 			want: []string{"status", "--json"},
 		},
-		{
-			name: "report unfiltered",
-			call: func(w *Wrapper) error { _, err := w.TelemetryReport(context.Background(), "", ""); return err },
-			want: []string{"report", "--json"},
-		},
-		{
-			name: "report agent only",
-			call: func(w *Wrapper) error { _, err := w.TelemetryReport(context.Background(), "solver", ""); return err },
-			want: []string{"report", "--json", "--agent", "solver"},
-		},
-		{
-			name: "report instance only",
-			call: func(w *Wrapper) error {
-				_, err := w.TelemetryReport(context.Background(), "", "af-1234abcd")
-				return err
-			},
-			want: []string{"report", "--json", "--instance", "af-1234abcd"},
-		},
+		{name: "report unfiltered", call: report(TelemetryFilter{}), want: []string{"report", "--json"}},
+		{name: "report agent only", call: report(TelemetryFilter{Agent: "solver"}), want: []string{"report", "--json", "--agent", "solver"}},
+		{name: "report instance only", call: report(TelemetryFilter{Instance: "af-1234abcd"}), want: []string{"report", "--json", "--instance", "af-1234abcd"}},
 		{
 			name: "report both filters",
-			call: func(w *Wrapper) error {
-				_, err := w.TelemetryReport(context.Background(), "solver", "af-1234abcd")
-				return err
-			},
+			call: report(TelemetryFilter{Agent: "solver", Instance: "af-1234abcd"}),
 			want: []string{"report", "--json", "--agent", "solver", "--instance", "af-1234abcd"},
+		},
+		{name: "report model only", call: report(TelemetryFilter{Model: "qwen/qwen3.8-27b"}), want: []string{"report", "--json", "--model=qwen/qwen3.8-27b"}},
+		{name: "report step only", call: report(TelemetryFilter{Step: "fable-implement/load-context"}), want: []string{"report", "--json", "--step=fable-implement/load-context"}},
+		{name: "report run-line step", call: report(TelemetryFilter{Step: "between_steps"}), want: []string{"report", "--json", "--step=between_steps"}},
+		{name: "report since only", call: report(TelemetryFilter{Since: "2026-11-20T00:00:00.000Z"}), want: []string{"report", "--json", "--since=2026-11-20T00:00:00.000Z"}},
+		{name: "report until only", call: report(TelemetryFilter{Until: "2026-11-21T00:00:00+05:30"}), want: []string{"report", "--json", "--until=2026-11-21T00:00:00+05:30"}},
+		{
+			name: "report all six filters",
+			call: report(TelemetryFilter{
+				Agent: "solver", Instance: "af-1234abcd", Model: "claude-opus-5-5",
+				Step: "fable-implement/load-context", Since: "2026-11-20T00:00:00.000Z", Until: "2026-11-21T00:00:00.000Z",
+			}),
+			want: []string{"report", "--json", "--agent", "solver", "--instance", "af-1234abcd",
+				"--model=claude-opus-5-5", "--step=fable-implement/load-context",
+				"--since=2026-11-20T00:00:00.000Z", "--until=2026-11-21T00:00:00.000Z"},
 		},
 		{
 			name: "usage unfiltered",
@@ -1072,23 +1074,46 @@ func TestWrapper_TelemetryArgvExact(t *testing.T) {
 			}
 		})
 	}
+
+	// A rejected value of a new filter reaches no runner, and its message does not carry it: the
+	// message becomes a field of a JSON payload delivered to a browser.
+	for _, f := range []TelemetryFilter{
+		{Model: "<script>x"}, {Model: "-x"}, {Step: "a b/c"}, {Step: "--requests"},
+		{Since: "yesterday<script>"}, {Until: "2026-11-21 00:00:00"},
+	} {
+		fr := newFakeRunner()
+		_, err := NewWrapper(fr, "").TelemetryReport(context.Background(), f)
+		if err == nil {
+			t.Errorf("TelemetryReport(%+v) = nil, want a refusal", f)
+			continue
+		}
+		if fr.callCount() != 0 {
+			t.Errorf("TelemetryReport(%+v) reached the runner despite an invalid value", f)
+		}
+		for _, v := range []string{f.Model, f.Step, f.Since, f.Until} {
+			if v != "" && strings.Contains(err.Error(), v) {
+				t.Errorf("refusal echoes the rejected value %q: %q", v, err.Error())
+			}
+		}
+	}
 }
 
 // TestWrapper_TelemetryCannotConstructOnOff proves a NEGATIVE mechanically rather than by
-// inspection: every telemetry method is driven with inputs chosen to smuggle a gate verb or the
-// backlog-drain flag through a filter, and NO recorded argv element may be one of them.
+// inspection: every telemetry method is driven with inputs chosen to smuggle a gate verb, the
+// backlog-drain flag or the per-request flag through a filter, and NO recorded argv element may be
+// one of them.
 //
-// The gate file stays operator/CLI-owned, and --export is included for the same reason: it is a flag
-// on the same command, and the root's own JSON path refuses it because draining the backlog prints
-// prose that no parser accepts.
+// The gate file stays operator/CLI-owned. --export is a flag on the same command whose output no
+// parser accepts, and --requests computes a per-request table the console has no pane for; both are
+// reachable only by the CLI's own operator.
 func TestWrapper_TelemetryCannotConstructOnOff(t *testing.T) {
-	forbidden := map[string]bool{"on": true, "off": true, "--export": true, "export": true}
+	forbidden := map[string]bool{"on": true, "off": true, "--export": true, "export": true, "--requests": true}
 
 	// Values a caller might use to try to reach a forbidden argv element.
 	hostile := []string{
-		"on", "off", "--export",
-		"-on", "--on", "on ", " on",
-		"x --export", "a;on", "a\non",
+		"on", "off", "--export", "--requests",
+		"-on", "--on", "on ", " on", "-x",
+		"x --export", "x --requests", "a;on", "a\non",
 		"", "solver",
 	}
 
@@ -1104,8 +1129,11 @@ func TestWrapper_TelemetryCannotConstructOnOff(t *testing.T) {
 		// Errors are expected and irrelevant here: a rejected call records nothing, and a recorded
 		// call is what this test inspects. Both outcomes are safe; neither may produce a forbidden
 		// argv element.
-		_, _ = w.TelemetryReport(context.Background(), h, "")
-		_, _ = w.TelemetryReport(context.Background(), "", h)
+		for _, f := range []TelemetryFilter{
+			{Agent: h}, {Instance: h}, {Model: h}, {Step: h}, {Since: h}, {Until: h},
+		} {
+			_, _ = w.TelemetryReport(context.Background(), f)
+		}
 		_, _ = w.TelemetryUsage(context.Background(), h, "")
 		_, _ = w.TelemetryUsage(context.Background(), "", h)
 	}
@@ -1137,32 +1165,32 @@ func TestWrapper_TelemetryCannotConstructOnOff(t *testing.T) {
 			t.Errorf("call %d: subcommand = %q, want one of status|report|usage (full=%v)", i, c.Args[0], c.Args)
 		}
 
-		// Beyond the subcommand, every element is either a known read-only flag or the value bound
-		// to the one before it. A BARE positional here is the vulnerability: it is the only shape
-		// cobra could read as a second verb. This walk proves none exists.
+		// Beyond the subcommand, every element is either a known read-only flag, the value bound
+		// to the one before it, or one `--flag=value` element of a #780 filter. A BARE positional
+		// here is the vulnerability: it is the only shape cobra could read as a second verb.
 		for j := 1; j < len(c.Args); j++ {
 			a := c.Args[j]
-			switch a {
-			case "--json":
-			case "--agent", "--instance":
+			switch {
+			case a == "--json":
+			case a == "--agent", a == "--instance":
 				if j+1 >= len(c.Args) {
 					t.Errorf("call %d: flag %q has no value (full=%v)", i, a, c.Args)
 					continue
 				}
 				j++ // consume the value; it is data, not a verb
+			case strings.HasPrefix(a, "--model="), strings.HasPrefix(a, "--step="),
+				strings.HasPrefix(a, "--since="), strings.HasPrefix(a, "--until="):
 			default:
 				t.Errorf("call %d argv[%d] = %q is a bare positional — only the subcommand may be one (full=%v)", i, j, a, c.Args)
 			}
 		}
 
-		// --export is a flag on this same command, and the root's own JSON path refuses it because
-		// draining the backlog prints prose no parser accepts. No wrapper method may emit it.
 		for j, a := range c.Args {
 			if forbidden[a] && j == 0 {
 				t.Errorf("call %d: subcommand = %q — a gate verb is constructible from web code", i, a)
 			}
-			if a == "--export" || a == "-e" {
-				t.Errorf("call %d argv[%d] = %q — the backlog-drain flag is constructible from web code (full=%v)", i, j, a, c.Args)
+			if a == "--export" || a == "-e" || a == "--requests" {
+				t.Errorf("call %d argv[%d] = %q — a CLI-only flag is constructible from web code (full=%v)", i, j, a, c.Args)
 			}
 		}
 	}
@@ -1175,7 +1203,7 @@ func TestWrapper_TelemetryFilterValidation(t *testing.T) {
 	t.Run("empty filters are legal and reach the runner unfiltered", func(t *testing.T) {
 		fr := newFakeRunner()
 		w := NewWrapper(fr, "")
-		if _, err := w.TelemetryReport(context.Background(), "", ""); err != nil {
+		if _, err := w.TelemetryReport(context.Background(), TelemetryFilter{}); err != nil {
 			t.Fatalf("empty filters must not be an error, got %v", err)
 		}
 		if got := fr.lastArgs(); len(got) != 2 {
@@ -1184,31 +1212,39 @@ func TestWrapper_TelemetryFilterValidation(t *testing.T) {
 	})
 
 	t.Run("invalid filters are refused before exec", func(t *testing.T) {
-		bad := []struct{ agent, instance string }{
-			{agent: "has space"},
-			{agent: "-leading-dash"},
-			{agent: "a;rm -rf /"},
-			{instance: "has space"},
-			{instance: "1leading-digit"},
-			{instance: "a'quote"},
+		bad := []TelemetryFilter{
+			{Agent: "has space"},
+			{Agent: "-leading-dash"},
+			{Agent: "a;rm -rf /"},
+			{Instance: "has space"},
+			{Instance: "1leading-digit"},
+			{Instance: "a'quote"},
+			{Model: "has space"},
+			{Model: "-leading-dash"},
+			{Model: "claude\"quote"},
+			{Step: "no-slash-and-not-a-run-line"},
+			{Step: "a/b/c"},
+			{Step: "1digit/step"},
+			{Since: "not-an-instant"},
+			{Since: "2026-11-20"},
+			{Until: "2026-11-21T00:00:00z"},
+			{Until: "2026-11-21T00:00:00.000000000000000000000000Z"},
 		}
 		for _, b := range bad {
 			fr := newFakeRunner()
 			w := NewWrapper(fr, "")
-			_, err := w.TelemetryReport(context.Background(), b.agent, b.instance)
+			_, err := w.TelemetryReport(context.Background(), b)
 			if err == nil {
-				t.Errorf("TelemetryReport(%q,%q) = nil, want error", b.agent, b.instance)
+				t.Errorf("TelemetryReport(%+v) = nil, want error", b)
 				continue
 			}
 			if fr.callCount() != 0 {
-				t.Errorf("TelemetryReport(%q,%q): reached the runner despite invalid input", b.agent, b.instance)
+				t.Errorf("TelemetryReport(%+v): reached the runner despite invalid input", b)
 			}
-			needle := b.agent
-			if needle == "" {
-				needle = b.instance
-			}
-			if strings.Contains(err.Error(), needle) {
-				t.Errorf("error echoes the rejected value %q: %q", needle, err.Error())
+			for _, needle := range []string{b.Agent, b.Instance, b.Model, b.Step, b.Since, b.Until} {
+				if needle != "" && strings.Contains(err.Error(), needle) {
+					t.Errorf("error echoes the rejected value %q: %q", needle, err.Error())
+				}
 			}
 		}
 	})

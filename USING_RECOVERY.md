@@ -108,8 +108,8 @@ the gate close is the boundary an operator is waiting on, not a place to spend a
 > **The in-factory signal is pushed to you.** The first time a session reports a window other than
 > its profile's declaration, the window detector records it under
 > `.agentfactory/statusline/windows/<profile>.json` and mails a `WINDOW_MISMATCH` to `manager` and
-> the escalation target. Until it clears, the operator alarm carries a `WINDOW` class on every
-> agent's status line, at `af up` and in `af statusline status`; its reason is `mismatch`,
+> the escalation target. Until it clears, the operator alarm carries a `WINDOW` class at `af up`
+> and in `af statusline status`, not on agents' status lines; its reason is `mismatch`,
 > `accepted` (launched with `--accept-window`), `foreign`, or `unobserved` (the session has reported
 > no window since launch), and its line names the act that clears it. The record keeps each agent's
 > figure until that agent reports again, and a refused agent cannot report: once the cause is fixed,
@@ -268,9 +268,10 @@ gets externalized before the threshold is what survives after it.
 
 Every factory-initiated recycle appends one line to the factory-root
 `.runtime/recovery_log.jsonl`, with fields `at`, `agent`, `trigger`, `observed_pct`,
-`threshold_pct`, `session_id`, `instance_id`, `resumed_step`, `attempt`, `outcome` and, when the
-respawn could not bind a pinned integration, `dropped_integrations` — when it happened, what
-triggered it, and what was resumed.
+`threshold_pct`, `session_id`, `instance_id`, `resumed_step`, `attempt`, `outcome`, when the
+respawn could not bind a pinned integration, `dropped_integrations` and, when the respawn succeeded
+but the previous session's pane history could not be cleared, `clear_history_error` — when it
+happened, what triggered it, and what was resumed.
 
 Live state is on the two machine-readable surfaces:
 

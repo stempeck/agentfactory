@@ -972,13 +972,21 @@ func TestTokenomicsContractDoc(t *testing.T) {
 
 	t.Run("the residual disclosure sends the reader to a verb that carries the column", func(t *testing.T) {
 		// The disclosure exists because the pass metric cannot see input-side savings, so it tells an
-		// operator where the input-side figures actually are. That is a claim about two JSON schemas,
-		// and it has already been wrong once in each direction — first by sending readers to
-		// `report --json` for columns only `compare --json` has, then by denying that the one column
-		// `report --json` does have is a cost figure at all.
+		// operator where the input-side figures actually are. That is a claim about JSON schemas, and it
+		// has been wrong in each direction — first by sending readers to `report --json` for columns
+		// only `compare --json` had, then by denying the report carries them once `cost` arrived.
 		report := jsonColumnsOf(t, "telemetry_json.go", "telemetryReportRowJSON")
+		costObject := jsonColumnsOf(t, "telemetry_json.go", "telemetryCostJSON")
+		costTotal := jsonColumnsOf(t, "telemetry_json.go", "telemetryCostTotalJSON")
+		costPart := jsonColumnsOf(t, "telemetry_json.go", "telemetryCostPartJSON")
 		compare := jsonColumnsOf(t, "telemetry_compare.go", "compareRunJSON")
+		flat := dcFlat(section)
 
+		if !slices.Contains(report, "cost") || !slices.Contains(costObject, "total") ||
+			!slices.Contains(costObject, "parts") {
+			t.Fatalf("the disclosure sends readers to the report row's `cost.total` and `cost.parts`; "+
+				"the row carries %v and its cost object %v", report, costObject)
+		}
 		for _, col := range []string{"in_tokens", "cache_read_tokens"} {
 			if !strings.Contains(section, "`"+col+"`") {
 				t.Errorf("the disclosure never names `%s`, the column it exists to point at", col)
@@ -987,10 +995,9 @@ func TestTokenomicsContractDoc(t *testing.T) {
 				t.Errorf("the disclosure sends readers to `af telemetry compare --json` for `%s`, which "+
 					"compareRunJSON does not carry", col)
 			}
-			if slices.Contains(report, col) {
-				t.Errorf("the disclosure says `af telemetry report --json` carries neither `in_tokens` "+
-					"nor `cache_read_tokens`; telemetryReportRowJSON now carries `%s`, so the reader "+
-					"is being sent the long way round", col)
+			if !slices.Contains(costPart, col) {
+				t.Errorf("the disclosure says each of `cost.parts[]` carries `%s`; "+
+					"telemetryCostPartJSON does not", col)
 			}
 		}
 		for _, col := range []string{"cum_tokens_delta", "ctx_tokens_start", "over_consumption"} {
@@ -998,44 +1005,54 @@ func TestTokenomicsContractDoc(t *testing.T) {
 				t.Errorf("the contract never names `%s`", col)
 			}
 			if !slices.Contains(report, col) {
-				t.Errorf("the contract offers `%s` as the per-step consolation for the two columns "+
-					"`af telemetry report --json` lacks; that verb's row does not carry it either", col)
+				t.Errorf("the contract names `%s` as an at-close figure of `af telemetry report --json`'s "+
+					"row; that row does not carry it", col)
 			}
 		}
-
 		// Polarity, derived rather than transcribed. Naming the right columns in the wrong sentence is
-		// how this disclosure was wrong the first two times — once by claiming `report --json` had them,
-		// once by denying the column it does have is a cost figure.
+		// how this disclosure was wrong the first two times.
 		absent := 0
 		for _, col := range []string{"in_tokens", "cache_read_tokens"} {
-			if !slices.Contains(report, col) {
+			if !slices.Contains(costTotal, col) {
 				absent++
 			}
 		}
 		switch absent {
 		case 2:
-			if !strings.Contains(section, "carries neither of those two columns") {
-				t.Error("`telemetryReportRowJSON` carries neither `in_tokens` nor `cache_read_tokens`, " +
+			if !strings.Contains(flat, "carries neither of those two columns") {
+				t.Error("`cost.total` carries neither `in_tokens` nor `cache_read_tokens`, " +
 					"and the disclosure no longer says so")
 			}
 		case 0:
-			if !strings.Contains(section, "carries both of those two columns") {
-				t.Error("`telemetryReportRowJSON` now carries both `in_tokens` and `cache_read_tokens`; " +
-					"the disclosure still sends readers to `compare --json` for them")
+			if strings.Contains(flat, "carries neither of those two columns") {
+				t.Error("`cost.total` carries both `in_tokens` and `cache_read_tokens`, yet the " +
+					"disclosure still says `af telemetry report --json` carries neither")
+			}
+			both := sentenceContaining(flat, "carries both of those two columns")
+			if both == "" {
+				t.Error("`cost.total` carries both `in_tokens` and `cache_read_tokens`; the disclosure " +
+					"does not say `af telemetry report --json` carries both of those two columns")
+			} else if !strings.Contains(both, "`cost`") {
+				t.Errorf("the disclosure says the report carries both columns but not that they sit "+
+					"under `cost`, where a reader must look: %q", both)
 			}
 		default:
-			t.Error("`telemetryReportRowJSON` carries exactly one of `in_tokens` / `cache_read_tokens`; " +
-				"the disclosure is written all-or-nothing and has to be rewritten to say which")
+			t.Error("`cost.total` carries exactly one of `in_tokens` / `cache_read_tokens`; the " +
+				"disclosure is written all-or-nothing and has to be rewritten to say which")
 		}
-		// over_consumption is derived FROM cum_tokens_delta, which is what makes that column a spend
-		// figure and not an occupancy one (over_occupancy is derived from the ctx figures instead).
+		// over_consumption is derived FROM cum_tokens_delta, so the decisions read a figure taken at
+		// the step's close — which is why that column must not be offered as what the step cost.
+		const atClose = "`cum_tokens_delta` is an at-close decision figure, not the step's cost"
 		if !consumptionDerivedFromDelta(t) {
 			t.Error("`over_consumption` is no longer derived from `cum_tokens_delta`; the section's " +
 				"spend-versus-occupancy split is written against a derivation that has moved")
-		} else if !strings.Contains(section, "`cum_tokens_delta`, which *is* a spend figure") {
-			t.Error("the disclosure no longer says `cum_tokens_delta` IS a spend figure. It is the one " +
-				"cost column that verb carries, and a bullet about where to find cost evidence that " +
-				"denies it is worse than a bullet that omits it")
+		} else if !strings.Contains(flat, atClose) {
+			t.Errorf("the disclosure does not say %s; a reader would take the at-close delta for the "+
+				"step's cost, which `af telemetry report` now prints under `cost`", atClose)
+		}
+		if strings.Contains(flat, "`cum_tokens_delta`, which *is* a spend figure") {
+			t.Error("the disclosure still calls `cum_tokens_delta` the step's spend figure; the step's " +
+				"cost is `cost`, and the delta is what the decisions read at close")
 		}
 	})
 

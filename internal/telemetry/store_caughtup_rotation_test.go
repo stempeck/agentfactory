@@ -6,33 +6,23 @@ import (
 	"testing"
 )
 
-// TestRotationInTheHealthySteadyState pins the case the existing rotation suite never
-// reaches: an exporter that is KEEPING UP. Every other rotation test lets the cursor lag,
-// which is the direction maybeRotate was written for.
+// TestRotationInTheHealthySteadyState pins rotation for an exporter that is KEEPING UP, the case
+// every lagging-cursor test misses. The cursor bookmarks the newest record of each exported batch,
+// so a caught-up exporter's bookmark always sits in the live file. A rotation rule that consults
+// the cursor about a closed generation alone cannot find it there; the old rule read that absence
+// as "unexported", refused to rotate until a hard cap and then booked delivered records as loss.
 //
-// The distinction matters because the cursor bookmarks the NEWEST record of each exported
-// batch, and records only ever append to the live log. So a caught-up exporter's bookmark
-// always sits in the live generation, never in the kept one — and countUnexported, asked
-// about the kept generation ALONE, cannot find it there. Its "bookmark is not in this file"
-// branch answers "treat these as unexported", which is the right answer for the full-span
-// reads it was written for and exactly the wrong one for this subset read.
-//
-// Two consequences follow, and this test asserts both, because either alone would let a
-// half-fix pass: rotation is refused until the hard cap (so rotateAtBytes is dead and the
-// live log grows to four times its intended ceiling), and at the cap the records are booked
-// as permanent loss although the backend already has every one of them.
+// Rotation no longer consults the cursor and deletes nothing, so the healthy steady state must
+// show: the live file kept at its threshold, closed generations named g<seq>, every record still
+// readable, and zero loss of any kind.
 func TestRotationInTheHealthySteadyState(t *testing.T) {
-	// Caps low enough to cross both thresholds with a few hundred small records, and a hard
-	// cap only four times the rotation point, mirroring the shipped 10MB/40MB ratio. A hard
-	// cap out of reach — the shape the existing subtest uses — is what hides this defect.
-	shrinkCaps(t, 800, 3200)
+	shrinkCaps(t, 800)
 
 	dir := mkStore(t)
 	const agent = "a"
+	const n = 400
 
-	// The exporter is never behind: every record is marked exported the moment it lands.
-	// Nothing here is pending, so nothing here can honestly be called lost.
-	for i := 1; i <= 400; i++ {
+	for i := 1; i <= n; i++ {
 		e := ev(agent, "i1", fmt.Sprintf("s%d", i), i)
 		if err := AppendEvent(dir, e); err != nil {
 			t.Fatalf("AppendEvent %d: %v", i, err)
@@ -46,51 +36,39 @@ func TestRotationInTheHealthySteadyState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Stats: %v", err)
 	}
-
-	// The contract, stated at store.go:180-182: discarding records the cursor has passed is
-	// "retention working as intended, and counting it as loss would bury the real losses in
-	// noise." A fully-exported generation must therefore book nothing.
 	if st.DroppedUnexported != 0 {
 		t.Errorf("DroppedUnexported = %d, want 0: every record was exported before the next was "+
-			"appended, so no record can have failed to reach a backend. A non-zero count here is "+
-			"the operator's only signal for real telemetry loss reporting a false positive",
-			st.DroppedUnexported)
+			"appended, so no record can have failed to reach a backend", st.DroppedUnexported)
 	}
 	if st.Dropped != 0 {
-		t.Errorf("Dropped = %d, want 0: rotation of a fully-exported generation is retention "+
-			"working as designed and must not be counted as loss", st.Dropped)
+		t.Errorf("Dropped = %d, want 0: rotation deletes nothing", st.Dropped)
 	}
-
-	// The pair that cannot both be right. Backlog counts over the full kept+live span and is
-	// correct today; the drop counters count over the kept generation alone and are not.
-	// Asserting them together is what makes the contradiction visible rather than arguable.
 	if st.Backlog != 0 {
 		t.Errorf("Backlog = %d, want 0 (sanity: the exporter is caught up by construction)", st.Backlog)
 	}
-	if st.Backlog == 0 && st.DroppedUnexported > 0 {
-		t.Errorf("nothing is pending (backlog=0) yet %d records are reported as never having "+
-			"reached a backend — these two cannot both be true of the same store",
-			st.DroppedUnexported)
-	}
 
-	// The positive control, and the half the existing subtest gets wrong. os.Stat(kept) alone
-	// is satisfied by the FIRST rotation, which is taken before the kept generation exists and
-	// therefore before the predicate is ever consulted. Requiring the live log to have stayed
-	// under the ROTATION threshold proves the predicate ran and permitted rotation, not merely
-	// that a rename happened once.
+	// Requiring the live file to have stayed under the threshold proves rotation kept happening,
+	// not merely that a rename happened once.
 	info, err := os.Stat(stepsPath(dir, agent))
 	if err != nil {
 		t.Fatalf("stat live log: %v", err)
 	}
 	if info.Size() > rotateAtBytes {
-		t.Errorf("live log is %d bytes, above the %d rotation threshold: rotation is being "+
-			"refused in the healthy steady state, so the log grows to the hard cap (%d) instead "+
-			"of rotating at its intended size", info.Size(), rotateAtBytes, hardCapBytes)
+		t.Errorf("live log is %d bytes, above the %d rotation threshold: rotation is being refused "+
+			"in the healthy steady state", info.Size(), rotateAtBytes)
+	}
+	if gens := generations(t, dir, "steps", agent); len(gens) == 0 {
+		t.Errorf("no closed g<seq> generation exists after %d records across a %d-byte rotation "+
+			"threshold: rotation never happened at all", n, rotateAtBytes)
+	}
+	if !absent(stepsPath(dir, agent) + ".1") {
+		t.Errorf("rotation wrote <agent>.jsonl.1; new code closes generations as g<seq> only")
 	}
 
-	if _, err := os.Stat(stepsPath(dir, agent) + rotatedSuffix); err != nil {
-		t.Errorf("no kept generation exists after 400 records across a %d-byte rotation "+
-			"threshold: rotation never happened at all (%v)", rotateAtBytes, err)
+	all, _ := readAll(t, dir, agent)
+	if len(all) != n {
+		t.Errorf("readable = %d records, want all %d: rotation deletes nothing, and nothing here is "+
+			"13 months old or near the guard", len(all), n)
 	}
 }
 

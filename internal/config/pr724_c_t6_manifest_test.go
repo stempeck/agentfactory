@@ -6,7 +6,7 @@ import (
 )
 
 // p724cLaunchFamilyKeys are the keys af's launch line exports on its own authority: git identity, the
-// trailer hook, co-author, build host, and the effort level. The config package cannot import session,
+// trailer hook, co-author, build host, the effort level and the renderer pin. The config package cannot import session,
 // so this is a literal copy; session's drift guard ties it back to session.managerOwnedVars.
 var p724cLaunchFamilyKeys = []string{
 	"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL",
@@ -14,6 +14,7 @@ var p724cLaunchFamilyKeys = []string{
 	"AF_COAUTHOR_NAME", "AF_COAUTHOR_EMAIL",
 	"AF_BUILD_MODE", "AF_BUILD_HOST", "AF_BUILD_USER", "AF_HOST_MOUNT",
 	EnvEffortLevel,
+	"CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN", "CLAUDE_CODE_SESSION_KIND",
 }
 
 func p724cWantLaunchKeyRefusal(t *testing.T, key, value string) {

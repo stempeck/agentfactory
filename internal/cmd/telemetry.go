@@ -13,21 +13,35 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/stempeck/agentfactory/internal/config"
+	"github.com/stempeck/agentfactory/internal/cost"
 	"github.com/stempeck/agentfactory/internal/telemetry"
 )
 
 var telemetryCmd = &cobra.Command{
 	Use:   "telemetry [on|off|status|report|band|usage|compare|rebuild|startup]",
-	Short: "Toggle telemetry, show its status, or report per-step timing and token usage",
+	Short: "Toggle telemetry, show its status, or report per-step timing, cost and token usage",
 	Long: `Toggle telemetry recording and export on or off, show current status,
-render the local per-step timing table, query the backend for token usage, or
-judge whether a change to the factory actually made a run cheaper.
+render the local per-step table of timing and cost, query the backend for its
+own token usage and session metrics, or judge whether a change to the factory
+actually made a run cheaper.
 
   af telemetry on|off               switch factory-wide recording
-  af telemetry status               gate state, config, and export posture
-  af telemetry report               per-step latency for every agent
-  af telemetry report --agent NAME  limit the table to one agent
-  af telemetry report --instance ID limit the table to one formula instance
+  af telemetry status               gate state, config, export, cost and retention
+  af telemetry report               per-step timing, tokens and list-price dollars,
+                                    with totals by agent, model and run
+  af telemetry report --agent NAME  limit the report to one agent
+  af telemetry report --instance ID limit the report to one formula instance
+  af telemetry report --model M     only the cost of one reported model
+  af telemetry report --step S      only one step (<formula>/<step label>) or run line
+  af telemetry report --since T     only what closed at or after T (RFC 3339)
+  af telemetry report --until T     only what closed before T (RFC 3339)
+  af telemetry report --json --instance ID --requests
+                                    one row per request, while its transcripts exist
+  af telemetry report --json        the rows plus four breakdowns:
+                                      by agent  cost and active time per agent
+                                      by model  cost and active time per reported model
+                                      by run    cost and active time per formula run
+                                      by step   cost and duration per formula step
   af telemetry report --export      drain the local backlog to the backend first
   af telemetry band                 judge each closed step against what the
                                     factory has learned for it
@@ -40,8 +54,10 @@ judge whether a change to the factory actually made a run cheaper.
   af telemetry startup              the manager's and supervisor's startup turn at
                                     their first Stop
 
-Timing comes from local records; usage comes from the backend, so usage is the
-one verb that needs a reachable endpoint. It always exits 0 — read .state.
+The report's timing and cost come from local records: each step's tokens are
+settled from this host's transcripts and priced at list price from the rates
+compiled into af. usage comes from the backend, so usage is the one verb that
+needs a reachable endpoint. It always exits 0 — read .state.
 
 band computes "within baselines" rather than asserting it: every verdict is
 derived at read time from the learned median and a stated tolerance, and none is
@@ -80,6 +96,11 @@ func init() {
 	telemetryCmd.Flags().String("after", "", "compare: comma-separated instance ids of the after arm")
 	telemetryCmd.Flags().String("verify-input-digest", "", "compare: assert every run was slung with this input digest")
 	telemetryCmd.Flags().String("fidelity", "", "compare: attested artifact fidelity, <instance_id>=<verified>/<inaccurate>, comma-separated")
+	telemetryCmd.Flags().String("model", "", "report: only the cost of this reported model (a row with no cell of it is left out)")
+	telemetryCmd.Flags().String("step", "", "report: only this step, <formula>/<step label> as stamped at close, or a run-line name")
+	telemetryCmd.Flags().String("since", "", "report: only what closed at or after this RFC 3339 instant")
+	telemetryCmd.Flags().String("until", "", "report: only what closed before this RFC 3339 instant")
+	telemetryCmd.Flags().Bool("requests", false, "report: one row per request of the one --instance, computed from its transcripts while they exist")
 	rootCmd.AddCommand(telemetryCmd)
 }
 
@@ -212,25 +233,42 @@ func runTelemetry(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
+// telemetryRequestsTableNote is what the table prints for --requests, whose rows only the JSON carries.
+const telemetryRequestsTableNote = "note: --requests rows are in the --json payload only; the table lists none"
+
 // runTelemetryReport renders the local per-step table, optionally draining the backlog first.
 //
 // The table is deliberately not gated: records already on disk stay readable after an operator
 // switches telemetry off, and refusing to show them would make "disable mid-formula" a loss of
-// data rather than a loss of further visibility.
+// data rather than a loss of further visibility. It reads the gate once, for the read trigger
+// alone: gate on, the final scopes inside the filter are committed before the table is
+// built; gate off, nothing is written.
 func runTelemetryReport(cmd *cobra.Command, factoryRoot string) error {
-	agentFilter, _ := cmd.Flags().GetString("agent")
-	instanceFilter, _ := cmd.Flags().GetString("instance")
+	f, requests, err := telemetryReportFilterFromFlags(cmd)
+	if err != nil {
+		return err
+	}
+	if requests {
+		// The table renders no request rows (RL-106 is a JSON key); saying so keeps an accepted
+		// flag from reading as one that found no request.
+		fmt.Fprintln(cmd.ErrOrStderr(), telemetryRequestsTableNote)
+	}
 	exportNow, _ := cmd.Flags().GetBool("export")
 
 	if exportNow {
-		if err := exportTelemetryBacklog(factoryRoot, agentFilter); err != nil {
+		if err := exportTelemetryBacklog(factoryRoot, f.Agent); err != nil {
 			// Reported, never fatal: the operator asked for a table, and an unreachable
 			// backend is not a reason to withhold the data that is already local.
 			fmt.Fprintf(os.Stderr, "warning: telemetry export failed: %v\n", err)
 		}
 	}
 
-	table, err := formatTelemetryReport(factoryRoot, agentFilter, instanceFilter, time.Now().UTC())
+	// Taken after the export: the drain is unbounded, and a bound it had already spent would cut
+	// the read of the rows it just exported.
+	deadline := time.Now().Add(reportSelfBound)
+	settleReportRead(factoryRoot, f, telemetryFactoryEnabled(factoryRoot), deadline)
+
+	table, err := formatTelemetryReport(factoryRoot, f, time.Now().UTC(), deadline)
 	if err != nil {
 		return err
 	}
@@ -357,16 +395,21 @@ type telemetryReportRow struct {
 	ctxStart, ctxEnd, ctxPct, delta, bound string
 	occupancy, consumption, notes          string
 
-	instance string
+	// #780 Phase 3's cost columns, from the one fold the JSON's cost comes from (C-14).
+	cost, in, out, cacheRead, cacheWrite, usd string
+
+	instance, stepID string
 }
 
 // formatTelemetryReport builds the whole table as a string so the renderer can be exercised
-// without a terminal, following the dispatch-status formatter it is modelled on.
+// without a terminal, following the dispatch-status formatter it is modelled on. It takes the
+// report's filter and reads the same fold the JSON reads (B2-5, C-14), so a total in the table and
+// its twin in the JSON are one number.
 //
 // now is passed in rather than read, because an open step's duration is elapsed-so-far and a
 // formatter that read the clock itself could not be tested for determinism.
-func formatTelemetryReport(factoryRoot, agentFilter, instanceFilter string, now time.Time) (string, error) {
-	agents, err := telemetryReportAgents(factoryRoot, agentFilter)
+func formatTelemetryReport(factoryRoot string, f telemetryReportFilter, now, deadline time.Time) (string, error) {
+	rp, err := foldTelemetryReport(factoryRoot, f, now, deadline, costFoldOpts{})
 	if err != nil {
 		return "", err
 	}
@@ -375,21 +418,18 @@ func formatTelemetryReport(factoryRoot, agentFilter, instanceFilter string, now 
 	// log per agent would let a rotation land between two agents' rows.
 	readCtx := newReportReadContext(factoryRoot)
 
-	var (
-		rows  []telemetryReportRow
-		stats telemetry.ReadStats
-	)
-	for _, agent := range agents {
-		records, agentStats, readErr := telemetry.ReadEvents(config.TelemetryDir(factoryRoot),
-			telemetry.Filter{Agent: agent, InstanceID: instanceFilter})
-		if readErr != nil {
-			return "", fmt.Errorf("reading %s step records: %w", agent, readErr)
+	var rows []telemetryReportRow
+	for _, a := range rp.folds {
+		for _, row := range telemetryReportRows(a.agent, rp.agentRecords(a), now, readCtx) {
+			r, c, ok := rp.rowOf(a, row.instance, row.stepID)
+			if !ok {
+				continue // a filter left it out
+			}
+			rp.decorateTableRow(&row, r, c)
+			rows = append(rows, row)
 		}
-		stats.Malformed += agentStats.Malformed
-		stats.Dropped += agentStats.Dropped
-		stats.DroppedUnexported += agentStats.DroppedUnexported
-		rows = append(rows, telemetryReportRows(agent, records, now, readCtx)...)
 	}
+	stats := rp.readStats()
 
 	var buf bytes.Buffer
 
@@ -401,9 +441,19 @@ func formatTelemetryReport(factoryRoot, agentFilter, instanceFilter string, now 
 		lossNote = fmt.Sprintf("%d unreadable lines skipped; %d records dropped (%d never reached a backend).\n",
 			stats.Malformed, stats.Dropped, stats.DroppedUnexported)
 	}
+	lossNote += rp.unfinishedNote()
 
-	if len(rows) == 0 {
+	if len(rows) == 0 && len(rp.lines) == 0 && len(rp.unattr) == 0 {
 		fmt.Fprintln(&buf, "No step records yet. Enable telemetry with 'af telemetry on' and run a formula.")
+		fmt.Fprint(&buf, lossNote)
+		return buf.String(), nil
+	}
+	if len(rows) == 0 {
+		// Run lines have no row of their own, so a read that matched only lines (a run-line --step,
+		// or a window holding only line closes) is shown by its totals, which equal the JSON's.
+		fmt.Fprintln(&buf, "No step row matches; the run lines that matched are summed below.")
+		fmt.Fprintln(&buf)
+		rp.writeTableTotals(&buf)
 		fmt.Fprint(&buf, lossNote)
 		return buf.String(), nil
 	}
@@ -411,23 +461,33 @@ func formatTelemetryReport(factoryRoot, agentFilter, instanceFilter string, now 
 	fmt.Fprintln(&buf)
 	w := tabwriter.NewWriter(&buf, 0, 0, 2, ' ', 0)
 	// Additive only. The seven original columns keep their names and their order — a test asserts
-	// their presence (telemetry_lifecycle_test.go:668-673) and the console renders against them —
+	// their presence (TestReportRendersOpenStep) and the console renders against them —
 	// and #622's eight land to their right, in the order an operator reads the question: what the
-	// window held at open and at close, what the step cost, what it was judged against, the two
-	// verdicts, and finally what qualifies them.
-	fmt.Fprintln(w, "AGENT\tSTEP\tSTATUS\tDURATION\tSTARTED\tMODEL\tVERB_MS\tCTX_START\tCTX_END\tCTX_PCT\tDELTA\tBOUND\tOCCUPANCY\tCONSUMPTION\tNOTES")
+	// window held at open and at close, what the step spent by its close, what it was judged against, the two
+	// verdicts, and finally what qualifies them. #780's cost columns follow all fifteen.
+	fmt.Fprintln(w, "AGENT\tSTEP\tSTATUS\tDURATION\tSTARTED\tMODEL\tVERB_MS\tCTX_START\tCTX_END\tCTX_PCT\tDELTA\tBOUND\tOCCUPANCY\tCONSUMPTION\tNOTES\tCOST\tIN\tOUT\tCACHE_READ\tCACHE_WRITE\tUSD")
 	for _, r := range rows {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
 			r.agent, r.step, r.status, r.duration, r.started, dashIfEmpty(r.model), r.verbMS,
 			r.ctxStart, r.ctxEnd, r.ctxPct, r.delta, r.bound,
-			r.occupancy, r.consumption, r.notes)
+			r.occupancy, r.consumption, r.notes,
+			r.cost, r.in, r.out, r.cacheRead, r.cacheWrite, r.usd)
 	}
 	w.Flush()
 
 	fmt.Fprintln(&buf)
-	fmt.Fprintln(&buf, "Latency only in this table. Token figures are on --json (out_tokens, think_tokens_est, peak_ctx_tokens); billed cost lives in the backend (af telemetry usage).")
+	rp.writeTableTotals(&buf)
+
+	fmt.Fprintln(&buf)
+	fmt.Fprintln(&buf, reportTableFooter())
 	fmt.Fprint(&buf, lossNote)
 	return buf.String(), nil
+}
+
+func reportTableFooter() string {
+	return fmt.Sprintf("COST is each step's cost state; IN, OUT, CACHE_READ and CACHE_WRITE are its tokens "+
+		"and USD their list-price dollars at the rates as of %s (no rate or partial where a request "+
+		"could not be priced). The backend's own figures come from af telemetry usage.", cost.Rates.AsOf)
 }
 
 // telemetryReportRows pairs one agent's start and end records into rows.
@@ -464,6 +524,7 @@ func telemetryReportRows(agent string, records []telemetry.StepEvent, now time.T
 				model:    r.Model,
 				verbMS:   strconv.Itoa(r.VerbMS),
 				instance: r.InstanceID,
+				stepID:   r.StepID,
 			})
 			pairs = append(pairs, stepPair{start: &r})
 		case telemetry.EventStepEnd:
@@ -475,7 +536,7 @@ func telemetryReportRows(agent string, records []telemetry.StepEvent, now time.T
 				index[k] = i
 				rows = append(rows, telemetryReportRow{
 					agent: agent, step: telemetryStepLabel(r), started: "-",
-					instance: r.InstanceID,
+					instance: r.InstanceID, stepID: r.StepID,
 				})
 				pairs = append(pairs, stepPair{})
 			}
@@ -670,6 +731,7 @@ func printTelemetryStatus(factoryRoot string) error {
 	}
 	fmt.Println("telemetry: on")
 	printStepContextKnobs(factoryRoot)
+	printCostCoverageStatus(factoryRoot)
 
 	if _, err := os.Stat(config.TelemetryConfigPath(factoryRoot)); os.IsNotExist(err) {
 		fmt.Println("config: none (.agentfactory/telemetry.json absent — step records stay local)")

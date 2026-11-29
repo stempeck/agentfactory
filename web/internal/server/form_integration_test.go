@@ -132,7 +132,7 @@ func TestForm_RealAfParseThroughWebSeam(t *testing.T) {
 	// freshly built af first on PATH so the seam picks IT up.
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	// The branch af is built without the Makefile's -X main.sourceRoot ldflag; AF_SOURCE_ROOT makes py/
-	// reachable for the af child (it inherits this env; ExecRunner sets no cmd.Env).
+	// reachable for the af child (it inherits this env: ExecRunner gives the formula-show read no cmd.Env).
 	t.Setenv("AF_SOURCE_ROOT", repoRoot)
 
 	// Hermetic factory: factory.json + agents.json (alpha→minimalworker) + the canonical fixture TOML.

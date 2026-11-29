@@ -28,11 +28,16 @@
 #   - advisory-decay    : .github/advisory-audit.sh — every pinned package against the
 #                    advisory databases and .github/advisory-exceptions.json. It also
 #                    runs daily on the schedule, so a pin that becomes vulnerable (or an
-#                    exception that expires) fails CI without any commit. When a daily run
-#                    of stempeck/agentfactory-pro fails, its last two steps install the gh
-#                    release quickstart.sh pins (.github/install-gh.sh) and file one healing
-#                    issue per pin from the audit's record (.github/advisory-issue.sh); a
-#                    failed manual run with advisory_dry_run prints them and files none.
+#                    exception that expires) fails CI without any commit. When any run of
+#                    main in stempeck/agentfactory-pro fails it — a merge, the schedule, or
+#                    an operator's `gh workflow run test.yml` — its last two steps install the
+#                    gh release quickstart.sh pins (.github/install-gh.sh) and file one healing
+#                    issue per pin from the audit's record (.github/advisory-issue.sh), unless
+#                    the run's commit is no longer the head of main by then (a re-run of an
+#                    old run, or main moved during the run); its job summary then says to start
+#                    a run of the head with `gh workflow run test.yml` unless one is already
+#                    queued. Tag, pull request and branch runs file nothing; a dispatch with
+#                    advisory_dry_run prints the issues instead of filing them.
 
 name: test
 
@@ -53,8 +58,9 @@ on:
 # Supersession control for superseded PR commits — NOT the dedup mechanism.
 # Dedup is the push trigger filter above (trigger-schema deletion; see
 # .designs/af-85f7458b/design-doc.md "Architecture Elevation Verdict").
+# A rehearsal (advisory_dry_run) gets its own group so it never displaces a pending run that files.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}${{ inputs.advisory_dry_run && '-rehearsal' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -65,6 +71,16 @@ jobs:
     name: unit
     runs-on: ubuntu-latest
     if: github.event_name != 'schedule'
+    # Issue #780 RL-30: internal/cost's reference recount execs python3 (perfeval.py reconcile) and
+    # skips without it on a dev machine. This lane provisions Python 3.12 below, so the switch turns
+    # that skip into a failure here: the recount is the reducer's independent check, and a green
+    # skip would say nothing about whether the two agree.
+    # Issue #780 RL-104: TestReportReadBudgetAtRetainedSize fills several hundred MB to prove the
+    # report's read budget at ten times the retained store, so it skips on a developer host and
+    # runs here. Not an AF_ name: package cmd's TestMain clears those (RL-147).
+    env:
+      AF_REQUIRE_PYTHON3: "1"
+      TELEMETRY_BUDGET_FULL: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -150,9 +166,10 @@ jobs:
     # AF_REQUIRE_LIVE_CLAUDE: "1" is the same switch for the #673 live deny probe
     # (internal/cmd/dispatch_admit_live_probe_integration_test.go): it turns "claude not on PATH"
     # from a skip into a failure, and does the same for the window agreement test
-    # (internal/cmd/harness_window_integration_test.go). The install step below and this flag land
-    # together: the step hands the pinned harness to those two tests through AF_TEST_CLAUDE_BIN, so
-    # a missing harness is a failure of this lane, never a silent skip.
+    # (internal/cmd/harness_window_integration_test.go) and the live renderer-pin test
+    # (internal/cmd/renderer_pin_live_788_integration_test.go). The install step below and this flag
+    # land together: the step hands the pinned harness to those three tests through
+    # AF_TEST_CLAUDE_BIN, so a missing harness is a failure of this lane, never a silent skip.
     env:
       AF_REQUIRE_REAL_STORE: "1"
       AF_REQUIRE_LIVE_CLAUDE: "1"
@@ -303,14 +320,26 @@ jobs:
       # step above is test-engine.js's tomllib ground truth, which this script does not use.
       - name: settings client behaviour (shipped app.js, PUT payload)
         run: node web/conformance/test-settings.js
+      # The telemetry panes over the shared report goldens (#780 Phase 4, RL-122). Same lesson again:
+      # telemetry_test.go is a source scan, so it can see that a pane reads `breakdowns` but not that
+      # it prints one line per entry, keeps the run_line row out of the step list, keeps the flat
+      # at-close figures off the screen, or puts each control's value on the request. This boots the
+      # shipped app.js over a stub DOM and asserts what the operator sees and what the page sends.
+      - name: telemetry panes behaviour (shipped app.js, shared report goldens)
+        run: node web/conformance/test-telemetry-panes.js
+      # The stopped card, its Up button and the start report. The Go side can see that darkCard
+      # calls openStepOf, not that a failed read withholds Up or that starts go one at a time.
+      - name: stopped card behaviour (shipped app.js, Up and start report)
+        run: node web/conformance/test-stopped-card.js
 
   advisory-decay:
     name: advisory-decay
     runs-on: ubuntu-latest
-    # No `if:` — this is the one job the daily schedule exists for. Its own concurrency group keeps
-    # a scheduled run from cancelling, or being cancelled by, a push or PR run.
+    # No `if:` — this is the one job the daily schedule exists for. Every run of main can file, so
+    # the group has no event term: a merge, a dispatch and the schedule file one pin's issue, and
+    # two of them listing open issues at once could each file it.
     concurrency:
-      group: ${{ github.workflow }}-advisory-decay-${{ github.event_name }}-${{ github.head_ref || github.ref }}
+      group: ${{ github.workflow }}-advisory-decay-${{ github.head_ref || github.ref }}${{ inputs.advisory_dry_run && '-rehearsal' || '' }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     permissions:
       contents: read
@@ -324,10 +353,10 @@ jobs:
           ADVISORY_AUDIT_RECORD: ${{ runner.temp }}/advisory-record.json
         run: .github/advisory-audit.sh
       - name: install gh
-        if: failure() && github.repository == 'stempeck/agentfactory-pro' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.advisory_dry_run))
+        if: failure() && github.repository == 'stempeck/agentfactory-pro' && (github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && inputs.advisory_dry_run))
         run: .github/install-gh.sh
       - name: file healing issues
-        if: failure() && github.repository == 'stempeck/agentfactory-pro' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.advisory_dry_run))
+        if: failure() && github.repository == 'stempeck/agentfactory-pro' && (github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && inputs.advisory_dry_run))
         env:
           ADVISORY_AUDIT_RECORD: ${{ runner.temp }}/advisory-record.json
           ADVISORY_ISSUE_LABELS: agentic,advisory-heal

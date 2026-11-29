@@ -28,11 +28,11 @@ import (
 // readmodel seam's exact shape can never smuggle a shell.
 var forbiddenShell = regexp.MustCompile(`sh -c|Command(Context)?\((ctx, )?"(sh|bash)"`)
 
-// mutatingVerbs are the af verbs that change factory state. `mail` joined down/sling in #500 and
-// `install` joined them in #502 Phase 1d. Every one of them belongs to the injectable Runner seam
+// mutatingVerbs are the af verbs that change factory state, `up` included now that the console
+// starts a single agent. Every one of them belongs to the injectable Runner seam
 // (ExecRunner / RunStream) — with exactly one sanctioned exception, genjob (see
 // isExemptFromMutateLint), which must self-spawn a detached child the Runner cannot host.
-var mutatingVerbs = map[string]bool{"down": true, "sling": true, "mail": true, "install": true}
+var mutatingVerbs = map[string]bool{"up": true, "down": true, "sling": true, "mail": true, "install": true}
 
 // forbiddenTmuxInput flags any tmux INPUT/interaction primitive. Matched in QUOTED-argv context so
 // prose and identifiers ("attachment", "// attach …", sendKeys) never false-positive; the READ
@@ -52,7 +52,8 @@ func isExemptFromShellLint(path string) bool {
 
 // isExemptFromMutateLint reports whether path is the ONE file allowed to spawn a mutating af verb
 // directly: internal/genjob/job.go, which self-spawns a DETACHED `af install --agents` child writing
-// an O_APPEND log — a lifetime the request-scoped Runner seam cannot host (design Phase 2 JOB / H-3).
+// an O_APPEND log, then its `af up` the same way — a lifetime the request-scoped Runner seam cannot
+// host (design Phase 2 JOB / H-3).
 // Its argv is fixed and carries zero caller input (AC-10). The exemption is keyed on the exact path
 // suffix, so no sibling inherits it, and it scopes ONLY the mutating-af class.
 //
@@ -404,6 +405,7 @@ func detectsMutate(t *testing.T, src string) bool {
 // forbidden literal, preserving the invariant scanTree's skip of lint_test.go rests on.
 func TestExec_NoLiveTreeMutation_MutateSelfNegative(t *testing.T) {
 	mustFlag := map[string]string{
+		"up":                       "func f(name string) { _ = " + `exec.Command(` + `"af", "up", name) }`,
 		"down":                     "func f(name string) { _ = " + `exec.Command(` + `"af", "down", name) }`,
 		"sling":                    "func f(name string) { _ = " + `exec.Command(` + `"af", "sling", "--agent", name) }`,
 		"mail (#500)":              "func f(name string) { _ = " + `exec.Command(` + `"af", "mail", "send", name) }`,

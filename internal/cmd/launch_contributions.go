@@ -61,7 +61,7 @@ func launchContributions(ctx context.Context, root, agentName, agentDir string, 
 	}
 	if len(env) > 0 {
 		nextStep, formula := nextReadyStep(ctx, root, agentDir)
-		c.ModelEnv = withEffortLevel(root, agentDir, env, nextStep, formula)
+		c.ModelEnv = withEffortLevel(ctx, root, agentDir, env, nextStep, formula)
 	}
 	fact := buildWindowLaunchFact(root, modelName, env, version)
 	if fact != nil {

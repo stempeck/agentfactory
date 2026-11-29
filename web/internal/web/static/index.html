@@ -3,6 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="af-build" content="">
 <title>Floor · AgentFactory</title>
 <link rel="stylesheet" href="styles/variables.css">
 <link rel="stylesheet" href="styles/main.css">
@@ -63,6 +64,12 @@
 
   <!-- live agent grid (populated from /api/agents) -->
   <ul class="grid" id="grid" aria-live="polite"></ul>
+
+  <section class="start-report" id="start-report" aria-label="Start report" role="status" hidden>
+    <h3 id="start-report-title"></h3>
+    <pre id="start-report-text"></pre>
+    <button class="btn" id="start-report-dismiss" type="button">Dismiss</button>
+  </section>
 
   <!-- dark group: stopped agents, appended after the untouched lit pipeline (#500).
        renderDarkGroup manages both hidden flags and the count itself, so both start hidden. -->
@@ -460,7 +467,7 @@
 <section id="view-telemetry" hidden>
   <div class="view-head">
     <h1 class="view-title">Telemetry</h1>
-    <p class="view-sub">Step timings, token usage, and session metrics for this factory. Degradation is reported as data — every state below names what is wrong and what to do about it.</p>
+    <p class="view-sub">Step timings, cost breakdowns, token usage and session metrics, read from this factory's local records for the range you choose. Degradation is reported as data — every state below names what is wrong and what to do about it.</p>
   </div>
 
   <!-- Banner STACK, not a single slot: one line per degraded axis, fixed order
@@ -477,8 +484,32 @@
         <label for="tel-instance">Formula instance</label>
         <select class="field" id="tel-instance"><option value="">All runs</option></select>
       </div>
+      <div class="tel-field">
+        <label for="tel-model">Model</label>
+        <select class="field" id="tel-model" disabled><option value="">All models</option></select>
+      </div>
+      <div class="tel-field">
+        <label for="tel-step">Step</label>
+        <select class="field" id="tel-step" disabled><option value="">All steps</option></select>
+      </div>
+      <div class="tel-field">
+        <label for="tel-since">From</label>
+        <input class="field" type="datetime-local" id="tel-since" disabled>
+      </div>
+      <div class="tel-field">
+        <label for="tel-until">To</label>
+        <input class="field" type="datetime-local" id="tel-until" disabled>
+      </div>
       <button class="ghost inline" type="button" id="tel-refresh"><span aria-hidden="true">⟳</span> Refresh</button>
     </div>
+    <div class="tel-presets" role="group" aria-label="Time range">
+      <button class="ghost inline tel-preset" type="button" id="tel-range-24h" disabled>Last 24 hours</button>
+      <button class="ghost inline tel-preset" type="button" id="tel-range-7d" disabled>7 days</button>
+      <button class="ghost inline tel-preset" type="button" id="tel-range-30d" disabled>30 days</button>
+      <button class="ghost inline tel-preset" type="button" id="tel-range-all" disabled>All retained</button>
+    </div>
+    <p class="tel-note" id="tel-model-note"></p>
+    <p class="tel-note" id="tel-compat" hidden>This af is older than the console: it reports no filter options or cost figures, so the model, step and time-range filters are turned off. Upgrade af to use them.</p>
     <div class="validation" id="tel-filter-err" role="alert" aria-live="polite" hidden></div>
     <p class="tel-meta">
       <span id="tel-fresh">not loaded yet</span>
@@ -495,9 +526,15 @@
     <p class="tel-note" id="tel-steps-note"></p>
   </section>
 
+  <section class="panel" aria-label="Breakdowns">
+    <h2>Breakdowns</h2>
+    <div class="tel-pane" id="tel-breakdowns" aria-live="polite"></div>
+    <p class="tel-note" id="tel-breakdowns-note"></p>
+  </section>
+
   <section class="panel" aria-label="Token usage">
     <h2>Token usage</h2>
-    <p class="tel-meta">window <span class="tel-mono" id="tel-window">—</span></p>
+    <p class="tel-meta">range <span class="tel-mono" id="tel-window">—</span></p>
     <div class="tel-pane" id="tel-tokens" aria-live="polite"></div>
     <p class="tel-note" id="tel-tokens-note"></p>
   </section>

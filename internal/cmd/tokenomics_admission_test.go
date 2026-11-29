@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -344,7 +345,7 @@ func TestBoundaryAdmission(t *testing.T) {
 			t.Fatalf("LoadStartupConfig: %v", err)
 		}
 		r := stepContextReading(fx.root, fx.workDir, fx.agent, startupCfg.Recovery, now)
-		a := stepAdmission(fx.root, fx.workDir, fx.agent, "offpath", next, r, startupCfg.Tokenomics, startupCfg.Recovery.ContextThresholdPct)
+		a := stepAdmission(context.Background(), fx.root, fx.workDir, fx.agent, "offpath", next, r, startupCfg.Tokenomics, startupCfg.Recovery.ContextThresholdPct, nil)
 
 		if a.decision.Verdict != tokenomics.VerdictNoFit {
 			t.Fatalf("verdict = %q (%s), want %q", a.decision.Verdict, a.decision.Reason, tokenomics.VerdictNoFit)
@@ -368,7 +369,7 @@ func TestBoundaryAdmission(t *testing.T) {
 			t.Fatalf("LoadStartupConfig: %v", err)
 		}
 		r := stepContextReading(fx.root, fx.workDir, fx.agent, startupCfg.Recovery, now)
-		a := stepAdmission(fx.root, fx.workDir, fx.agent, "offpath", "no-such-step", r, startupCfg.Tokenomics, startupCfg.Recovery.ContextThresholdPct)
+		a := stepAdmission(context.Background(), fx.root, fx.workDir, fx.agent, "offpath", "no-such-step", r, startupCfg.Tokenomics, startupCfg.Recovery.ContextThresholdPct, nil)
 
 		if a.decision.Verdict != tokenomics.VerdictObserve || a.decision.Reason != tokenomics.ReasonNoLearnedData {
 			t.Errorf("cold verdict = %q/%q, want observe/%q", a.decision.Verdict, a.decision.Reason, tokenomics.ReasonNoLearnedData)
@@ -398,7 +399,7 @@ func TestBoundaryAdmission(t *testing.T) {
 		tcfg := startupCfg.Tokenomics
 		tcfg.Enabled = "off"
 		r := stepContextReading(fx.root, fx.workDir, fx.agent, startupCfg.Recovery, now)
-		a := stepAdmission(fx.root, fx.workDir, fx.agent, "offpath", next, r, tcfg, startupCfg.Recovery.ContextThresholdPct)
+		a := stepAdmission(context.Background(), fx.root, fx.workDir, fx.agent, "offpath", next, r, tcfg, startupCfg.Recovery.ContextThresholdPct, nil)
 
 		if a.decision.Reason != tokenomics.ReasonMechanismOff {
 			t.Errorf("reason = %q, want %q — the enum vetoes the toggle file", a.decision.Reason, tokenomics.ReasonMechanismOff)
@@ -437,12 +438,12 @@ func TestBoundaryAdmission(t *testing.T) {
 		// Control: with no marker the agent runs the default profile, whose 200000-token window is
 		// what the small-profile appetite would have to fit in — and it has no learned data at all
 		// under that key, so the mechanism is inert. This is the state the marker changes.
-		if a := stepAdmission(fx.root, fx.workDir, fx.agent, "offpath", "s-1", r, startupCfg.Tokenomics, startupCfg.Recovery.ContextThresholdPct); a.window.Tokens != 200000 {
+		if a := stepAdmission(context.Background(), fx.root, fx.workDir, fx.agent, "offpath", "s-1", r, startupCfg.Tokenomics, startupCfg.Recovery.ContextThresholdPct, nil); a.window.Tokens != 200000 {
 			t.Fatalf("no marker: window = %d, want the default profile's 200000", a.window.Tokens)
 		}
 
 		writeModelOverride(fx.workDir, "big")
-		a := stepAdmission(fx.root, fx.workDir, fx.agent, "offpath", "s-1", r, startupCfg.Tokenomics, startupCfg.Recovery.ContextThresholdPct)
+		a := stepAdmission(context.Background(), fx.root, fx.workDir, fx.agent, "offpath", "s-1", r, startupCfg.Tokenomics, startupCfg.Recovery.ContextThresholdPct, nil)
 
 		if a.appetite.Tokens != 150000 {
 			t.Fatalf("the appetite was not keyed on the launched profile (tokens = %d); the rest of "+
@@ -465,7 +466,7 @@ func TestBoundaryAdmission(t *testing.T) {
 		if err != nil {
 			t.Fatalf("LoadStartupConfig: %v", err)
 		}
-		a := stepAdmission(fx.root, fx.workDir, fx.agent, "offpath", "s-1", statusline.NoReading(), startupCfg.Tokenomics, startupCfg.Recovery.ContextThresholdPct)
+		a := stepAdmission(context.Background(), fx.root, fx.workDir, fx.agent, "offpath", "s-1", statusline.NoReading(), startupCfg.Tokenomics, startupCfg.Recovery.ContextThresholdPct, nil)
 
 		if !a.admits() {
 			t.Error("a nil reading refused admission; K7 fails OPEN, which is the inverse of this file's grain and deliberate")
@@ -803,8 +804,8 @@ func TestBoundaryHandoff_NoSpuriousRecycleOnCheapNextStep(t *testing.T) {
 			t.Fatalf("LoadStartupConfig: %v", err)
 		}
 		r := stepContextReading(fx.root, fx.workDir, fx.agent, startupCfg.Recovery, now)
-		return stepAdmission(fx.root, fx.workDir, fx.agent, "offpath", "next", r,
-			startupCfg.Tokenomics, startupCfg.Recovery.ContextThresholdPct)
+		return stepAdmission(context.Background(), fx.root, fx.workDir, fx.agent, "offpath", "next", r,
+			startupCfg.Tokenomics, startupCfg.Recovery.ContextThresholdPct, nil)
 	}
 
 	t.Run("a cheap next step at 45% occupancy does not recycle", func(t *testing.T) {
@@ -854,8 +855,8 @@ func TestFreshFits_UsesAbsolutePeak(t *testing.T) {
 		t.Fatalf("LoadStartupConfig: %v", err)
 	}
 	r := stepContextReading(fx.root, fx.workDir, fx.agent, startupCfg.Recovery, now)
-	a := stepAdmission(fx.root, fx.workDir, fx.agent, "offpath", "next", r,
-		startupCfg.Tokenomics, startupCfg.Recovery.ContextThresholdPct)
+	a := stepAdmission(context.Background(), fx.root, fx.workDir, fx.agent, "offpath", "next", r,
+		startupCfg.Tokenomics, startupCfg.Recovery.ContextThresholdPct, nil)
 
 	// The freshFits leg is only computed on a no-fit decision; assert the decision first so a
 	// vacuous admit cannot let the freshFits assertion pass without exercising the seam.
@@ -897,7 +898,7 @@ func TestAttestationOnlyWhenReduced(t *testing.T) {
 	t.Run("a launch whose export equals the profile's declared level attests nothing", func(t *testing.T) {
 		fx := setup(t)
 
-		got := withEffortLevel(fx.root, fx.workDir, launchEnv("low"), nextStep, "")
+		got := withEffortLevel(context.Background(), fx.root, fx.workDir, launchEnv("low"), nextStep, "")
 
 		if lvl := effortLevelIn(got); lvl != "low" {
 			t.Fatalf("the export is %q, want the declared low; the attestation assertion below only "+
@@ -914,7 +915,7 @@ func TestAttestationOnlyWhenReduced(t *testing.T) {
 	t.Run("an undeclared profile whose export differs still attests", func(t *testing.T) {
 		fx := setup(t)
 
-		crumb := attestationOf(withEffortLevel(fx.root, fx.workDir, launchEnv(""), nextStep, ""))
+		crumb := attestationOf(withEffortLevel(context.Background(), fx.root, fx.workDir, launchEnv(""), nextStep, ""))
 		if crumb.Level != "medium" {
 			t.Fatalf("the export is %q, want medium; without a real reduction the attestation below "+
 				"proves nothing", crumb.Level)
@@ -963,7 +964,7 @@ func TestFirstSessionSelectsLevel(t *testing.T) {
 	t.Run("a first-session launch with the formula plumbed selects the level", func(t *testing.T) {
 		fx := setup(t)
 
-		got := withEffortLevel(fx.root, fx.workDir, launchEnv(""), nextStep, formula)
+		got := withEffortLevel(context.Background(), fx.root, fx.workDir, launchEnv(""), nextStep, formula)
 
 		if lvl := effortLevelIn(got); lvl != "medium" {
 			t.Errorf("%s = %q on the first session, want medium — the step's learned history warrants a "+
@@ -998,7 +999,7 @@ func TestFirstSessionSelectsLevel(t *testing.T) {
 	t.Run("no plumbed formula and no last_closed_step selects nothing", func(t *testing.T) {
 		fx := setup(t)
 
-		got := withEffortLevel(fx.root, fx.workDir, launchEnv(""), nextStep, "")
+		got := withEffortLevel(context.Background(), fx.root, fx.workDir, launchEnv(""), nextStep, "")
 
 		if lvl := effortLevelIn(got); lvl != "" {
 			t.Errorf("%s = %q with neither a plumbed formula nor a last_closed_step, want empty — the "+

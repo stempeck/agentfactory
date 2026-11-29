@@ -33,7 +33,7 @@ import (
 //
 // bob's row is the Gap-1 catcher: with AF_ACTOR=alice, populateAgentStep's
 // store.Ready call for bob's molecule must bypass the actor overlay
-// (agents.go:170 IncludeAllAgents:true, the Phase-2 fix) or bob's bob-assigned
+// (IncludeAllAgents:true on that Ready call) or bob's bob-assigned
 // step is hidden -> 0 ready -> step_state "blocked" with an empty step_id (the
 // exact #458 symptom). Revert that flag and this test goes RED on bob's row;
 // restore it and it passes (the AC #5 red->green, demonstrable in a deps-present
@@ -50,6 +50,7 @@ func TestAgentsListIntegration_OwnInstancePerAgent(t *testing.T) {
 	const (
 		aliceFormula = "alice-formula"
 		bobFormula   = "bob-formula"
+		carolFormula = "carol-formula"
 	)
 
 	binary := buildAF(t)
@@ -78,7 +79,8 @@ func TestAgentsListIntegration_OwnInstancePerAgent(t *testing.T) {
 	// agents.json (manager/supervisor) written by install --init.
 	agentsJSON := `{"agents":{` +
 		`"alice":{"type":"autonomous","description":"a","formula":"` + aliceFormula + `"},` +
-		`"bob":{"type":"autonomous","description":"b","formula":"` + bobFormula + `"}}}`
+		`"bob":{"type":"autonomous","description":"b","formula":"` + bobFormula + `"},` +
+		`"carol":{"type":"autonomous","description":"c","formula":"` + carolFormula + `"}}}`
 	agentsPath := filepath.Join(workspace, ".agentfactory", "agents.json")
 	if err := os.WriteFile(agentsPath, []byte(agentsJSON), 0o644); err != nil {
 		t.Fatalf("write agents.json: %v", err)
@@ -96,6 +98,9 @@ func TestAgentsListIntegration_OwnInstancePerAgent(t *testing.T) {
 	ctx := context.Background()
 	aliceStep := seedAgentFormula(ctx, t, store, "alice", aliceFormula, "Alice builds the thing")
 	bobStep := seedAgentFormula(ctx, t, store, "bob", bobFormula, "Bob builds the thing")
+	// No step of carol's is ready, so her row must still name the step she is waiting at. The real
+	// store's ids are random, so only the creation-time rule can find it.
+	carolStep := seedChainedSteps(t, store, "carol", carolFormula)[4]
 
 	// Run the caller with AF_ACTOR=alice. runAF threads only HOME, so set AF_ACTOR
 	// explicitly (Gotcha: the actor-overlay path Gap-1 lives on is only exercised
@@ -107,6 +112,20 @@ func TestAgentsListIntegration_OwnInstancePerAgent(t *testing.T) {
 	// is the cross-actor Gap-1 catcher.
 	assertOwnInstance(t, byName, "alice", aliceFormula, aliceStep)
 	assertOwnInstance(t, byName, "bob", bobFormula, bobStep)
+
+	carol, ok := byName["carol"]
+	if !ok {
+		t.Fatalf("carol missing from `af agents list` output (rows: %v)", keysOfRows(byName))
+	}
+	if carol.Running || carol.Status != "stopped" {
+		t.Errorf("carol: running=%v status=%q, want running=false status=stopped", carol.Running, carol.Status)
+	}
+	if carol.StepState != "blocked" || carol.StepID != "" {
+		t.Errorf("carol: step_state=%q step_id=%q, want blocked with no ready step", carol.StepState, carol.StepID)
+	}
+	if carol.OpenStepID != carolStep.ID || carol.OpenStepTitle != carolStep.Title {
+		t.Errorf("carol: (open_step_id, open_step_title) = (%q, %q), want the fifth step (%q, %q)", carol.OpenStepID, carol.OpenStepTitle, carolStep.ID, carolStep.Title)
+	}
 }
 
 // seedAgentFormula creates one agent's non-terminal formula-instance epic
@@ -205,6 +224,12 @@ func assertOwnInstance(t *testing.T, byName map[string]agentListItem, agent, wan
 	}
 	if row.StepState != "ready" {
 		t.Errorf("%s.step_state = %q, want \"ready\" (operator actor must not hide a non-actor agent's own ready step)", agent, row.StepState)
+	}
+	if row.Running || row.Status != "stopped" {
+		t.Errorf("%s: running=%v status=%q, want running=false status=stopped (no session exists)", agent, row.Running, row.Status)
+	}
+	if row.OpenStepID != row.StepID || row.OpenStepTitle != row.StepTitle {
+		t.Errorf("%s: (open_step_id, open_step_title) = (%q, %q), want the ready own step (%q, %q)", agent, row.OpenStepID, row.OpenStepTitle, row.StepID, row.StepTitle)
 	}
 }
 

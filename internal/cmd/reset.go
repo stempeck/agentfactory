@@ -18,6 +18,11 @@ func resetAgentState(ctx context.Context, w io.Writer, factoryRoot, agentName, r
 	// question on a --reset is what it destroyed, and beads-closed is the honest answer to set
 	// beside the vault it did not touch.
 	var closedCount int
+	// The gate comes from the caller's one read: af sling already read it, and a read here
+	// would be its second.
+	if vt := verbTelemetryFrom(ctx); vt.enabled {
+		recordRunBoundary(factoryRoot, resolveAgentDir(factoryRoot, agentName), agentName, vt.verb)
+	}
 	store, err := newIssueStore(factoryRoot, agentName)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%s: warning: cannot initialize store for bead cleanup: %v\n", agentName, err)

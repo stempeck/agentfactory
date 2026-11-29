@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -669,7 +670,14 @@ func runImprovementCompleteCore(agentDir, factoryRoot string, reap bool, note st
 	// LAST, and deliberately after the body above is composed: improvementContextNote and
 	// improvementWasteNote both read this run's own records in-process, so a record appended any
 	// earlier would be counted as evidence about itself.
-	recordImprovementSession(factoryRoot, agentDir, marker)
+	agent, gateOn := recordImprovementSession(factoryRoot, agentDir, marker)
+
+	// #780 K6: the run's last step can only be settled after its close, which af done's final
+	// branch could not do. Before the teardown, which removes the worktree, and reading no
+	// session state, because the watchdog's --reap runs this same core from the factory root.
+	if gateOn {
+		settleAgentCost(context.Background(), factoryRoot, agent, time.Now().UTC(), costDoneSettleSlice)
+	}
 
 	// Release the identity lock af done deferred (PID-agnostic file removal).
 	_ = lock.New(agentDir).Release()
@@ -746,7 +754,7 @@ func improvementContextEvidence(factoryRoot, instanceID string, now time.Time) (
 	if instanceID == "" {
 		return 0, nil
 	}
-	dto, err := telemetryReportDTO(factoryRoot, "", instanceID, now)
+	dto, err := telemetryReportDTO(factoryRoot, telemetryReportFilter{Instance: instanceID}, now)
 	if err != nil {
 		return 0, nil
 	}
@@ -754,8 +762,14 @@ func improvementContextEvidence(factoryRoot, instanceID string, now time.Time) (
 	for _, row := range dto.Rows {
 		carries := row.CtxTokensStart != nil || row.CtxTokensEnd != nil || row.CtxTokensTotal != nil ||
 			row.CtxUsedPct != nil || row.CumTokensDelta != nil
+		// A recycled step a cost_boundary later closed reads "ended" in the report; this
+		// verdict keeps counting it as INTERRUPTED, as before the boundary existed.
+		status := row.Status
+		if row.legacyStatus != "" {
+			status = row.legacyStatus
+		}
 		switch {
-		case row.Status == statusInterrupted:
+		case status == statusInterrupted:
 			interrupted++
 			carries = true
 		case row.ConsumptionState == consumptionUnattributable:

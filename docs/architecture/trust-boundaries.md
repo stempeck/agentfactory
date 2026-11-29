@@ -187,9 +187,10 @@ is an architectural decision (see `subsystems/hooks.md`).
 
 ### GitHub issue → dispatcher → healing agents (advisory-heal)
 
-**Trust model:** A red scheduled `advisory-decay` run on stempeck/agentfactory-pro files one issue
-per pin, and the `advisory-heal` dispatch workflow in pro's tracked `.agentfactory/dispatch.json`
-routes each issue through fable-implement, fable-review and fable-increment. The public repository
+**Trust model:** A red `advisory-decay` run of `main` on stempeck/agentfactory-pro (a merge, the daily
+schedule or an operator's `gh workflow run test.yml`) files one issue per pin while its commit is
+still the head of `main`, and the `advisory-heal` dispatch workflow in pro's tracked
+`.agentfactory/dispatch.json` routes each issue through fable-implement, fable-review and fable-increment. The public repository
 runs the same code with the install and filing steps skipped, and is healed only by a publish. What
 the agents treat as work input is bounded at every hop:
 - **Who can start a heal:** whoever can apply labels. The dispatcher acts on any issue that carries
@@ -198,6 +199,9 @@ the agents treat as work input is bounded at every hop:
   access or above, and the job's own token (`issues: write`, granted to the `advisory-decay` job
   alone). The first phase label is the dedicated `heal-implement`, never a label an issue template
   applies.
+- **Who can start a raise:** collaborators with write access, by running `gh workflow run test.yml`
+  on `main`; they can already apply the labels, so this adds no capability. A run of any other ref
+  files nothing: the steps' `if:` requires `github.ref == 'refs/heads/main'`.
 - **What the issue may carry:** validated identifiers only. The filer renders advisory ids,
   aliases, `package@version` keys, versions, dates, ecosystems and repository names after checking
   each against a fixed grammar, and fails the step on any field that does not match; it never
@@ -230,9 +234,9 @@ on an open pull request and never approves or merges it, rather than by GitHub. 
 agent identity plus CODEOWNERS on the register would make them mechanical.
 
 **Anchors:**
-- gh install step: `.github/workflows/test.yml:288-290` (`.github/install-gh.sh`); filing step and
-  its repository guard: `.github/workflows/test.yml:291-298`; job-level `issues: write`:
-  `.github/workflows/test.yml:277-279`.
+- gh install step: the `install gh` step of the `advisory-decay` job in `.github/workflows/test.yml`
+  (`.github/install-gh.sh`); filing step and its repository and ref guard: that job's
+  `file healing issues` step; job-level `issues: write`: that job's `permissions` block.
 - Filer (grammar checks, backticked keys, `gh issue lock`): `.github/advisory-issue.sh`.
 - Record writer and the one fix rule: `.github/advisory-audit.sh` (`ADVISORY_AUDIT_RECORD`, the
   `probe` function).

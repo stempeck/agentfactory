@@ -8,11 +8,16 @@
 package entrypoint
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/stempeck/agentfactory-web/internal/rendezvous"
 )
 
 const (
@@ -150,13 +155,135 @@ func execCapableTempDir(t *testing.T) string {
 	return dir
 }
 
+// The four outcome lines the guard may print, as rendered by runGuard's log shims.
+const (
+	outcomeStarted     = "SUCCESS: Web UI started (optional)"
+	outcomeDeclined    = "INFO: Web UI declined: the old console keeps serving (see /tmp/webui.log)"
+	outcomeFailed      = "WARN: Web UI launch failed (see /tmp/webui.log); continuing"
+	outcomeUnconfirmed = "WARN: Web UI did not confirm within 40s (see /tmp/webui.log); continuing"
+)
+
+const placeholderPID = 999999
+
+// recordTemplate returns the console's exact record bytes as a printf format with the pid as %s,
+// so the guard's parser is fed what rendezvous.WriteEndpoint really writes, not a hand-typed copy.
+func recordTemplate(t *testing.T) string {
+	t.Helper()
+	scratch := t.TempDir()
+	info := rendezvous.EndpointInfo{
+		Transport: "tcp",
+		Address:   "127.0.0.1:1",
+		PID:       placeholderPID,
+		StartedAt: time.Now().UTC().Format(time.RFC3339),
+		Build:     strings.Repeat("ab", 32),
+	}
+	if err := rendezvous.WriteEndpoint(scratch, info); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(rendezvous.ServerFile(scratch))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := string(data)
+	if strings.Count(rec, strconv.Itoa(placeholderPID)) != 1 || strings.ContainsAny(rec, `%\'`) {
+		t.Fatalf("record layout cannot be carried as a single-quoted printf format:\n%s", rec)
+	}
+	return strings.Replace(rec, strconv.Itoa(placeholderPID), "%s", 1)
+}
+
+// publishOldConsole writes the record of a console that is not the guard's child: the pid is this
+// test process, alive and never equal to the guard's $!.
+func publishOldConsole(t *testing.T, root string) {
+	t.Helper()
+	info := rendezvous.EndpointInfo{
+		Transport: "tcp",
+		Address:   "127.0.0.1:1",
+		PID:       os.Getpid(),
+		StartedAt: time.Now().UTC().Format(time.RFC3339),
+		Build:     strings.Repeat("cd", 32),
+	}
+	if err := rendezvous.WriteEndpoint(root, info); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type fakeWebui struct {
+	bindDelay string // sleep before publishing, "" for none
+	publish   bool   // write the record naming the fake's own $$
+	linger    string // sleep after publishing, as a live console would keep running
+	stderr    string
+	exitCode  int
+}
+
+// installFake writes $HOME/.local/bin/webui and returns the marker the fake creates as its last act.
+// The fake ends on its own; the registered cleanup waits for the marker so the temp HOME is never
+// removed under a still-running fake (no test signals a process).
+func installFake(t *testing.T, home string, f fakeWebui) string {
+	t.Helper()
+	bin := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(home, "fake-webui-done")
+	var b strings.Builder
+	b.WriteString("#!/bin/sh\n")
+	if f.bindDelay != "" {
+		fmt.Fprintf(&b, "sleep %s\n", f.bindDelay)
+	}
+	if f.publish {
+		// ${AF_ROOT:-} rather than :? so a guard that stops exporting AF_ROOT still yields the marker
+		// and a distinct exit status instead of a silently vanished fake.
+		fmt.Fprintf(&b, "root=\"${AF_ROOT:-}\"\n"+
+			"if [ -z \"$root\" ]; then echo 'fake webui: AF_ROOT not exported' >&2; : > '%s'; exit 2; fi\n"+
+			"mkdir -p \"$root/.runtime\"\n"+
+			"rec=\"$root/.runtime/webui_server.json\"\n"+
+			"printf '%s' \"$$\" > \"$rec.fake.$$\" && mv -f \"$rec.fake.$$\" \"$rec\"\n",
+			marker, recordTemplate(t))
+	}
+	if f.linger != "" {
+		fmt.Fprintf(&b, "sleep %s\n", f.linger)
+	}
+	if f.stderr != "" {
+		fmt.Fprintf(&b, "echo '%s' >&2\n", f.stderr)
+	}
+	fmt.Fprintf(&b, ": > '%s'\nexit %d\n", marker, f.exitCode)
+	if err := os.WriteFile(filepath.Join(bin, "webui"), []byte(b.String()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { waitFakeDone(t, marker) })
+	return marker
+}
+
+func waitFakeDone(t *testing.T, marker string) {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(marker); err == nil {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Errorf("fake webui never finished (no %s within 20s)", marker)
+}
+
+func countOutcomes(out string) int {
+	n := 0
+	for _, line := range strings.Split(out, "\n") {
+		switch strings.TrimSpace(line) {
+		case outcomeStarted, outcomeDeclined, outcomeFailed, outcomeUnconfirmed:
+			n++
+		}
+	}
+	return n
+}
+
 // TestEntrypoint_WebuiPresent_TakesLaunchBranch is the non-vacuity counterpart (mirrors
-// lint_test.go's SelfNegative): it proves the guard actually DISCRIMINATES on the executable bit.
-// With an executable webui present, the if-branch is taken ("Web UI started") and the skip message
-// is NOT printed. The fake webui never needs to RUN — the backgrounded `nohup … &` returns 0
-// regardless — but `[ -x ]` does need a filesystem that honors the mode bit (see execBitHonored),
-// hence execCapableTempDir for the HOME. Still a no-op vs the live tree (temp HOME; the only
-// external write is a throwaway /tmp/webui.log).
+// lint_test.go's SelfNegative): it proves the guard DISCRIMINATES on the executable bit. With an
+// executable webui present, the if-branch is taken ("Web UI started") and the skip message is NOT
+// printed. "Started" means the record names the guard's own child, so the fake publishes a record
+// with its own $$ and stays alive like a console would; the record already on disk names another
+// pid, so it alone cannot confirm the launch. `[ -x ]` needs a filesystem that honors the mode bit
+// (see execBitHonored), hence execCapableTempDir for the HOME.
 func TestEntrypoint_WebuiPresent_TakesLaunchBranch(t *testing.T) {
 	root := repoRoot(t)
 	src, err := os.ReadFile(filepath.Join(root, "quickstart.sh"))
@@ -166,27 +293,8 @@ func TestEntrypoint_WebuiPresent_TakesLaunchBranch(t *testing.T) {
 	guard := extractGuard(t, string(src))
 
 	home := execCapableTempDir(t)
-	bin := filepath.Join(home, ".local", "bin")
-	if err := os.MkdirAll(bin, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(bin, "webui"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	// Publish the rendezvous file the guard polls for ("${AF_ROOT:-$PWD}/.runtime/webui_server.json").
-	// The throwaway webui exits without writing it, so without this the guard would poll 5s, time out,
-	// and take the warn branch — never printing the success message this test asserts. Pre-publishing it
-	// (under the test-controlled AF_ROOT=home that runGuard exports) drives the guard's success branch
-	// deterministically and instantly. We do NOT rely on the fake webui actually executing (the [ -x ]
-	// gate is mode-bit only), matching this suite's hermetic, exec-FS-independent contract.
-	runtimeDir := filepath.Join(home, ".runtime")
-	if err := os.MkdirAll(runtimeDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(runtimeDir, "webui_server.json"), []byte("{}\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	installFake(t, home, fakeWebui{publish: true, linger: "1"})
+	publishOldConsole(t, home)
 
 	out, err := runGuard(t, guard, home)
 	if err != nil {
@@ -197,5 +305,115 @@ func TestEntrypoint_WebuiPresent_TakesLaunchBranch(t *testing.T) {
 	}
 	if strings.Contains(out, "skipping optional web UI") {
 		t.Errorf("else-branch wrongly taken with a binary present; output:\n%s", out)
+	}
+}
+
+// TestEntrypoint_GuardReportsReplacedOrDeclined pins that the guard reports what the launch actually
+// did: "started" only when the record names its own child ($!), "declined" when the child exits 0
+// leaving another console's record in place, "failed" on a non-zero exit, and that a bind slower than
+// a worst-case replace (replaceStopWait 5s + 2 x HealthTimeout) is still confirmed. The guard runs
+// under set -euo pipefail, so a bare `wait` on a failed child would abort the script; every case
+// therefore also requires a clean exit and control past the guard.
+func TestEntrypoint_GuardReportsReplacedOrDeclined(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Fatalf("bash is required to run the shipped guard: %v", err)
+	}
+	src, err := os.ReadFile(filepath.Join(repoRoot(t), "quickstart.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard := extractGuard(t, string(src))
+
+	cases := []struct {
+		name       string
+		oldConsole bool
+		fake       fakeWebui
+		want       string
+		lacks      []string
+		noWaiter   bool
+	}{
+		{
+			name:       "replaced",
+			oldConsole: true,
+			fake:       fakeWebui{publish: true, linger: "1"},
+			want:       outcomeStarted,
+			lacks:      []string{"declined", "failed"},
+		},
+		{
+			name: "fresh",
+			fake: fakeWebui{publish: true, linger: "1"},
+			want: outcomeStarted,
+		},
+		{
+			name:       "declined",
+			oldConsole: true,
+			fake:       fakeWebui{},
+			want:       outcomeDeclined,
+			lacks:      []string{"Web UI started"},
+		},
+		{
+			name:  "failed",
+			fake:  fakeWebui{stderr: "boom", exitCode: 3},
+			want:  outcomeFailed,
+			lacks: []string{"started", "declined"},
+		},
+		{
+			// 6s outlasts a 5s poll bound yet stays well inside the 40s one.
+			name: "slow bind still confirmed",
+			fake: fakeWebui{bindDelay: "6", publish: true, linger: "1"},
+			want: outcomeStarted,
+		},
+		{
+			name:       "no generate job, no waiter",
+			oldConsole: true,
+			fake:       fakeWebui{publish: true, linger: "1"},
+			want:       outcomeStarted,
+			noWaiter:   true,
+		},
+	}
+
+	var skipped []string
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Cleanup(func() {
+				if t.Skipped() {
+					skipped = append(skipped, c.name)
+				}
+			})
+			home := execCapableTempDir(t)
+			marker := installFake(t, home, c.fake)
+			if c.oldConsole {
+				publishOldConsole(t, home)
+			}
+
+			out, err := runGuard(t, guard, home)
+			if err != nil {
+				t.Fatalf("guard aborted with %v; output:\n%s", err, out)
+			}
+			if !strings.Contains(out, "PAST_GUARD_SENTINEL") {
+				t.Errorf("control did not flow past the guard; output:\n%s", out)
+			}
+			if !strings.Contains(out, c.want) {
+				t.Errorf("want outcome %q; output:\n%s", c.want, out)
+			}
+			if n := countOutcomes(out); n != 1 {
+				t.Errorf("want exactly one outcome line, got %d; output:\n%s", n, out)
+			}
+			for _, s := range c.lacks {
+				if strings.Contains(out, s) {
+					t.Errorf("output must not contain %q; output:\n%s", s, out)
+				}
+			}
+			if c.noWaiter {
+				waitFakeDone(t, marker)
+				waiterLog := filepath.Join(home, ".runtime", "webui-waiter.log")
+				if _, err := os.Stat(waiterLog); !os.IsNotExist(err) {
+					t.Errorf("a waiter ran with no generate job on disk (%s exists or is unreadable: %v)", waiterLog, err)
+				}
+			}
+		})
+	}
+	if len(skipped) > 0 {
+		t.Errorf("subtests skipped, so the guard went unexercised: %v", skipped)
 	}
 }

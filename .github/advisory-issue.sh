@@ -1,16 +1,18 @@
 #!/bin/bash
 # Healing-issue filer: turns the finding record the advisory audit writes at ADVISORY_AUDIT_RECORD
 # (schema v1) into one locked issue per pin a pull request changes, labelled from ADVISORY_ISSUE_LABELS,
-# and files nothing a rerun already filed: it searches the open issues carrying ADVISORY_DEDUPE_LABEL,
-# which must be one of those labels. It reads the record and nothing else, so the audit stays the one
-# owner of class, key and fix; the filer only groups findings that come from one pin.
+# and files nothing a rerun already filed: it reads the open issues carrying ADVISORY_DEDUPE_LABEL, which
+# must be one of those labels. It reads the record and nothing else, so the audit stays the one owner of
+# class, key and fix; the filer only groups findings that come from one pin. It files only while
+# GITHUB_SHA, the commit the audit ran on, is still the tip of GITHUB_REF, so a re-run of an old run, or
+# a run that main moved past, never files an old tree's findings.
 # ADVISORY_ISSUE_DRY_RUN=1 prints the would-be issues without any gh call.
 # Bash 3.2 compatible, because macOS runs it under /bin/bash.
 set -u
 
 # Every exit appends one line to the job summary, so a run that stopped before filing reads differently
 # on the run page from one that had nothing to file.
-filed=0 already_open=0 failed=0 would_file=0 finished=0 work=""
+filed=0 already_open=0 failed=0 would_file=0 finished=0 work="" moved_to=""
 dry_run=0
 [ "${ADVISORY_ISSUE_DRY_RUN:-}" = 1 ] && dry_run=1
 summarize() {
@@ -21,6 +23,9 @@ summarize() {
       line="advisory issues (dry run): $would_file would be filed, none filed"
     else
       line="advisory issues: $filed filed, $already_open already open, $failed failed"
+      if [ -n "$moved_to" ]; then
+        line="$line; not filed: $sha is no longer the head of $ref (now $moved_to); start a run of the head with \`gh workflow run test.yml\` unless one is already queued"
+      fi
     fi
     if [ "$status" -ne 0 ] && [ "$finished" -eq 0 ]; then
       line="$line; stopped early (exit $status), see the step log"
@@ -58,6 +63,18 @@ if ! [[ $server =~ $server_re ]]; then
 fi
 if ! [[ $run_id =~ $digits_re ]]; then
   echo "ERROR: GITHUB_RUN_ID=\"$run_id\" is not a run number" >&2
+  exit 1
+fi
+sha="${GITHUB_SHA:-}"
+ref="${GITHUB_REF:-}"
+sha_re='^[0-9a-f]{40}$'
+branch_ref_re='^refs/heads/[A-Za-z0-9._/-]+$'
+if ! [[ $sha =~ $sha_re ]]; then
+  echo "ERROR: GITHUB_SHA=\"$sha\" is not a 40-digit commit id" >&2
+  exit 1
+fi
+if [ "$dry_run" -eq 0 ] && { ! [[ $ref =~ $branch_ref_re ]] || [[ $ref == *..* ]]; }; then
+  echo "ERROR: GITHUB_REF=\"$ref\" is not a branch ref (refs/heads/<name>); only a run of a branch can file" >&2
   exit 1
 fi
 
@@ -153,8 +170,8 @@ esac
 
 # ---- The issue bodies -----------------------------------------------------------------------------
 # "What fixes it" reads only the class's named source field and never compares versions: the audit's
-# fix rule already decided what counts as a fix. litellm is the one policy constant here, because
-# ADR-024 / D21 holds its pin even when a fix is published.
+# fix rule already decided what counts as a fix. A published fix offers both of the pin rule's paths,
+# because only the responder can weigh whether an exception's evidence covers the advisory.
 
 cat > "$work/body.jq" <<'JQ'
 def code: "`\(.)`";
@@ -165,18 +182,20 @@ def once: reduce .[] as $x ([]; if any(.[]; . == $x) then . else . + [$x] end);
 def versions_ok: split(", ") | all(test("\\A[A-Za-z0-9][A-Za-z0-9._@+=-]{0,99}\\z"));
 def rows: "their rows in `internal/cmd/quickstart_pins_test.go`";
 def where:
-  if .ecosystem == "PyPI" then "- PyPI: the hash locks `py/requirements.txt` and `py/litellm-requirements.txt`; raise the floor in the `py/*.in` input, then run `make lock`, which also rewrites `py/lock-wheels.txt`"
+  if .ecosystem == "PyPI" then "- PyPI: the hash locks `py/requirements.txt` and `py/litellm-requirements.txt`; state the version the pin rule selects as an exact `==` pin in the `py/*.in` input (`make lock` resolves a floor to the newest compatible release), then run `make lock`, which also rewrites `py/lock-wheels.txt`"
   elif .ecosystem == "npm" then "- npm: a `*_VERSION` constant in `quickstart.sh` with its checksum constants and \(rows), or `internal/cmd/integrations/playwright/af/package-lock.json`"
   elif .ecosystem == "Go" then "- Go: `GO_TOOLCHAIN_VERSION`, `GO_SHA256_ARM64` and `GO_SHA256_AMD64` in `quickstart.sh`; the `toolchain` line of `go.mod` and of `web/go.mod`; the four `go-version` lanes of `.github/workflows/test.yml`; and \(rows)"
   elif .ecosystem == "apt" then "- apt: `NODE_APT_VERSION` in `quickstart.sh` (the NodeSource `nodejs` package) and its row in `internal/cmd/quickstart_pins_test.go`"
   else "- GitHub: the release of \(.repo | code), pinned by its `*_VERSION` constant in `quickstart.sh` with its `*_SHA256_*` constants and \(rows)" end;
 def mirrors: "Files outside `quickstart.sh` that restate a pin are listed in `internal/cmd/keeptrue_pin_mirrors_test.go` and `internal/cmd/keeptrue_toolchain_parity_test.go`; `make test` fails until each agrees with the pin.";
-def pin_move($key; $fixes):
-  "Move the pin \($key | code) to a fixed version: \($fixes | join(", ")). An exception entry is not an acceptable resolution when a fixed version is published — the audit's `excused-fixable` probe fails it.";
-def held($fixes):
-  "`litellm` stays pinned under ADR-024 / operator decision D21 (its pin moves only on a session-shaped probe), so this finding takes the exception path although \($fixes | join(", ")) is published.";
-def terms($key): "for exactly \($key | code), with a reason, evidence citing this issue, `reviewed` = today and `recheck_by` at most 30 days later";
-def acceptance: "Start the pull request body, on the line after its `Resolves` line, with `Operator acceptance required:` — the operator's merge is the acceptance.";
+def rule: "The pin rule (ADR-030): a pin holds, with reviewed exceptions whose evidence shows the advisory cannot affect agentfactory, while it meets the security bar; an advisory no exception can cover, or another pin's requirement, moves it to the lowest version that has no known advisory against it and is compatible with every other pin (a standalone tool, which agentfactory installs and runs as a program in its own right rather than resolving it with other pins, moves instead to its newest release with no known advisory), and the exceptions that have stopped applying are removed.";
+def covered: "Hold the pin only if the evidence shows the advisory cannot affect agentfactory in every way agentfactory installs, configures and runs it; evidence that covers only some of those ways does not excuse it.";
+def move($key; $fixes):
+  "Move the pin \($key | code) to the lowest version that has no known advisory against it and is compatible with every other pin. If \($key | code) is a standalone tool, move it instead to its newest release with no known advisory, on the release line or channel its pin follows. The published fixes are candidates, not the selection: \($fixes | join(", ")). Check each candidate against every known advisory, and move any pin the move requires by the same rule, not to its newest release.";
+def moved($key): "Then delete the register entries for \($key | code): they excuse nothing once the pin has moved.";
+def otherwise: "Otherwise the pin moves:";
+def terms($key): "for exactly \($key | code), with a reason, evidence citing this issue that shows the advisory cannot affect agentfactory, `reviewed` = today and `recheck_by` at most 30 days later";
+def acceptance: "A pull request that adds or renews an exception entry, or adds `fix_available`, starts its body, on the line after its `Resolves` line, with `Operator acceptance required:` — the operator's merge is the acceptance.";
 def no_fix: "no fixed version above the pin is published";
 def fixable_lines: "These register entries excuse this key although a fix above the pin is published:",
   (.[] | "- entry \(.id | code) excuses \(.advisory | code), published fix: \(.fixed | join(", ")): \(.advisory | link)");
@@ -209,14 +228,16 @@ def finding:
 
 def remedy:
   .key as $key
-  | (($key | sub("@[^@]*$"; "")) == "litellm") as $litellm
   | if .class == "unexcused" then
       ([.advisories[].fixed[]] | once) as $fixes
-      | if .fix_published and ($litellm | not) then pin_move($key; $fixes)
-        elif .fix_published then
-          held($fixes),
-          "Add an exception entry in `.github/advisory-exceptions.json` \(terms($key)), and with `fix_available` set to the lowest published fix to acknowledge it.",
-          acceptance
+      | if .fix_published then
+          covered,
+          "To hold it, add an exception entry in `.github/advisory-exceptions.json` \(terms($key)), with `fix_available` set to the lowest published fix to acknowledge it.",
+          acceptance,
+          "",
+          otherwise,
+          move($key; $fixes),
+          "Then delete the register entries for \($key | code), if there are any: they excuse nothing once the pin has moved."
         else
           (.advisories[] | "- \(.id | code): \(no_fix)"
             + (if .fixed_raw != "" and (.fixed_raw | versions_ok) then " (discarded candidates: \(.fixed_raw))" else "; see \(.id | link)" end)),
@@ -226,32 +247,35 @@ def remedy:
         end
     elif .class == "expired" then
       ([.entries[].fix_available | select(. != "")] + [.excused_fixable[].fixed[]] | once) as $fixes
-      | if ($fixes | length) > 0 and ($litellm | not) then
-          pin_move($key; $fixes),
-          "Then delete the register entries for \($key | code): they excuse nothing once the pin has moved."
-        elif ($fixes | length) > 0 then
-          held($fixes),
-          "Renew each expired entry in `.github/advisory-exceptions.json` \(terms($key)), keeping any `fix_available` it has as it is.",
+      | if ($fixes | length) > 0 then
+          covered,
+          "To hold it, re-review and renew each expired entry in `.github/advisory-exceptions.json` \(terms($key)), keeping any `fix_available` it has as it is.",
           (if (.excused_fixable | length) > 0
            then "Add `fix_available` to each entry listed as excusing a published fix, set to the lowest published fix it names."
            else empty end),
-          acceptance
+          acceptance,
+          "",
+          otherwise,
+          move($key; $fixes),
+          moved($key)
         else
           "No entry names a `fix_available`, and no advisory these entries excuse has a published fix above the pin.",
-          "Renew each expired entry in `.github/advisory-exceptions.json` \(terms($key)) once a fresh review confirms that.",
+          "Renew each expired entry in `.github/advisory-exceptions.json` \(terms($key)) once a fresh review confirms the advisory still cannot affect agentfactory.",
           acceptance
         end
     elif .class == "excused-fixable" then
       ([.entries[].fixed[]] | once) as $fixes
-      | if $litellm then
-          held($fixes),
-          "Add `fix_available` to each entry listed above, set to the lowest published fix it names, and change nothing else in it.",
-          acceptance
-        else
-          pin_move($key; $fixes),
-          "Then delete the entries that excuse \($key | code): they excuse nothing once the pin has moved."
-        end
-    else pin_move($key; .releases)
+      | covered,
+        "To hold it, add `fix_available` to each entry listed above, set to the lowest published fix it names, and change nothing else in it.",
+        acceptance,
+        "",
+        otherwise,
+        move($key; $fixes),
+        moved($key)
+    else
+      "No exception can cover a `node-behind` finding, so the pin moves.",
+      move($key; .releases),
+      "The audit reports `node-behind` until the pin is at or above the newest of these releases."
     end;
 
 . as $r
@@ -265,6 +289,7 @@ def remedy:
     "## Where it is pinned", "",
     (if ($locs | length) == 0 then "No audited pin carries this key." else ($locs[] | where), "", mirrors end), "",
     "## What fixes it", "",
+    rule, "",
     (if ($g | length) == 1 then ($g[0] | remedy)
      else "One version must fix every finding above.", ($g[] | "", "For \("\(.class) \(.key)" | code):", remedy) end), "",
     "## Other findings in this run", "",
@@ -277,9 +302,10 @@ def remedy:
     "- `make test` passes on this pull request's branch.",
     "- The pull request body's first line begins with \("Resolves \($repo)#N" | code), N being this issue's number.",
     "- The pull request lists every pin that moved.",
+    "- Every component whose pin moved is shown to still do its job in agentfactory (ADR-030, a completed move): for the gateway that is ADR-024's session-shaped probe, `af config models check <profile> --first`, passing on the moved pin.",
     "- One pull request per issue.", "",
     "## Run", "",
-    "\($run) (as of \($r.today))" + (if ($r.errors | length) > 0 then "; infrastructure errors in the run: \($r.errors | length)" else "" end), "",
+    "\($run) at commit \($sha | code) (as of \($r.today))" + (if ($r.errors | length) > 0 then "; infrastructure errors in the run: \($r.errors | length)" else "" end), "",
     ($g[] | "<!-- advisory-decay-key: \(.class) \(.key) -->"),
     "<!-- advisory-decay-pin: \($pin) -->"
   ]
@@ -318,7 +344,7 @@ g=0
 while [ "$g" -lt "$ngroups" ]; do
   members=$(jq -c --argjson g "$g" '.[$g].members' "$work/groups.json")
   pin=$(jq -r --argjson g "$g" '.[$g].pin' "$work/groups.json")
-  if ! jq -r --argjson members "$members" --arg pin "$pin" --arg repo "$repo" --arg run "$run_url" -f "$work/body.jq" "$record" > "$work/body.$g" \
+  if ! jq -r --argjson members "$members" --arg pin "$pin" --arg repo "$repo" --arg run "$run_url" --arg sha "$sha" -f "$work/body.jq" "$record" > "$work/body.$g" \
       || ! jq -c --argjson members "$members" '[$members[] as $i | .findings[$i] | "\(.class) \(.key)"]' "$record" > "$work/keys.$g"; then
     echo "ERROR: cannot render the issue body for the pin $pin" >&2
     exit 1
@@ -343,8 +369,8 @@ if [ "$dry_run" -eq 1 ]; then
 fi
 
 # ---- Filing -----------------------------------------------------------------------------------------
-# Every gh read is checked before its answer is used: a failed issue list would match no marker and
-# file a duplicate, and a failed label list would report every label missing.
+# Every gh read is checked before its answer is used: a failed gh api read of the open issues would
+# match no marker and file a duplicate, and a failed label list would report every label missing.
 
 gh_failed() {
   echo "::error::advisory issue: gh $1 failed (exit $2)" >&2
@@ -384,17 +410,37 @@ done
 
 # Pins are unique within one record, so nothing this run files can duplicate a later pin of the same
 # run, and one list answers every pin. A full page may be a truncated list, whose missing issues would
-# be filed again.
+# be filed again. The list is read from the repository's issues, not with gh issue list --label, which
+# is a search query: the search index can lag, and a run that starts right after another must see the
+# issues that one filed. This endpoint also returns pull requests, which fill the page but are no pin's
+# issue. Fields stay out of the argv: a field would make gh api send a POST, which here creates an issue.
 open_limit=100
-open=$(gh issue list --repo "$repo" --state open --label "$dedupe" --limit "$open_limit" --json number,title,body) || gh_failed "issue list" $?
+open_read="repos/$repo/issues?state=open&labels=$(jq -rn --arg l "$dedupe" '$l | @uri')&per_page=$open_limit"
+open=$(gh api "$open_read" --method GET) || gh_failed "api $open_read" $?
 if ! open_count=$(printf '%s' "$open" | jq -e 'if type == "array" then length else false end' 2> /dev/null); then
-  echo "::error::advisory issue: gh issue list answered something other than a list of issues" >&2
+  echo "::error::advisory issue: gh api $open_read answered something other than a list of issues" >&2
   exit 1
 fi
 if [ "$open_count" -ge "$open_limit" ]; then
-  echo "::error::advisory issue: $open_count open $dedupe issues reach the list limit of $open_limit, so the dedupe answer may be truncated; close the stale ones before the loop files again" >&2
+  echo "::error::advisory issue: $open_count open $dedupe issues and pull requests reach the page limit of $open_limit, so the dedupe answer may be truncated; close the stale ones before the loop files again" >&2
   exit 1
 fi
+open=$(printf '%s' "$open" | jq -c '[.[] | select(has("pull_request") | not) | {number, title, body}]') || exit 1
+
+# A heal's merge moves the ref before it closes its issue, so a tip read after the list proves the
+# list predates any newer merge; reading it again before each create keeps that true for every pin.
+still_head() {
+  local answer tip
+  answer=$(gh api "repos/$repo/git/ref/heads/${ref#refs/heads/}" --method GET) || gh_failed "api repos/$repo/git/ref/heads/${ref#refs/heads/}" $?
+  tip=$(printf '%s' "$answer" | jq -r 'if type == "object" and (.object | type) == "object" and (.object.sha | type) == "string" then .object.sha else "" end' 2> /dev/null)
+  if ! [[ $tip =~ $sha_re ]]; then
+    echo "::error::advisory issue: gh api repos/$repo/git/ref/heads/${ref#refs/heads/} answered something other than one commit id" >&2
+    exit 1
+  fi
+  [ "$tip" = "$sha" ] && return 0
+  moved_to=$tip
+  return 1
+}
 
 # An open issue is this pin's when it carries the pin's marker, a key marker for any member's key in
 # any class (every class of one key is one pin), the pin's title or a member's own title. A pin whose
@@ -416,7 +462,7 @@ while [ "$g" -lt "$ngroups" ]; do
             or any($b | scan("<!-- advisory-decay-key: [^ ]+ ([^ ]+) -->"); .[0] as $k | any($members[]; . == $k)))]
        | first | .number // empty' 2> /dev/null) \
       || { [ -n "$hit" ] && ! [[ $hit =~ $digits_re ]]; }; then
-    echo "::error::advisory issue: gh issue list answered something other than a list of issues" >&2
+    echo "::error::advisory issue: gh api $open_read answered something other than a list of issues" >&2
     exit 1
   fi
 
@@ -441,6 +487,10 @@ while [ "$g" -lt "$ngroups" ]; do
     continue
   fi
 
+  if ! still_head; then
+    echo "advisory issue: this run audited $sha, which is no longer the head of $ref (now $moved_to); not filing \"$title\" or any later pin"
+    break
+  fi
   if ! url=$(gh issue create --repo "$repo" -t "$title" -F "$body" ${label_args[@]+"${label_args[@]}"}); then
     echo "::error::advisory issue: gh issue create \"$title\" failed" >&2
     failed=$((failed + 1))

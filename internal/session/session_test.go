@@ -200,7 +200,7 @@ func TestBuildStartupCommand_WithoutInitialPrompt_Unchanged(t *testing.T) {
 	// KEY='' loop is the only hygiene a respawn emits, so it runs on every launch and clears
 	// the whole OTel family when telemetry is off — carrying no telemetry data, only empties.
 	expected := "export AF_ROOT='/tmp/factory' AF_ROLE='ultraimplement' AF_ACTOR='ultraimplement'" +
-		telemetryOffClears + gatewayUpstreamAuthClears + effortAttestationClears + launchKindClear + " && claude --dangerously-skip-permissions"
+		telemetryOffClears + gatewayUpstreamAuthClears + effortAttestationClears + launchKindClear + rendererPin + " && claude --dangerously-skip-permissions"
 	if cmd != expected {
 		t.Errorf("command without prompt should be unchanged.\ngot:  %s\nwant: %s", cmd, expected)
 	}
@@ -227,6 +227,9 @@ const effortAttestationClears = " AF_EFFORT_OBJECTIVE='' AF_EFFORT_STEP_LABEL=''
 // effortAttestationClears: a reused pane keeps the environment of the launch before it, so a line
 // that is not a respawn must say so explicitly.
 const launchKindClear = " AF_LAUNCH_KIND=''"
+
+// rendererPin is the classic-renderer pin every launch line carries after the profile families (#788).
+const rendererPin = " CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN='1' CLAUDE_CODE_SESSION_KIND=''"
 
 func TestBuildStartupCommand_PromptWithQuotes(t *testing.T) {
 	entry := config.AgentEntry{Type: "autonomous", Description: "test"}
@@ -651,7 +654,7 @@ func TestBuildStartupCommand_WithoutEndpoint_Unchanged(t *testing.T) {
 
 	// Baseline includes the telemetry-off hygiene clears (issue #329) — see telemetryOffClears.
 	expected := "export AF_ROOT='/tmp/factory' AF_ROLE='ultraimplement' AF_ACTOR='ultraimplement'" +
-		telemetryOffClears + gatewayUpstreamAuthClears + effortAttestationClears + launchKindClear + " && claude --dangerously-skip-permissions"
+		telemetryOffClears + gatewayUpstreamAuthClears + effortAttestationClears + launchKindClear + rendererPin + " && claude --dangerously-skip-permissions"
 	if cmd != expected {
 		t.Errorf("command without endpoint should be unchanged.\ngot:  %s\nwant: %s", cmd, expected)
 	}

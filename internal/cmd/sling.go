@@ -511,6 +511,17 @@ func resolveCallerAgent(root, agentName string) (config.AgentEntry, error) {
 	return entry, nil
 }
 
+// recordInlineResetBoundary ends the run in wd's .runtime, which the inline reset is about to
+// remove. When --agent names someone other than wd's agent, the beads closed and the .runtime
+// removed belong to two different agents, so no one run is ended and no boundary is written.
+func recordInlineResetBoundary(root, wd string) {
+	agent, err := detectAgentName(wd, root)
+	if err != nil || (slingAgent != "" && slingAgent != agent) {
+		return
+	}
+	recordRunBoundary(root, wd, agent, "sling")
+}
+
 // runFormulaInstantiation is the original formula-based sling path.
 // It constructs InstantiateParams from package globals and delegates
 // to instantiateFormulaWorkflow. The launch decision stays here.
@@ -535,6 +546,9 @@ func runFormulaInstantiation(cmd *cobra.Command, root, wd string, args []string)
 					return err
 				}
 			}
+		}
+		if verbTelemetryFrom(cmd.Context()).enabled {
+			recordInlineResetBoundary(root, wd)
 		}
 		if slingAgent != "" {
 			store, err := newIssueStore(root, slingAgent)
@@ -859,6 +873,7 @@ func instantiateFormulaWorkflow(params InstantiateParams, w io.Writer) (string, 
 		ev.TokenomicsState = tokenomicsState(params.Root)
 		ev.CheckoutCommit = checkoutCommit(params.WorkDir)
 		ev.SlingDigest = params.InputDigest
+		ev.CostRule = telemetry.CostRule
 		appendTelemetryRecord(params.Root, ev)
 	}
 

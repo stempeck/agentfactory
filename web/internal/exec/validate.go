@@ -4,25 +4,35 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
 // This file re-implements the small af-core slices the web module needs. It deliberately
 // does NOT import internal/… — Go's internal seal plus the separate go.mod make that
 // compiler-impossible. What that compile error prevents is an IMPORT; it detects no DRIFT.
-// Nothing auto-syncs these mirrors to their sources and nothing can compare them, because
-// the seal that makes the copy necessary is the same thing that puts the original out of
-// reach: each side's tests pin its own copy, so a rule widened in the root module leaves
-// this one rejecting values the CLI accepts, with both lanes green. Keeping them in step
-// is manual — a change to a source below must be repeated here in the same commit.
+// Nothing auto-syncs these mirrors to their sources. For most of them nothing can compare them
+// either, because the seal that makes the copy necessary is the same thing that puts the original
+// out of reach: each side's tests pin its own copy, so a rule widened in the root module leaves
+// this one rejecting values the CLI accepts, with both lanes green. The model-id rule is the one
+// exception: its accept and reject lists live in a shared fixture,
+// internal/cost/testdata/model-id-rule.json, read by both TestReducerModelIDRule and
+// TestValidateTelemetryModel, so a copy that disagrees with a LISTED id turns its lane red. An id
+// outside the lists can still drift. Keeping every mirror in step is manual — a change to a source
+// below must be repeated here in the same commit.
 //
 // Sources (copied, not imported):
-//   - validAgentName / reservedNames / ValidateAgentName: internal/config/config.go:57,65-68,299-313
+//   - validAgentName / reservedNames / ValidateAgentName: internal/config/config.go
 //   - verb set: the CLI verb allowlist
 //   - --var key rule: identifier-shape validation
-//   - validTelemetryInstance / ValidateTelemetryInstance: internal/cmd/telemetry_where.go:42-66 (#580)
+//   - validTelemetryInstance / ValidateTelemetryInstance: internal/cmd/telemetry_where.go (#580)
+//   - ValidateTelemetryModel: ValidModelID in internal/cost/reduce.go (#780)
+//   - ValidateTelemetryStep: validTelemetryStepFilter in internal/cmd/telemetry_where.go (#780)
+//   - ValidateTelemetryInstant: the --since/--until parse in internal/cmd/telemetry_cost.go (#780)
+//   - the four agent-identity keys withoutAgentIdentity drops (runner.go): the session environment
+//     internal/session/session.go sets for an agent, less AF_ROOT
 
-// validAgentName mirrors internal/config/config.go:57.
+// validAgentName mirrors validAgentName in internal/config/config.go.
 var validAgentName = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]*$`)
 
 // reservedNames mirrors internal/config/config.go's map: "dispatch" collides with the
@@ -33,7 +43,7 @@ var validAgentName = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]*$`)
 // auto-syncs this mirror to config.go, so any addition there must be repeated here.
 var reservedNames = map[string]bool{"af": true, "dispatch": true, "operator": true, "watchdog": true}
 
-// ValidateAgentName mirrors internal/config/config.go:299-313 in full — the regex ALONE is
+// ValidateAgentName mirrors ValidateAgentName in internal/config/config.go in full — the regex ALONE is
 // insufficient; the empty / length / reserved checks are load-bearing.
 func ValidateAgentName(name string) error {
 	if name == "" {
@@ -84,7 +94,7 @@ func ValidateVerb(verb string) error {
 var validVarKey = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
 
 // validTelemetryInstance is the shape rule for the telemetry surface's instance filter, mirroring
-// internal/cmd/telemetry_where.go:49.
+// validTelemetryInstance in internal/cmd/telemetry_where.go.
 //
 // It is ValidateAgentName's shape rather than validVarKey's above, and that is not a relaxation:
 // every real formula-instance id is af-<8hex>, so validVarKey's ^[A-Za-z0-9_]+$ would reject all of
@@ -126,6 +136,84 @@ func ValidateTelemetryInstance(id string) error {
 func ValidateTelemetryAgent(name string) error {
 	if err := ValidateAgentName(name); err != nil {
 		return fmt.Errorf("invalid agent name: must match [a-zA-Z][a-zA-Z0-9_-]* and not be reserved")
+	}
+	return nil
+}
+
+// maxTelemetryModelLen matches the root rule's bound: the longest known reported id is 33
+// characters, and 64 is the bound the instance rule already uses.
+const maxTelemetryModelLen = 64
+
+// ValidateTelemetryModel refuses a model filter outside the root's model-id rule: an ASCII
+// alphanumeric first byte, then alphanumerics and ". _ : - /". The "/" is admitted because a gateway
+// reports ids such as qwen/qwen3.8-27b, and the first-byte rule is what keeps a value from reading
+// as a flag. Every id the root stores passes, so every model the report offers is accepted here.
+func ValidateTelemetryModel(id string) error {
+	if id == "" {
+		return fmt.Errorf("model id cannot be empty")
+	}
+	if len(id) > maxTelemetryModelLen {
+		return fmt.Errorf("model id too long (max %d characters)", maxTelemetryModelLen)
+	}
+	if !telemetryAlnum(id[0]) {
+		return fmt.Errorf("invalid model id: must match [A-Za-z0-9][A-Za-z0-9._:/-]*")
+	}
+	for i := 1; i < len(id); i++ {
+		if c := id[i]; !telemetryAlnum(c) && !strings.ContainsRune("._:-/", rune(c)) {
+			return fmt.Errorf("invalid model id: must match [A-Za-z0-9][A-Za-z0-9._:/-]*")
+		}
+	}
+	return nil
+}
+
+func telemetryAlnum(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+}
+
+// telemetryRunLineNames are the run-line scopes a step filter may name on their own: the turns
+// before, between and after a run's steps, and its improvement session.
+var telemetryRunLineNames = map[string]bool{
+	"before_first_step": true,
+	"between_steps":     true,
+	"after_last_step":   true,
+	"improvement":       true,
+}
+
+// ValidateTelemetryStep refuses a step filter that is neither a run-line name nor
+// <formula>/<step label> with each half in the instance rule's shape. A bare step label is refused
+// because two formulas can share one. The instance rule excludes "/", so splitting at the first one
+// and checking both halves leaves no room for a second.
+func ValidateTelemetryStep(v string) error {
+	if v == "" {
+		return fmt.Errorf("step cannot be empty")
+	}
+	if telemetryRunLineNames[v] {
+		return nil
+	}
+	formula, step, ok := strings.Cut(v, "/")
+	if !ok || ValidateTelemetryInstance(formula) != nil || ValidateTelemetryInstance(step) != nil {
+		return fmt.Errorf("invalid step: must be a run-line name or <formula>/<step label>")
+	}
+	return nil
+}
+
+// maxTelemetryInstantLen bounds an instant before it is parsed. RFC 3339 permits any number of
+// fractional digits, so without a bound the parse accepts an arbitrarily long value.
+const maxTelemetryInstantLen = 40
+
+// ValidateTelemetryInstant refuses a --since/--until value the root would not parse. It runs the
+// root's own parse (time.RFC3339Nano), so the two accept exactly the same instants, and discards the
+// parse error because that error quotes its input. The order of --since and --until is left to the
+// root, whose refusal reaches the page as the report's error envelope.
+func ValidateTelemetryInstant(v string) error {
+	if v == "" {
+		return fmt.Errorf("instant cannot be empty")
+	}
+	if len(v) > maxTelemetryInstantLen {
+		return fmt.Errorf("instant too long (max %d characters)", maxTelemetryInstantLen)
+	}
+	if _, err := time.Parse(time.RFC3339Nano, v); err != nil {
+		return fmt.Errorf("invalid instant: must be an RFC 3339 instant")
 	}
 	return nil
 }

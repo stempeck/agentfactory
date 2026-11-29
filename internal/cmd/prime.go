@@ -123,8 +123,11 @@ func runPrime(cmd *cobra.Command, args []string) error {
 		// or a profile that declared it on its own. Whether it was a treatment is the reduce_effort
 		// record's question below, not this one's.
 		ev.EffortLevel = launchEffortLevel()
+		// #780 K6: taken from the payload in memory and never required to exist, because the host
+		// may create the transcript only after SessionStart has fired.
+		ev.TranscriptDir = costTranscriptDir(payload.TranscriptPath, payload.SessionID)
+		ev.Endpoint = costEndpointFromEnv()
 		appendTelemetryRecord(factoryRoot, ev)
-
 	}
 
 	// In hook mode the block is buffered and shipped as ONE hookSpecificOutput.additionalContext

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -572,6 +573,11 @@ func TestTelemetryReportJSON_SchemaSnapshot(t *testing.T) {
 	}
 	assertKeySet(t, keys, map[string]bool{
 		"v": true, "state": true, "rows": true, "stats": true,
+
+		// #780 Phase 3 (RL-101): DD:533-542's new top-level keys plus RL-106's requests, always
+		// present, so a reader never has to tell "absent" from "nothing matched".
+		"definitions": true, "filters": true, "run_lines": true, "breakdowns": true,
+		"unattributed": true, "totals": true, "rates": true, "coverage": true, "requests": true,
 	}, out)
 	assertNestedKeySet(t, keys["stats"], map[string]bool{
 		"malformed": true, "dropped": true, "dropped_unexported": true,
@@ -607,8 +613,14 @@ func TestTelemetryReportJSON_SchemaSnapshot(t *testing.T) {
 			// #679 F7, same claim: the two authoring-waste signals K10 ranks steps by are on every
 			// row, null on a step that recorded none rather than dropped.
 			"repeat_reads": true, "sessions": true,
+
+			// #780 Phase 3 (RL-101, DD:544-557): every row gains these, always present and null
+			// when absent. `model` stays; `profile` is the same value under an honest name.
+			"kind": true, "step_id": true, "step_label": true, "step_title": true, "formula": true,
+			"start_ts": true, "end_ts": true, "profile": true, "models": true, "cost": true,
 		}, "rows["+string(rune('0'+i))+"]")
 	}
+	ltcAssertReportPhase3Shape(t, keys, rows)
 
 	// json.Number refuses a JSON string, which is the exact failure an implementation that
 	// marshalled the human row type would produce: every one of its fields is a display string.
@@ -638,6 +650,271 @@ func TestTelemetryReportJSON_SchemaSnapshot(t *testing.T) {
 	if closed != 1 || open != 1 {
 		t.Errorf("got %d closed and %d open rows, want 1 of each", closed, open)
 	}
+}
+
+// ltcCostObjectKeys is the key set of every cost object: a row's cost, a run line's, an
+// unattributed line's and totals (DD:546).
+var ltcCostObjectKeys = map[string]bool{
+	"state": true, "reason": true, "settled_at": true, "total": true, "parts": true,
+}
+
+// ltcAssertReportPhase3Shape pins the #780 Phase 3 additions on the schema snapshot's fixture:
+// one closed and one open row, written with no cost_rule and no instance_start, so nothing in it
+// is owed a figure.
+func ltcAssertReportPhase3Shape(t *testing.T, keys map[string]json.RawMessage, rows []map[string]json.RawMessage) {
+	t.Helper()
+
+	// Every row's cost: both rows read before_upgrade (an open row of a run whose
+	// instance_start has no cost_rule is not owed, RL-102), with a null total and parts []
+	// always, never null.
+	for i, row := range rows {
+		label := "rows[" + string(rune('0'+i)) + "]"
+		var kind string
+		if err := json.Unmarshal(row["kind"], &kind); err != nil || kind != "step" {
+			t.Errorf("%s.kind = %s, want \"step\" (DD:544: run_line is only the improvement record's row)", label, ltcShow(row["kind"]))
+		}
+		raw, ok := row["cost"]
+		if !ok {
+			continue // the row key set above already failed on the missing key
+		}
+		ltcAssertNoFigureCost(t, raw, "before_upgrade", label+".cost")
+	}
+
+	// definitions: a fixed-key object whose every value is its named Go constant (RL-107).
+	if raw, ok := keys["definitions"]; ok {
+		var defs map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &defs); err != nil {
+			t.Errorf("definitions is not an object: %v (%s)", err, raw)
+		} else {
+			want := map[string]string{
+				"cost":         telemetryDefinitionCost,
+				"at_close":     telemetryDefinitionAtClose,
+				"step_label":   telemetryDefinitionStepLabel,
+				"step_options": telemetryDefinitionStepOptions,
+				"requests":     telemetryDefinitionRequests,
+			}
+			wantKeys := map[string]bool{}
+			for k := range want {
+				wantKeys[k] = true
+			}
+			assertNestedKeySetMap(t, defs, wantKeys, "definitions")
+			for k, sentence := range want {
+				var got string
+				if err := json.Unmarshal(defs[k], &got); err != nil || got != sentence {
+					t.Errorf("definitions.%s = %s, want the constant %q", k, defs[k], sentence)
+				}
+			}
+		}
+	}
+
+	// filters: the applied values (unset strings "", unset since/until null) and options
+	// (RL-97: agents, models, runs, run_lines string lists; steps objects), every list an array.
+	if raw, ok := keys["filters"]; ok {
+		var filters map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &filters); err != nil {
+			t.Errorf("filters is not an object: %v (%s)", err, raw)
+		} else {
+			for _, k := range []string{"agent", "instance", "model", "step"} {
+				if string(filters[k]) != `""` {
+					t.Errorf("filters.%s = %s, want \"\" on an unfiltered read (F-n)", k, ltcShow(filters[k]))
+				}
+			}
+			for _, k := range []string{"since", "until"} {
+				if string(filters[k]) != "null" {
+					t.Errorf("filters.%s = %s, want null on an unfiltered read (F-n)", k, ltcShow(filters[k]))
+				}
+			}
+			if opts, ok := filters["options"]; !ok {
+				t.Errorf("filters has no options key: %s", raw)
+			} else {
+				var options map[string]json.RawMessage
+				if err := json.Unmarshal(opts, &options); err != nil {
+					t.Errorf("filters.options is not an object: %v (%s)", err, opts)
+				} else {
+					assertNestedKeySetMap(t, options, map[string]bool{
+						"agents": true, "models": true, "runs": true, "steps": true, "run_lines": true,
+					}, "filters.options")
+					for k, v := range options {
+						ltcAssertArray(t, v, "filters.options."+k)
+					}
+				}
+			}
+		}
+	}
+
+	// breakdowns: the four lists, each an array, never null.
+	if raw, ok := keys["breakdowns"]; ok {
+		var b map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &b); err != nil {
+			t.Errorf("breakdowns is not an object: %v (%s)", err, raw)
+		} else {
+			assertNestedKeySetMap(t, b, map[string]bool{
+				"by_step": true, "by_run": true, "by_agent": true, "by_model": true,
+			}, "breakdowns")
+			for k, v := range b {
+				ltcAssertArray(t, v, "breakdowns."+k)
+			}
+		}
+	}
+	if raw, ok := keys["run_lines"]; ok {
+		ltcAssertArray(t, raw, "run_lines")
+	}
+	if raw, ok := keys["unattributed"]; ok {
+		ltcAssertArray(t, raw, "unattributed")
+	}
+
+	// totals: the same cost object as a row. Rows matched but none contributes a figure,
+	// so it reads before_upgrade with a null total, never "$0 exact".
+	if raw, ok := keys["totals"]; ok {
+		ltcAssertNoFigureCost(t, raw, "before_upgrade", "totals")
+	}
+
+	// rates: as_of and the reported models present that have no rate (DD:537).
+	if raw, ok := keys["rates"]; ok {
+		var rates map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &rates); err != nil {
+			t.Errorf("rates is not an object: %v (%s)", err, raw)
+		} else {
+			assertNestedKeySetMap(t, rates, map[string]bool{"as_of": true, "no_rate_models": true}, "rates")
+			if v, ok := rates["no_rate_models"]; ok {
+				ltcAssertArray(t, v, "rates.no_rate_models")
+			}
+		}
+	}
+
+	// coverage: its key list, every key always present; read_finished true on a complete read
+	// (RL-104); retention a list (RL-110).
+	if raw, ok := keys["coverage"]; ok {
+		ltcAssertCoverageShape(t, raw)
+	}
+
+	// requests: [] without --requests, not null and not absent (RL-106).
+	if raw, ok := keys["requests"]; ok && strings.TrimSpace(string(raw)) != "[]" {
+		t.Errorf("requests = %s, want [] without --requests (RL-106)", raw)
+	}
+}
+
+// ltcAssertNoFigureCost checks a cost object that carries no figure: the given state, a null
+// total, and parts [].
+func ltcAssertNoFigureCost(t *testing.T, raw json.RawMessage, wantState, label string) {
+	t.Helper()
+	var cost map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &cost); err != nil {
+		t.Errorf("%s is not an object: %v (%s)", label, err, raw)
+		return
+	}
+	assertNestedKeySetMap(t, cost, ltcCostObjectKeys, label)
+	var state string
+	if err := json.Unmarshal(cost["state"], &state); err != nil || state != wantState {
+		t.Errorf("%s.state = %s, want %q", label, ltcShow(cost["state"]), wantState)
+	}
+	if string(cost["total"]) != "null" {
+		t.Errorf("%s.total = %s, want null: nothing in this fixture is owed a figure", label, ltcShow(cost["total"]))
+	}
+	if strings.TrimSpace(string(cost["parts"])) != "[]" {
+		t.Errorf("%s.parts = %s, want [] (Z-2: parts is [] always, total is the nullable leaf)", label, ltcShow(cost["parts"]))
+	}
+}
+
+// ltcAssertCoverageShape pins coverage's key list and the retention entry
+// shape (RL-110).
+func ltcAssertCoverageShape(t *testing.T, raw json.RawMessage) {
+	t.Helper()
+	var cov map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &cov); err != nil {
+		t.Errorf("coverage is not an object: %v (%s)", err, raw)
+		return
+	}
+	assertNestedKeySetMap(t, cov, map[string]bool{
+		"scopes_by_state": true, "pending_scopes": true, "oldest_pending_age_ms": true,
+		"no_figure_by_reason": true, "oldest_retained_ts": true, "before_upgrade_steps": true,
+		"unclosed_steps_in_continued_runs": true, "recording_off_intervals": true,
+		"headless_unattributed_sessions": true, "one_sided_sessions": true, "unrecognised_ids": true,
+		"cells_without_endpoint": true, "not_computed_scopes": true, "over_cap_scopes": true,
+		"superseded_commits": true, "roster_read": true, "read_finished": true, "retention": true,
+	}, "coverage")
+	if string(cov["read_finished"]) != "true" {
+		t.Errorf("coverage.read_finished = %s, want true on a read that finished (RL-104)", ltcShow(cov["read_finished"]))
+	}
+	if string(cov["roster_read"]) != "true" {
+		t.Errorf("coverage.roster_read = %s, want true: agents.json is readable (RL-94)", ltcShow(cov["roster_read"]))
+	}
+	if v, ok := cov["scopes_by_state"]; ok {
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal(v, &m); err != nil {
+			t.Errorf("coverage.scopes_by_state is not an object: %v (%s)", err, v)
+		} else {
+			// The seven cost states of RL-13.
+			assertNestedKeySetMap(t, m, map[string]bool{
+				"exact": true, "settling": true, "open": true, "before_upgrade": true,
+				"partial": true, "unverified": true, "unmeasured": true,
+			}, "coverage.scopes_by_state")
+		}
+	}
+	if v, ok := cov["no_figure_by_reason"]; ok {
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal(v, &m); err != nil {
+			t.Errorf("coverage.no_figure_by_reason is not an object: %v (%s)", err, v)
+		} else {
+			// The seven reason codes of RL-13 (five stored, two read only).
+			assertNestedKeySetMap(t, m, map[string]bool{
+				telemetry.CostReasonTranscriptExpired: true, telemetry.CostReasonNoOpening: true,
+				telemetry.CostReasonOpenedBeforeRecording: true, telemetry.CostReasonUnverifiedShape: true,
+				telemetry.CostReasonForcedHorizon: true, telemetry.CostReasonTranscriptNotFound: true,
+				telemetry.CostReasonHistoryExpired: true,
+			}, "coverage.no_figure_by_reason")
+		}
+	}
+	if v, ok := cov["retention"]; ok {
+		ltcAssertArray(t, v, "coverage.retention")
+		var entries []map[string]json.RawMessage
+		if err := json.Unmarshal(v, &entries); err == nil {
+			for i, e := range entries {
+				ltcAssertRetentionEntryShape(t, e, "coverage.retention["+strconv.Itoa(i)+"]")
+			}
+		}
+	}
+}
+
+// ltcAssertRetentionEntryShape pins one coverage.retention entry: agent, steps (with the
+// unexported count) and cost (without it), and history_expired_scopes (RL-110).
+func ltcAssertRetentionEntryShape(t *testing.T, e map[string]json.RawMessage, label string) {
+	t.Helper()
+	assertNestedKeySetMap(t, e, map[string]bool{
+		"agent": true, "steps": true, "cost": true, "history_expired_scopes": true,
+	}, label)
+	common := map[string]bool{
+		"deleted_by_age_records": true, "deleted_by_guard_records": true, "guard_hits": true,
+		"oldest_retained_ts": true,
+	}
+	steps := map[string]bool{"deleted_unexported_records": true}
+	for k := range common {
+		steps[k] = true
+	}
+	if v, ok := e["steps"]; ok {
+		assertNestedKeySet(t, v, steps, label+".steps")
+	}
+	if v, ok := e["cost"]; ok {
+		assertNestedKeySet(t, v, common, label+".cost")
+	}
+}
+
+// ltcAssertArray fails unless raw is a JSON array (an empty one included); null is not an array.
+func ltcAssertArray(t *testing.T, raw json.RawMessage, label string) {
+	t.Helper()
+	var arr []json.RawMessage
+	s := strings.TrimSpace(string(raw))
+	if !strings.HasPrefix(s, "[") || json.Unmarshal(raw, &arr) != nil {
+		t.Errorf("%s = %s, want a JSON array (never null)", label, ltcShow(raw))
+	}
+}
+
+// ltcShow renders an absent raw value as <absent>, so a message tells it apart from null.
+func ltcShow(raw json.RawMessage) string {
+	if raw == nil {
+		return "<absent>"
+	}
+	return string(raw)
 }
 
 func TestTelemetryReportJSON_CorruptRecordsReportStats(t *testing.T) {
@@ -758,7 +1035,15 @@ func TestResetReportFlags_CoversEveryRegisteredFlag(t *testing.T) {
 		"instance": "i", "agent": "a", "export": "true", "json": "true",
 		"formula": "f", "surface": "b", "before": "x", "after": "y",
 		"verify-input-digest": "d", "fidelity": "x=1/0",
+
+		// #780 Phase 3 (G3.1, B2-18): the report's four filters and --requests.
+		"model": "m", "step": "f/s", "since": "2026-01-01T00:00:00Z", "until": "2026-02-01T00:00:00Z",
+		"requests": "true",
 	}
+	// A dirty flag that this test fails on before resetReportFlags runs would otherwise leak into
+	// every later test of the package (a leaked --json reroutes them all), so every registered flag
+	// is put back to its default at the end whatever happens above it.
+	t.Cleanup(ltcRestoreFlagDefaults)
 	for name, value := range dirty {
 		if err := telemetryCmd.Flags().Set(name, value); err != nil {
 			t.Fatalf("dirty --%s: %v", name, err)
@@ -773,6 +1058,26 @@ func TestResetReportFlags_CoversEveryRegisteredFlag(t *testing.T) {
 				"registered on the shared command must be restored or it leaks into the next test",
 				f.Name, f.Value.String(), f.DefValue)
 		}
+	})
+
+	// The loop above only checks the flags this map dirtied: a flag registered later and missed
+	// from the map is never set, so it is trivially at its default and the loop passes. Counting
+	// closes that (spec L6083-6085): every registered flag must have an entry here.
+	registered := 0
+	telemetryCmd.Flags().VisitAll(func(*pflag.Flag) { registered++ })
+	if len(dirty) != registered {
+		t.Errorf("the dirty map names %d flags but telemetryCmd registers %d; every registered flag "+
+			"must be dirtied here, or a flag resetReportFlags misses passes this test unnoticed",
+			len(dirty), registered)
+	}
+}
+
+// ltcRestoreFlagDefaults puts every flag registered on the shared telemetryCmd back to its
+// default. It is a safety net for a test that fails before resetReportFlags runs.
+func ltcRestoreFlagDefaults() {
+	telemetryCmd.Flags().VisitAll(func(f *pflag.Flag) {
+		_ = f.Value.Set(f.DefValue)
+		f.Changed = false
 	})
 }
 

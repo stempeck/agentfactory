@@ -173,11 +173,10 @@ func TestStatuslineStatus_FirstLineGrepContract(t *testing.T) {
 	}
 }
 
-// TestStatuslineStatus_AlertsBlockNamesAgentClassReasonAndTheVerbThatClearsIt is the loud twin of
-// the pane token (#673 item 2). The pane has room for `⚠ HALT worker` and nothing else; an operator
-// who sees it needs to be told, in one place, which agent, which class, on what documented cause,
-// and what act clears it. It runs with the gate OFF deliberately: a factory whose statusline is
-// switched off is exactly the one where the pane cannot alarm, so the status verb must.
+// TestStatuslineStatus_AlertsBlockNamesAgentClassReasonAndTheVerbThatClearsIt pins the alarm's home
+// surface (#673 item 2): agent panes show no alarms (#788), so an operator needs to be told, in one
+// place, which agent, which class, on what documented cause, and what act clears it. It runs with the
+// gate OFF deliberately: an alarm must not depend on whether the factory renders a statusline.
 func TestStatuslineStatus_AlertsBlockNamesAgentClassReasonAndTheVerbThatClearsIt(t *testing.T) {
 	root := setupConfigFactory(t)
 	if err := os.WriteFile(statuslineGateFile(root), []byte("off\n"), 0o644); err != nil {

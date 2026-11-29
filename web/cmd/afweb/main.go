@@ -34,6 +34,13 @@ import (
 )
 
 func main() {
+	// Fail loud rather than serve without a build: an empty build cannot be told apart from an older
+	// console's, and this console's own pages would send it an empty build header.
+	build, err := rendezvous.SelfBuild()
+	if err != nil {
+		log.Fatalf("afweb: cannot compute this build's identity: %v", err)
+	}
+
 	// Resolve the VALIDATED factory root (#432) — AF_ROOT-first-then-cwd, walked up to a real
 	// .agentfactory/factory.json — instead of the raw os.Getwd()/AF_ROOT value that could silently
 	// serve a wrong-but-valid (or non-existent) factory. Validating here also fixes the ADR-010
@@ -62,6 +69,7 @@ func main() {
 
 	opts := []server.Option{
 		server.WithRoot(root), // surfaced via /healthz so a wrong-but-valid root is visible, not silent
+		server.WithBuild(build),
 		server.WithFormReader(forms),
 		server.WithDispatchReader(disp),
 		server.WithSettings(settings),
@@ -78,14 +86,17 @@ func main() {
 	if bind := os.Getenv("AF_BIND"); bind != "" {
 		opts = append(opts, server.WithBind(bind))
 	}
-	srv := server.New(wrapper, rm, web.Handler(), opts...)
+	srv := server.New(wrapper, rm, web.Handler(build), opts...)
 
 	// Singleton-launch coordination (web-module rendezvous; re-implements ADR-010 by behavior, no
 	// internal/ import). A second entrypoint launch that finds a live, healthy server no-ops rather
-	// than binding a duplicate; otherwise we bind, publish .runtime/webui_server.json, and serve.
+	// than binding a duplicate, unless that server is an older build of this executable that it may
+	// replace: then it stops it and binds the address it published. Otherwise we bind, publish
+	// .runtime/webui_server.json, and serve. Listen applies a published address through WithBind,
+	// so a non-loopback address still demands the token.
 	var ln net.Listener
-	url, owned, err := rendezvous.Ensure(root, fmt.Sprintf("webui-%d", os.Getpid()), func() (string, error) {
-		l, lerr := srv.Listen()
+	url, owned, err := rendezvous.Ensure(root, fmt.Sprintf("webui-%d", os.Getpid()), func(addr string) (string, error) {
+		l, lerr := srv.Listen(addr)
 		if lerr != nil {
 			return "", lerr
 		}
@@ -96,12 +107,12 @@ func main() {
 		log.Fatalf("afweb: rendezvous failed: %v", err)
 	}
 	if !owned {
-		// A healthy web UI is already running (it won the start-lock / published the endpoint).
-		// Idempotent no-op so the IFF-available entrypoint guard can relaunch freely.
+		// A healthy web UI keeps serving (it won the start-lock, or rendezvous logged why it is not
+		// replaced). Idempotent no-op so the IFF-available entrypoint guard can relaunch freely.
 		log.Printf("afweb: web UI already running at %s; nothing to do", url)
 		return
 	}
-	_ = ln                                      // the listener stays open; srv.Listen() serves on it in its own goroutine
+	_ = ln                                      // the listener stays open; srv.Listen serves on it in its own goroutine
 	log.Printf("afweb: factory root: %s", root) // so an operator can see which factory this process resolved to
 	log.Printf("afweb: serving the Floor at %s/", url)
 	log.Printf("afweb: session token: %s  (paste into the console to Save formulas / Generate; also required for all requests when the bind is not loopback)", srv.Token())

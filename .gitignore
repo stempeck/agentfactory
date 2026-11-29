@@ -144,6 +144,7 @@ test_results.txt
 /internal/cmd/testdata/af-test-integration*
 /internal/cmd/testdata/af-test-harnesswindow*
 /internal/cmd/testdata/af-test-k14parity*
+/internal/cmd/testdata/af-test-relaunch*
 
 # In-worktree scratch for #743's pin-data gathering and acceptance checks; an AC that fails
 # exits before its cleanup, so these must never be committable.

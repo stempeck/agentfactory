@@ -287,8 +287,8 @@ const maxRecoveryLogLineBytes = 1 << 20
 
 // readRecoveryLog returns every funnel entry across both retained generations, oldest-first.
 //
-// Two generations, in the rotated-then-live order telemetry.ReadEvents reads its own log in
-// (store.go:284-295). Reading only the live file would lose every recycle older than the 10 000-line
+// The funnel log keeps one rotated generation beside its live file, read rotated first so entries
+// come out oldest-first. Reading only the live file would lose every recycle older than the 10 000-line
 // cap (rotateRecoveryLog, recovery.go:353-359) — which is precisely the history an improvement
 // session reads when it asks what interrupted the run.
 //

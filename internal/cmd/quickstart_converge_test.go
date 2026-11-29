@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -609,7 +610,6 @@ func TestQuickstartOneConvergence(t *testing.T) {
 			// configure_shell reads the .agentfactory/models.json configure_factory seeds, from the factory it cds into.
 			cvLine("configure_shell", `^[ \t]+configure_shell\b`),
 			cvLine("converge_present_components", `^[ \t]+converge_present_components\b`),
-			cvLine("_restart_rebuilt_webui", `^[ \t]+_restart_rebuilt_webui\b`),
 			cvLit(`if [ -x "$HOME/.local/bin/webui" ]; then`),
 			cvLine("setup_litellm", `^[ \t]+setup_litellm$`),
 			cvLit("\n        setup_telemetry\n"),
@@ -659,7 +659,7 @@ func TestQuickstartOneConvergence(t *testing.T) {
 			"_pip_would_change", "_npm_install_pinned", "_apt_get", "_os_codename", "_pending_security",
 			"_ensure_nodesource_list", "_apt_converge", "_apt_security_upgrade", "converge_present_components",
 			"_gateway_stop", "_probe_openobserve", "_install_openobserve", "_telemetry_stop", "_factory_repo_dir",
-			"_converge_check", "_converge_report", "_restart_rebuilt_webui", "install_gh"} {
+			"_converge_check", "_converge_report", "_webui_waiter", "_webui_job_active", "install_gh"} {
 			body := topLevelShellFunction(content, fn)
 			if body == "" {
 				t.Errorf("%s() is not defined at top level", fn)
@@ -2214,5 +2214,638 @@ esac
 				t.Errorf("no session, yet the stop polled or killed:\n%s", r.log)
 			}
 		})
+	})
+}
+
+// ---------------------------------------------------------------------------------------------
+// The detached waiter (D15): a console declined by a running Generate All job is launched once that
+// job ends, keyed on the job's state file, never on a clock.
+// ---------------------------------------------------------------------------------------------
+
+// wtrBadge and wtrJobState copy genjob.Badge/genjob.State field for field (web/internal/genjob/job.go):
+// the root module cannot import the web module, and the waiter parses MarshalIndent's byte layout.
+type wtrBadge struct {
+	Guard   int    `json:"guard"`
+	Message string `json:"message"`
+}
+
+type wtrJobState struct {
+	PID       int        `json:"pid"`
+	Phase     string     `json:"phase"`
+	StartedAt time.Time  `json:"started_at"`
+	EndedAt   time.Time  `json:"ended_at,omitempty"`
+	ExitCode  int        `json:"exit_code"`
+	Badges    []wtrBadge `json:"badges,omitempty"`
+	Running   bool       `json:"running"`
+}
+
+func wtrState(t *testing.T, phase string, pid int, badges ...wtrBadge) []byte {
+	t.Helper()
+	s := wtrJobState{
+		PID:       pid,
+		Phase:     phase,
+		StartedAt: time.Date(2026, 11, 23, 5, 0, 0, 0, time.UTC),
+		Badges:    badges,
+		Running:   phase == "install" || phase == "up",
+	}
+	if !s.Running {
+		s.EndedAt = time.Date(2026, 11, 23, 5, 7, 0, 0, time.UTC)
+	}
+	data, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		t.Fatalf("marshalling the job state: %v", err)
+	}
+	return data
+}
+
+// wtrDeadPID returns the pid of a process that has exited and been reaped.
+func wtrDeadPID(t *testing.T) int {
+	t.Helper()
+	cmd := exec.Command(os.Args[0], "-test.run=^$")
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("running the short-lived helper for a dead pid: %v", err)
+	}
+	return cmd.Process.Pid
+}
+
+const wtrGuardBegin = "# >>> phase5 webui launch guard >>>"
+const wtrGuardEnd = "# <<< phase5 webui launch guard <<<"
+
+// wtrGuardLines returns main's line indices of the two guard sentinels.
+func wtrGuardLines(t *testing.T, mainLines []string) (int, int) {
+	t.Helper()
+	begin, end := -1, -1
+	for i, l := range mainLines {
+		switch strings.TrimSpace(l) {
+		case wtrGuardBegin:
+			begin = i
+		case wtrGuardEnd:
+			end = i
+		}
+	}
+	if begin == -1 || end == -1 || end < begin {
+		t.Fatalf("main() lost the guard sentinels %q / %q", wtrGuardBegin, wtrGuardEnd)
+	}
+	return begin, end
+}
+
+// wtrCheckExitLine returns main's line index of the `exit 0` that ends --check mode.
+func wtrCheckExitLine(t *testing.T, mainLines []string) int {
+	t.Helper()
+	for i, l := range mainLines {
+		if strings.TrimSpace(l) != `if [ "$CHECK_ONLY" = true ]; then` {
+			continue
+		}
+		for j := i + 1; j < len(mainLines); j++ {
+			if strings.TrimSpace(mainLines[j]) == "exit 0" {
+				return j
+			}
+		}
+	}
+	t.Fatal(`main() has no "if [ \"$CHECK_ONLY\" = true ]; then" … "exit 0" block`)
+	return -1
+}
+
+// wtrJoinContinuations folds backslash-continued lines into the line that starts them, keeping the
+// starting line's index.
+func wtrJoinContinuations(lines []string) map[int]string {
+	joined := map[int]string{}
+	for i := 0; i < len(lines); i++ {
+		start, l := i, lines[i]
+		for strings.HasSuffix(strings.TrimRight(l, " \t"), "\\") && i+1 < len(lines) {
+			i++
+			l = strings.TrimSuffix(strings.TrimRight(l, " \t"), "\\") + " " + strings.TrimSpace(lines[i])
+		}
+		joined[start] = l
+	}
+	return joined
+}
+
+var wtrStdoutRedirect = regexp.MustCompile(`(?:^|[ \t])1?>>?[ \t]*("[^"]*"|[^ \t&;|]+)`)
+
+type wtrWaiterRun struct {
+	root, home  string
+	events      []string
+	out         string
+	rc          int
+	waiterLog   string
+	launches    int
+	ticksBefore int
+}
+
+func (r wtrWaiterRun) ticks() []string {
+	var ticks []string
+	for _, e := range r.events {
+		if strings.HasPrefix(e, "tick") {
+			ticks = append(ticks, e)
+		}
+	}
+	return ticks
+}
+
+func (r wtrWaiterRun) String() string {
+	return fmt.Sprintf("rc=%d launches=%d ticks-before-first-launch=%d total-ticks=%d\nevents (head):\n%s\nwaiter output:\n%s\nwaiter log:\n%s",
+		r.rc, r.launches, r.ticksBefore, len(r.ticks()), strings.Join(r.events[:min(len(r.events), 20)], "\n"), r.out, r.waiterLog)
+}
+
+// wtrMortal is a live process that exits by itself once its release file appears, so a job pid can
+// die at a poll the test chooses while the state file stays byte-identical. No signal is sent.
+type wtrMortal struct {
+	pid     int
+	release string
+}
+
+func wtrMortalPID(t *testing.T) wtrMortal {
+	t.Helper()
+	release := filepath.Join(t.TempDir(), "release")
+	cmd := exec.Command("sh", "-c", `while [ ! -e "$1" ]; do sleep 0.02; done`, "wtr-mortal", release)
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("starting the mortal helper: %v", err)
+	}
+	done := make(chan struct{})
+	// Wait reaps it: kill -0 succeeds on a zombie, so an unreaped helper would never read as dead.
+	go func() { _ = cmd.Wait(); close(done) }()
+	t.Cleanup(func() {
+		_ = os.WriteFile(release, nil, 0o644)
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Errorf("the mortal helper (pid %d) did not exit after its release", cmd.Process.Pid)
+		}
+	})
+	return wtrMortal{pid: cmd.Process.Pid, release: release}
+}
+
+// wtrRunWaiter runs the extracted _webui_waiter in the foreground of a fresh bash, alone, as the
+// `bash -c "$(declare -f _webui_waiter); …"` transport delivers it (no errexit, no other function).
+// The state file starts as initial; script[n] replaces it during the n-th `sleep`, so each poll sees
+// a state the test chose.
+func wtrRunWaiter(t *testing.T, waiter string, initial []byte, script map[int][]byte, bound time.Duration) wtrWaiterRun {
+	t.Helper()
+	return wtrRunWaiterDeaths(t, waiter, initial, script, nil, bound)
+}
+
+// wtrRunWaiterDeaths is wtrRunWaiter where deaths[n] is released during the n-th `sleep`, which
+// returns only once that process is gone, before any script[n] replacement.
+func wtrRunWaiterDeaths(t *testing.T, waiter string, initial []byte, script map[int][]byte, deaths map[int]wtrMortal, bound time.Duration) wtrWaiterRun {
+	t.Helper()
+	home := t.TempDir()
+	root := filepath.Join(home, "factory")
+	jobs := filepath.Join(root, ".runtime", "webui_jobs")
+	if err := os.MkdirAll(jobs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(jobs, "generate-agents.json")
+	if err := os.WriteFile(state, initial, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	scriptDir := filepath.Join(home, "script")
+	if err := os.MkdirAll(scriptDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for n, data := range script {
+		if err := os.WriteFile(filepath.Join(scriptDir, strconv.Itoa(n)), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for n, m := range deaths {
+		die := m.release + "\n" + strconv.Itoa(m.pid) + "\n"
+		if err := os.WriteFile(filepath.Join(scriptDir, strconv.Itoa(n)+".die"), []byte(die), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cvLog := filepath.Join(home, "cv.log")
+	if err := os.WriteFile(cvLog, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	bin := hermeticConvergeBinDir(t, "nohup")
+	realSleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Fatalf("resolving the real sleep: %v", err)
+	}
+	writeConvergeStub(t, bin, "sleep", `echo "tick $*" >> "$CV_LOG"
+n=$(grep -c '^tick' "$CV_LOG")
+if [ -f "$CV_SCRIPT/$n.die" ]; then
+    : > "$(sed -n 1p "$CV_SCRIPT/$n.die")"
+    pid=$(sed -n 2p "$CV_SCRIPT/$n.die")
+    i=0
+    while kill -0 "$pid" 2>/dev/null; do
+        i=$((i + 1))
+        if [ "$i" -gt 500 ]; then echo "die-timeout $pid" >> "$CV_LOG"; break; fi
+        '`+realSleep+`' 0.01
+    done
+fi
+if [ -f "$CV_SCRIPT/$n" ]; then
+    cat "$CV_SCRIPT/$n" > "$CV_STATE.next" && mv -f "$CV_STATE.next" "$CV_STATE"
+fi
+exec '`+realSleep+`' 0.01
+`)
+	writeConvergeStub(t, bin, "jq", `echo "jq called" >> "$CV_LOG"
+exit 97
+`)
+	webuiDir := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(webuiDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeConvergeStub(t, webuiDir, "webui", `echo "launch AF_ROOT=$AF_ROOT" >> "$CV_LOG"
+`)
+
+	// The launch log is a fixed /tmp path in production; a test run must not truncate the host's copy.
+	body := strings.ReplaceAll(waiter, "/tmp/webui.log", `"$CV_WEBUI_LOG"`)
+	ctx, cancel := context.WithTimeout(context.Background(), bound)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "bash", "-c", body+"\n_webui_waiter \"$1\"\n", "wtr", root)
+	cmd.Env = hermeticConvergeEnv(bin, home, filepath.Join(home, "inherited-af-root"),
+		"CV_LOG="+cvLog, "CV_SCRIPT="+scriptDir, "CV_STATE="+state, "CV_WEBUI_LOG="+filepath.Join(home, "webui.log"))
+	cmd.WaitDelay = 2 * time.Second
+	out, runErr := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		t.Fatalf("_webui_waiter did not return within %s: its bound must be a poll count, which ends under the stub sleep (D15)\n%s", bound, out)
+	}
+	r := wtrWaiterRun{root: root, home: home, out: string(out)}
+	var exitErr *exec.ExitError
+	switch {
+	case runErr == nil:
+	case errors.As(runErr, &exitErr):
+		r.rc = exitErr.ExitCode()
+	default:
+		t.Fatalf("running _webui_waiter: %v\n%s", runErr, out)
+	}
+
+	read := func() {
+		data, err := os.ReadFile(cvLog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.events = nil
+		for _, l := range strings.Split(strings.TrimRight(string(data), "\n"), "\n") {
+			if l != "" {
+				r.events = append(r.events, l)
+			}
+		}
+		r.launches, r.ticksBefore = 0, -1
+		ticks := 0
+		for _, e := range r.events {
+			switch {
+			case strings.HasPrefix(e, "tick"):
+				ticks++
+			case strings.HasPrefix(e, "launch"):
+				if r.launches == 0 {
+					r.ticksBefore = ticks
+				}
+				r.launches++
+			}
+		}
+	}
+	// The launch is backgrounded, so its line can land after the waiter returns.
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		read()
+		if r.launches > 0 {
+			break
+		}
+	}
+	time.Sleep(300 * time.Millisecond)
+	read()
+	if data, err := os.ReadFile(filepath.Join(root, ".runtime", "webui-waiter.log")); err == nil {
+		r.waiterLog = string(data)
+	}
+	for _, e := range r.events {
+		if strings.HasPrefix(e, "die-timeout") {
+			t.Fatalf("a scripted job pid did not exit within 5s of its release (%s)\n%s", e, r)
+		}
+		if e == "jq called" {
+			t.Errorf("_webui_waiter called jq; vanilla macOS ships none (D17)\n%s", r)
+		}
+	}
+	for _, tick := range r.ticks() {
+		if tick != "tick 5" {
+			t.Errorf("_webui_waiter called %q; it polls with `sleep 5` (D15)\n%s", tick, r)
+			break
+		}
+	}
+	return r
+}
+
+// wtrRunJobActive runs the extracted _webui_job_active against a factory root holding state (nil:
+// no state file) and returns its exit status.
+func wtrRunJobActive(t *testing.T, active string, state []byte) int {
+	t.Helper()
+	home := t.TempDir()
+	root := filepath.Join(home, "factory")
+	jobs := filepath.Join(root, ".runtime", "webui_jobs")
+	if err := os.MkdirAll(jobs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if state != nil {
+		if err := os.WriteFile(filepath.Join(jobs, "generate-agents.json"), state, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bin := hermeticConvergeBinDir(t)
+	writeConvergeStub(t, bin, "jq", "exit 97\n")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "bash", "-c", active+"\n_webui_job_active \"$1\"\n", "wtr", root)
+	cmd.Env = hermeticConvergeEnv(bin, home, filepath.Join(home, "inherited-af-root"))
+	cmd.WaitDelay = 2 * time.Second
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		t.Fatalf("_webui_job_active did not return within 20s\n%s", out)
+	}
+	var exitErr *exec.ExitError
+	switch {
+	case err == nil:
+		return 0
+	case errors.As(err, &exitErr):
+		if exitErr.ExitCode() == 97 {
+			t.Errorf("_webui_job_active called jq; vanilla macOS ships none (D17)\n%s", out)
+		}
+		return exitErr.ExitCode()
+	default:
+		t.Fatalf("running _webui_job_active: %v\n%s", err, out)
+	}
+	return -1
+}
+
+func TestQuickstartWaiterKeysOnTerminalPhase(t *testing.T) {
+	wtrWaiterSuite(t, readQuickstart(t))
+}
+
+func wtrWaiterSuite(t *testing.T, content string) {
+	waiter := topLevelShellFunction(content, "_webui_waiter")
+	active := topLevelShellFunction(content, "_webui_job_active")
+	requireWaiter := func(t *testing.T) {
+		t.Helper()
+		if waiter == "" {
+			t.Fatal("_webui_waiter() is not defined at top level (D15)")
+		}
+	}
+	requireActive := func(t *testing.T) {
+		t.Helper()
+		if active == "" {
+			t.Fatal("_webui_job_active() is not defined at top level (D15, B2-12)")
+		}
+	}
+
+	t.Run("the waiter and its start predicate are top-level bash-3.2 functions", func(t *testing.T) {
+		requireWaiter(t)
+		requireActive(t)
+		for name, body := range map[string]string{"_webui_waiter": waiter, "_webui_job_active": active} {
+			for _, re := range cvBash32Avoid {
+				if m := re.FindString(cvCode(body)); m != "" {
+					t.Errorf("%s() uses %q, which macOS's bash 3.2 lacks (D-11)", name, strings.TrimSpace(m))
+				}
+			}
+		}
+	})
+
+	t.Run("no clock, no platform-specific stat or readlink, no jq", func(t *testing.T) {
+		requireWaiter(t)
+		requireActive(t)
+		bans := []*regexp.Regexp{
+			regexp.MustCompile(`\bstat -c`),
+			regexp.MustCompile(`\bstat -f`),
+			regexp.MustCompile(`\$\{?SECONDS\b`),
+			regexp.MustCompile(`\bdate \+%s`),
+			regexp.MustCompile(`\breadlink -f`),
+			regexp.MustCompile(`\bjq\b`),
+		}
+		for name, body := range map[string]string{"_webui_waiter": waiter, "_webui_job_active": active} {
+			for _, re := range bans {
+				if m := re.FindString(cvCode(body)); m != "" {
+					t.Errorf("%s() uses %q; time is counted in polls and the state file is read with sed (D15, D17)", name, m)
+				}
+			}
+		}
+	})
+
+	t.Run("the waiter launches the console detached and only while it is installed", func(t *testing.T) {
+		requireWaiter(t)
+		code := cvCode(waiter)
+		if !strings.Contains(code, `[ -x "$HOME/.local/bin/webui" ]`) {
+			t.Error(`_webui_waiter() does not test [ -x "$HOME/.local/bin/webui" ] before it launches (D15)`)
+		}
+		launches := 0
+		for _, l := range strings.Split(code, "\n") {
+			if !strings.Contains(l, `nohup "$HOME/.local/bin/webui"`) {
+				continue
+			}
+			launches++
+			for _, want := range []string{"AF_ROOT=", ">/tmp/webui.log", "2>&1", "</dev/null"} {
+				if !strings.Contains(l, want) {
+					t.Errorf("_webui_waiter()'s launch %q lacks %q (D15)", strings.TrimSpace(l), want)
+				}
+			}
+			if !strings.HasSuffix(strings.TrimSpace(l), "&") {
+				t.Errorf("_webui_waiter()'s launch %q is not backgrounded (D15)", strings.TrimSpace(l))
+			}
+		}
+		if launches != 1 {
+			t.Errorf(`_webui_waiter() has %d nohup "$HOME/.local/bin/webui" launch lines; want 1 (D15)`, launches)
+		}
+	})
+
+	t.Run("the waiter is detached by a setsid-else-nohup ladder after --check and outside the guard", func(t *testing.T) {
+		raw := topLevelShellFunction(content, "main")
+		if raw == "" {
+			t.Fatal("main() is not defined at top level")
+		}
+		lines := strings.Split(raw, "\n")
+		begin, end := wtrGuardLines(t, lines)
+		checkExit := wtrCheckExitLine(t, lines)
+		joined := wtrJoinContinuations(lines)
+		var spawns []int
+		probe, predicate := -1, -1
+		for i := range lines {
+			l, ok := joined[i]
+			if !ok || strings.HasPrefix(strings.TrimSpace(l), "#") {
+				continue
+			}
+			if strings.Contains(l, "command -v setsid") && probe == -1 {
+				probe = i
+			}
+			if strings.Contains(l, "_webui_job_active ") && predicate == -1 {
+				predicate = i
+			}
+			if strings.Contains(l, "declare -f _webui_waiter") {
+				spawns = append(spawns, i)
+			}
+		}
+		if len(spawns) != 2 {
+			t.Fatalf("main() has %d `declare -f _webui_waiter` spawn lines; want 2, the setsid rung and the nohup rung (D15, RL-159)", len(spawns))
+		}
+		for _, i := range spawns {
+			l := strings.TrimSpace(joined[i])
+			if i <= checkExit {
+				t.Errorf("the waiter spawn at main line %d precedes the --check exit (line %d); --check writes nothing (D15, D24)", i, checkExit)
+			}
+			if i > begin && i < end {
+				t.Errorf("the waiter spawn at main line %d sits inside the guard sentinels (lines %d-%d); the sliced guard test runs without it (D15)", i, begin, end)
+			}
+			if !strings.Contains(l, "bash -c") {
+				t.Errorf("the waiter spawn %q does not run it under `bash -c` (D15)", l)
+			}
+			for _, want := range []string{"</dev/null", "2>&1"} {
+				if !strings.Contains(l, want) {
+					t.Errorf("the waiter spawn %q lacks %q; a detached child redirects every fd (D24)", l, want)
+				}
+			}
+			m := wtrStdoutRedirect.FindStringSubmatch(l)
+			switch {
+			case m == nil:
+				t.Errorf("the waiter spawn %q does not redirect its output to its log (D15)", l)
+			case strings.Contains(m[1], "/tmp/webui.log") || strings.Contains(m[1], "/dev/stdout"):
+				t.Errorf("the waiter spawn %q writes to %s; its output goes to its own log under the factory's .runtime (D15)", l, m[1])
+			}
+			if !strings.HasSuffix(l, "&") {
+				t.Errorf("the waiter spawn %q is not backgrounded (D15)", l)
+			}
+		}
+		setsidRung, nohupRung := strings.TrimSpace(joined[spawns[0]]), strings.TrimSpace(joined[spawns[1]])
+		if !strings.HasPrefix(setsidRung, "setsid ") {
+			t.Errorf("the first waiter spawn %q is not the setsid rung (RL-159)", setsidRung)
+		}
+		if !strings.HasPrefix(nohupRung, "nohup ") {
+			t.Errorf("the second waiter spawn %q is not the nohup rung (RL-159)", nohupRung)
+		}
+		if probe == -1 || probe > spawns[0] {
+			t.Errorf("main() does not probe `command -v setsid` before the setsid rung (RL-159)")
+		}
+		if predicate == -1 || predicate <= checkExit || predicate > spawns[0] || (predicate > begin && predicate < end) {
+			t.Errorf("main() does not gate the waiter on `_webui_job_active` after the --check exit and outside the guard (main line %d; B2-12, D15)", predicate)
+		}
+	})
+
+	t.Run("the inline guard is bash-3.2 code", func(t *testing.T) {
+		raw := topLevelShellFunction(content, "main")
+		lines := strings.Split(raw, "\n")
+		begin, end := wtrGuardLines(t, lines)
+		guard := cvCode(strings.Join(lines[begin:end+1], "\n"))
+		for _, re := range cvBash32Avoid {
+			if m := re.FindString(guard); m != "" {
+				t.Errorf("the launch guard uses %q, which macOS's bash 3.2 lacks (D-11)", strings.TrimSpace(m))
+			}
+		}
+	})
+
+	live := os.Getpid()
+
+	t.Run("done fires once", func(t *testing.T) {
+		requireWaiter(t)
+		r := wtrRunWaiter(t, waiter, wtrState(t, "install", live), map[int][]byte{3: wtrState(t, "done", live)}, 30*time.Second)
+		if r.launches != 1 {
+			t.Fatalf("want exactly 1 launch once the job reads done; got %d\n%s", r.launches, r)
+		}
+		if r.ticksBefore != 3 {
+			t.Errorf("the launch came after %d polls; want 3, the first poll that reads done\n%s", r.ticksBefore, r)
+		}
+		want := "launch AF_ROOT=" + r.root
+		for _, e := range r.events {
+			if strings.HasPrefix(e, "launch") && e != want {
+				t.Errorf("the console was launched as %q; want %q (AF_ROOT is the waited-on factory, not an inherited one)", e, want)
+			}
+		}
+	})
+
+	t.Run("failed fires once", func(t *testing.T) {
+		requireWaiter(t)
+		r := wtrRunWaiter(t, waiter, wtrState(t, "install", live), map[int][]byte{2: wtrState(t, "failed", live)}, 30*time.Second)
+		if r.launches != 1 {
+			t.Fatalf("want exactly 1 launch once the job reads failed; got %d\n%s", r.launches, r)
+		}
+		if r.ticksBefore != 2 {
+			t.Errorf("the launch came after %d polls; want 2, the first poll that reads failed\n%s", r.ticksBefore, r)
+		}
+	})
+
+	// The real job (job.go:210-234): the file reads {install, P} byte-identical while P runs, P exits
+	// with the file unchanged, and up is written less than one poll later (D31). Polls that saw P
+	// alive are not part of the 10 s a dead pid must stay unchanged.
+	t.Run("the install→up gap does not fire (P6:F20)", func(t *testing.T) {
+		requireWaiter(t)
+		p := wtrMortalPID(t)
+		r := wtrRunWaiterDeaths(t, waiter, wtrState(t, "install", p.pid), map[int][]byte{
+			5: wtrState(t, "up", live),
+			8: wtrState(t, "done", live),
+		}, map[int]wtrMortal{4: p}, 30*time.Second)
+		if r.launches != 1 {
+			t.Fatalf("want exactly 1 launch, at done; got %d\n%s", r.launches, r)
+		}
+		if r.ticksBefore != 8 {
+			t.Errorf("the console was launched after %d polls; want 8, when the job reads done: an install pid that dies with the file unchanged and is followed by up within one poll is the gap between phases (D31)\n%s", r.ticksBefore, r)
+		}
+	})
+
+	t.Run("pid gone and unchanged for 10 s fires", func(t *testing.T) {
+		requireWaiter(t)
+		t.Run("from the first poll", func(t *testing.T) {
+			r := wtrRunWaiter(t, waiter, wtrState(t, "install", wtrDeadPID(t)), nil, 30*time.Second)
+			if r.launches != 1 {
+				t.Fatalf("want exactly 1 launch for a job whose pid is gone and whose state stopped changing; got %d\n%s", r.launches, r)
+			}
+			if r.ticksBefore < 2 || r.ticksBefore > 3 {
+				t.Errorf("the launch came after %d polls; want 2 or 3: two consecutive unchanged 5 s polls, never the first (D15)\n%s", r.ticksBefore, r)
+			}
+		})
+		t.Run("after the pid dies mid-run", func(t *testing.T) {
+			r := wtrRunWaiter(t, waiter, wtrState(t, "install", live), map[int][]byte{2: wtrState(t, "install", wtrDeadPID(t))}, 30*time.Second)
+			if r.launches != 1 {
+				t.Fatalf("want exactly 1 launch; got %d\n%s", r.launches, r)
+			}
+			if r.ticksBefore != 4 {
+				t.Errorf("the launch came after %d polls; want 4: the pid died at poll 2 and the state stayed unchanged for the two polls after it (D15)\n%s", r.ticksBefore, r)
+			}
+		})
+	})
+
+	t.Run("gives up", func(t *testing.T) {
+		requireWaiter(t)
+		r := wtrRunWaiter(t, waiter, wtrState(t, "install", live), nil, 3*time.Minute)
+		if r.launches != 0 {
+			t.Errorf("a job still running launched the console %d times\n%s", r.launches, r)
+		}
+		if n := len(r.ticks()); n < 359 || n > 360 {
+			t.Errorf("the waiter polled %d times; it gives up after 360 polls of 5 s, 30 min (RL-6)\n%s", n, r)
+		}
+		if !strings.Contains(r.waiterLog, "gave up") {
+			t.Errorf("%s/.runtime/webui-waiter.log has no `gave up` line\n%s", r.root, r)
+		}
+	})
+
+	t.Run("badge text is not the phase", func(t *testing.T) {
+		requireWaiter(t)
+		badge := wtrBadge{Guard: 5, Message: `Guard 5: "phase": "done" — phase done`}
+		r := wtrRunWaiter(t, waiter, wtrState(t, "install", live, badge), map[int][]byte{5: wtrState(t, "done", live)}, 30*time.Second)
+		if r.launches != 1 || r.ticksBefore != 5 {
+			t.Errorf("want 1 launch at poll 5, when the top-level phase becomes done; got %d launches after %d polls: a badge message naming a phase is not the job's phase\n%s", r.launches, r.ticksBefore, r)
+		}
+	})
+
+	t.Run("start predicate", func(t *testing.T) {
+		requireActive(t)
+		dead := wtrDeadPID(t)
+		cases := []struct {
+			name  string
+			state []byte
+			want  bool
+		}{
+			{"install with a live pid", wtrState(t, "install", live), true},
+			{"up with a live pid", wtrState(t, "up", live), true},
+			{"no state file", nil, false},
+			{"done", wtrState(t, "done", live), false},
+			{"failed", wtrState(t, "failed", live), false},
+			{"install with a dead pid", wtrState(t, "install", dead), false},
+			{"install with pid 0", wtrState(t, "install", 0), false},
+			{"done with a badge naming up", wtrState(t, "done", live, wtrBadge{Guard: 6, Message: `"phase": "up"`}), false},
+		}
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				rc := wtrRunJobActive(t, active, c.state)
+				if got := rc == 0; got != c.want {
+					t.Errorf("_webui_job_active returned %d; want active=%v", rc, c.want)
+				}
+			})
+		}
 	})
 }

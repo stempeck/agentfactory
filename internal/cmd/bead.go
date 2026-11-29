@@ -4,12 +4,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/stempeck/agentfactory/internal/config"
 	"github.com/stempeck/agentfactory/internal/issuestore"
+	"github.com/stempeck/agentfactory/internal/telemetry"
 )
 
 var beadCmd = &cobra.Command{
@@ -327,12 +331,45 @@ func runBeadClose(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("initializing issue store: %w", err)
 	}
 
+	// The step is read before the close because the close is what makes "was it open" unanswerable.
+	var ended *issuestore.Issue
+	root, gateOn := beadCloseTelemetryGate(cwd)
+	if gateOn {
+		if bead, err := store.Get(ctx, id); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: could not read bead %s to record its cost boundary: %v\n", id, err)
+		} else if endsOpenStep(bead) {
+			ended = &bead
+		}
+	}
+
 	reason, _ := cmd.Flags().GetString("reason")
 	if err := store.Close(ctx, id, reason); err != nil {
 		return fmt.Errorf("closing bead %s: %w", id, err)
 	}
 	fmt.Fprintf(os.Stderr, "✓ Closed bead %s\n", id)
+	if ended != nil {
+		appendCostBoundary(root, resolveAgentDir(root, ended.Assignee), ended.Assignee, "bead close",
+			ended.Parent, telemetry.ScopeStep, ended.ID)
+	}
 	return nil
+}
+
+// beadCloseTelemetryGate is af bead close's one gate read. A root that does not resolve records no
+// boundary and never fails the close.
+func beadCloseTelemetryGate(cwd string) (string, bool) {
+	root, err := resolveInvokerRootWarn(cwd, io.Discard)
+	if err != nil {
+		return "", false
+	}
+	return root, telemetryFactoryEnabled(root)
+}
+
+// endsOpenStep reports whether closing bead ends a step of a run without af done. A
+// formula's skip idiom also closes steps that never started; their boundary names no step_start,
+// and the settle ignores it. Closing the instance epic is not one of RL-52's paths.
+func endsOpenStep(bead issuestore.Issue) bool {
+	return bead.Parent != "" && !bead.Status.IsTerminal() && slices.Contains(bead.Labels, "formula-step") &&
+		config.ValidateAgentName(bead.Assignee) == nil
 }
 
 func runBeadDep(cmd *cobra.Command, args []string) error {

@@ -101,7 +101,8 @@ func (r installGhRun) githubPathContent(t *testing.T) string {
 }
 
 // runInstallGh runs the real .github/install-gh.sh from a tree whose quickstart.sh carries pins, with
-// curl serving the fixture tarballs in fake/ and uname reporting machine.
+// curl serving the fixture tarballs in fake/, uname reporting machine, and sha256sum accepting the
+// GNU options the Linux runner's sha256sum takes.
 func runInstallGh(t *testing.T, pins, machine string, tarballs map[string][]byte, dropEnv ...string) installGhRun {
 	t.Helper()
 	src, err := os.ReadFile(filepath.Join(findModuleRoot(t), installGhRel))
@@ -140,7 +141,8 @@ printf '%s\n' "$url" >> "$FAKE/curl.log"
 [ -e "$FAKE/${url##*/}" ] || exit 22
 cp "$FAKE/${url##*/}" "$out"
 `,
-		"uname": `case "$1" in -m) echo "$FAKE_MACHINE" ;; *) echo Linux ;; esac` + "\n",
+		"uname":     `case "$1" in -m) echo "$FAKE_MACHINE" ;; *) echo Linux ;; esac` + "\n",
+		"sha256sum": strings.ReplaceAll(igGnuSha256sum, "@HOST@", igHostTool(t, "sha256sum")),
 	})
 	home := t.TempDir()
 	r := installGhRun{runnerTemp: filepath.Join(home, "runner-temp"), githubPath: filepath.Join(home, "github_path"), fake: fake}

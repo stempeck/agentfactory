@@ -35,5 +35,21 @@ func TestMain(m *testing.M) {
 	}
 	userScopeEnvFn = func() map[string]json.RawMessage { return nil }
 	ensureSlingWatchdog = func(*cobra.Command, string) {}
-	os.Exit(tmuxisolation.Setup(m))
+	// A settle reached by any test would otherwise read the operator's real ~/.claude. The
+	// variable is read at call time because tmuxisolation.Setup wipes CLAUDE_* and tests set it
+	// later with t.Setenv.
+	emptyConfigDir, err := os.MkdirTemp("", "af-cmd-claude-config-")
+	if err != nil {
+		panic(err)
+	}
+	costConfigDirFn = func() string {
+		if dir := os.Getenv(claudeConfigDirEnv); dir != "" {
+			return dir
+		}
+		return emptyConfigDir
+	}
+	afRequirePython3 = os.Getenv("AF_REQUIRE_PYTHON3") == "1"
+	code := tmuxisolation.Setup(m)
+	_ = os.RemoveAll(emptyConfigDir)
+	os.Exit(code)
 }

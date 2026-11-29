@@ -434,6 +434,17 @@ body.app{
 }
 .app .toast[hidden]{ display:none; }
 
+/* start report: what the console saw for the last Up on a stopped card */
+.app .start-report{
+  border:1px solid var(--line); border-radius:var(--r); background:var(--panel-2);
+  padding:var(--space-3); margin-block:var(--space-3);
+}
+.app .start-report h3{ margin:0 0 var(--space-3); font-size:14px; }
+.app .start-report pre{
+  white-space:pre-wrap; margin:0 0 var(--space-3); color:var(--muted); font-family:var(--font-mono); font-size:13px;
+}
+.app .start-report[hidden]{ display:none; }
+
 /* ============================ SLING — 2-COL LAYOUT + FORM ============================ */
 /* Ported from the operator-APPROVED prototype (Direction A · Neon Bazaar). */
 .app .cols{ display:grid; gap:var(--space-7); grid-template-columns:minmax(0,360px) minmax(0,1fr); align-items:start; }
@@ -643,6 +654,19 @@ body.app{
 /* A measurement still in flight is not an unknown that came back empty. */
 .app .tel-pending{ color:var(--tel-pending-text); font-style:italic; }
 .app .tel-empty{ color:var(--muted); font-size:13px; margin:0; padding:var(--space-4) 0; }
+
+.app .tel-presets{ display:flex; gap:var(--space-3); flex-wrap:wrap; margin-top:var(--space-4); }
+.app .tel-preset:disabled{ opacity:.5; cursor:not-allowed; }
+.app .tel-usd{ white-space:nowrap; }
+.app .tel-state summary{ cursor:pointer; }
+.app .tel-part{ color:var(--muted); font-size:12px; margin-top:var(--space-2); }
+.app .tel-table .tel-total td{ font-weight:600; border-top:1px solid var(--line); }
+.app .tel-table .tel-bd-line td:first-child,
+.app .tel-table .tel-bd-grading td:first-child,
+.app .tel-table .tel-model-row td:first-child{ padding-left:var(--space-5); color:var(--muted); }
+/* Side by side while they fit, one under another on a narrow window — wrapping, not a breakpoint. */
+.app .tel-bd-grid{ display:flex; flex-wrap:wrap; gap:var(--space-5); }
+.app .tel-bd-grid > .tel-table{ flex:1 1 360px; width:auto; }
 
 /* ============================ RESPONSIVE ============================ */
 @media (max-width:860px){

@@ -97,6 +97,8 @@ func TestDeriveAgentStatus(t *testing.T) {
 		{true, "ready", false, "working"},
 		{true, "ready", true, "gated"},
 		{true, "blocked", false, "blocked"},
+		{true, "error", false, "idle"},
+		{false, "error", false, "stopped"},
 	}
 	for _, c := range cases {
 		if got := deriveAgentStatus(c.running, c.stepState, c.isGate); got != c.want {
@@ -298,21 +300,23 @@ func TestAgentsList_JSON_SchemaSnapshot(t *testing.T) {
 	keys := arr[0]
 
 	want := map[string]bool{
-		"name":          true,
-		"type":          true,
-		"formula":       true,
-		"running":       true,
-		"status":        true,
-		"step_id":       true,
-		"step_title":    true,
-		"step_state":    true,
-		"is_gate":       true,
-		"gate_id":       true,
-		"inputs":        true,
-		"foreign_root":  true,
-		"context_pct":   true,
-		"context_state": true,
-		"recovery":      true,
+		"name":            true,
+		"type":            true,
+		"formula":         true,
+		"running":         true,
+		"status":          true,
+		"step_id":         true,
+		"step_title":      true,
+		"step_state":      true,
+		"open_step_id":    true,
+		"open_step_title": true,
+		"is_gate":         true,
+		"gate_id":         true,
+		"inputs":          true,
+		"foreign_root":    true,
+		"context_pct":     true,
+		"context_state":   true,
+		"recovery":        true,
 	}
 	if len(keys) != len(want) {
 		t.Errorf("key count = %d (%v), want %d", len(keys), keysOf(keys), len(want))

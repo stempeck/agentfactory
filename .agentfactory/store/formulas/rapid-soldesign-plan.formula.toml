@@ -280,8 +280,7 @@ description = """
    the common case is untouched.
    Each issue's comments are fetched with it: issue authors move verified evidence into
    comments ("see the comment for additional context"), and a summary without them sends
-   both sub-agents to re-fetch them or to work from the superseded body (observed on #754,
-   where two comments replaced the body's unverified harness evidence).
+   both sub-agents to re-fetch them or to work from the superseded body.
    ```bash
    ISSUE_URIS=$(printf '%s' "{{issue_uri}}" | grep -oE 'https?://[^ ,]+/issues/[0-9]+')
    [ -n "$ISSUE_URIS" ] || ISSUE_URIS="{{issue_uri}}"   # bare number / single value
@@ -649,7 +648,7 @@ poll, sleep, nudge, or keepalive.
      its artifact exists on disk. A dead-or-idle agent will never mail again: treat it as
      complete, mail {{orchestrator}} a WARNING naming the agent and the missing signal, and
      proceed. Do NOT nudge, sleep, or poll — this is a one-shot check on an existing wake.
-     An ALIVE agent can be frozen too (usage limit on #624, `API Error … ENOTFOUND` on #751):
+     An ALIVE agent can be frozen too (a usage limit, or `API Error … ENOTFOUND`):
      if `tmux capture-pane -p -t "af-<agent>" | grep -v '^[[:space:]]*$' | tail -15 | grep -qE 'API Error|reached your .* limit|usage limit'`,
      mail {{orchestrator}} an ESCALATE naming it once (ledger key `analyst_stall_escalated=` or
      `designer_stall_escalated=`) and keep waiting — no artifact means NOT complete, and a re-sling wipes it.
@@ -962,9 +961,11 @@ Event-driven throughout. Do NOT poll, sleep, nudge, or keepalive.
    BRANCH=$(git rev-parse --abbrev-ref HEAD)
    PR_URL=$(gh pr list --head "$BRANCH" --json url --jq '.[0].url' 2>/dev/null)
    if [ -z "$PR_URL" ]; then
+     # stdout alone is the URL: gh 2.105+ follows it with a multi-line hint on stderr in an agent session.
+     mkdir -p "${VARS%/*}"
      PR_URL=$(gh pr create \
        --title "design: $ISSUE_TITLE (#$ISSUE_ID)" \
-       --body "$(cat "${AF_WORKTREE:-$AF_ROOT}/${DESIGN_DIR}cross-review/pr-body.md")" 2>&1)
+       --body "$(cat "${AF_WORKTREE:-$AF_ROOT}/${DESIGN_DIR}cross-review/pr-body.md")" 2>"${VARS%/*}/gh-pr-create.err")
    else
      # A sub-agent commonly opens the PR during its own formula, BEFORE the cross-review
      # runs. Reusing that PR unchanged ships a description that predates the review and
@@ -997,8 +998,10 @@ Event-driven throughout. Do NOT poll, sleep, nudge, or keepalive.
    ```bash
    case "$PR_URL" in
      https://*) echo "PR recorded: $PR_URL" ;;
-     *) af mail send {{orchestrator}} -s "ESCALATE: PR creation failed in rapid-soldesign-plan" \
-          -m "gh pr create did not return a URL: $PR_URL"; exit 1 ;;
+     *) PR_ERR=$(cat "${AF_WORKTREE:-$AF_ROOT}/.agentfactory/agents/${AF_ACTOR}/.work/gh-pr-create.err" 2>/dev/null)
+        echo "$PR_ERR" >&2
+        af mail send {{orchestrator}} -s "ESCALATE: PR creation failed in rapid-soldesign-plan" \
+          -m "gh pr create did not return a URL: $PR_URL $PR_ERR"; exit 1 ;;
    esac
    # Persist for dispatch-impl and finalize — {{pr_url}} never renders, and both later
    # steps otherwise fall back to re-deriving it from the branch.
@@ -1098,7 +1101,7 @@ action 5.** Never re-run action 3: its `af sling --reset` wipes the live {{impl_
 Run action 5's WORK_DONE check and its stall check as two separate short Bash calls with
 nothing else in either, and write no ledger or progress lines on an empty wake. The
 fidelity gate sees ~300 characters of each result, so a combined or embellished check
-reads as unverifiable (flagged twice on #754 while every directive was honoured).
+reads as unverifiable even when every directive was honoured.
 
 **Actions:**
 
@@ -1173,9 +1176,9 @@ reads as unverifiable (flagged twice on #754 while every directive was honoured)
    echo "DONE=${DONE:-<none>}"
    ```
    - If empty: run this stall check once, then STOP and end your turn (keep waiting).
-     An agent can sit ALIVE yet frozen: on #751 every turn of {{impl_name}} returned
-     `API Error … (ENOTFOUND)` for ~2h while the watchdog's nudges failed the same way,
-     and only its pane showed why. It can self-recover, so escalate once — never re-sling.
+     An agent can sit ALIVE yet frozen: every turn of {{impl_name}} can return
+     `API Error … (ENOTFOUND)` for hours while the watchdog's nudges fail the same way,
+     and only its pane shows why. It can self-recover, so escalate once — never re-sling.
      ```bash
      VARS="${AF_WORKTREE:-$AF_ROOT}/.agentfactory/agents/${AF_ACTOR}/.work/formula-vars.env"
      STALL=""
@@ -1338,10 +1341,17 @@ description = """
    git fetch origin "$BRANCH" 2>/dev/null || true      # self-contained: action 1 may have run in a prior session
    OUTLINE_PATH=$(git -C "${AF_WORKTREE:-$AF_ROOT}" ls-tree -r --name-only "origin/$BRANCH" 2>/dev/null | grep -E "^${DESIGN_DIR}.*implementation_plan_outline\\.md$" | head -1)
    [ -n "$OUTLINE_PATH" ] || OUTLINE_PATH="${DESIGN_DIR}implementation_plan_outline.md"
-   # {{impl_name}} peer-reviews its own outline. On #751 that review said "Needs revision"
-   # while this mail's fixed Next Step said "begin implementation", and the operator
-   # needed a correction mail. Quote the outline's own recommendation instead.
-   RECOMMENDATION=$(git -C "${AF_WORKTREE:-$AF_ROOT}" show "origin/$BRANCH:$OUTLINE_PATH" 2>/dev/null | grep -m1 -E '^[*][*]Recommendation[*][*]:' | sed -E 's/^[*][*]Recommendation[*][*]:[[:space:]]*//')
+   # {{impl_name}} peer-reviews its own outline. A review that said "Needs revision" was once
+   # mailed under a fixed "begin implementation" Next Step, and the operator needed a
+   # correction mail. Quote the outline's own recommendation instead, as a whole BLOCK: the
+   # review often puts only the verdict on the Recommendation line and lists what to revise
+   # in the lines under it, so the first line alone mails a bare "Needs revision." that the
+   # operator cannot act on without opening the outline. The block ends at the first blank
+   # line or heading, capped at 20 lines.
+   RECOMMENDATION=$(git -C "${AF_WORKTREE:-$AF_ROOT}" show "origin/$BRANCH:$OUTLINE_PATH" 2>/dev/null |
+     awk '/^[*][*]Recommendation[*][*]:/ && !f { f=1; sub(/^[*][*]Recommendation[*][*]:[[:space:]]*/, ""); print; n=1; next }
+          f && (/^[[:space:]]*$/ || /^#/ || n >= 20) { exit }
+          f { print; n++ }')
    [ -n "$RECOMMENDATION" ] || RECOMMENDATION="(the outline states no Recommendation line — read its review sections before implementing)"
    af mail send {{orchestrator}} -s "RAPIDSOL: COMPLETE [$ISSUE_ID]" -m "
    Rapid design refinement complete for $ISSUE_TITLE.
@@ -1371,7 +1381,8 @@ description = """
 - RAPIDSOL: COMPLETE mail sent to {{orchestrator}} with the PR link, the issue id and
   title RENDERED (no `{{...}}` literals in subject or body), the implementation plan
   named by its RESOLVED path (the real subdirectory location, not a bare filename), and
-  the outline's own `**Recommendation**:` line quoted (a Needs-revision plan is never announced as ready)
+  the outline's own `**Recommendation**:` block quoted: the verdict line plus the lines under
+  it that say what to revise (a Needs-revision plan is never announced as ready, nor without its reasons)
 """
 
 [vars]

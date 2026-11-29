@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -193,7 +194,7 @@ func TestEffortSelectedAtLaunchLegs(t *testing.T) {
 	t.Run("the learned baseline chooses the level", func(t *testing.T) {
 		fx, _ := setup(t)
 
-		got := withEffortLevel(fx.root, fx.workDir, launchEnv(""), nextStep, "")
+		got := withEffortLevel(context.Background(), fx.root, fx.workDir, launchEnv(""), nextStep, "")
 
 		if lvl := effortLevelIn(got); lvl != "medium" {
 			t.Errorf("%s = %q, want %q — the step's learned generation history warrants a reduction "+
@@ -221,12 +222,12 @@ func TestEffortSelectedAtLaunchLegs(t *testing.T) {
 		// "low" is BELOW the selected "medium": an operator who declared a cheaper level asked for a
 		// cheaper level, and an efficiency arm that raised it would be spending tokens in the name of
 		// saving them.
-		if lvl := effortLevelIn(withEffortLevel(fx.root, fx.workDir, launchEnv("low"), nextStep, "")); lvl != "low" {
+		if lvl := effortLevelIn(withEffortLevel(context.Background(), fx.root, fx.workDir, launchEnv("low"), nextStep, "")); lvl != "low" {
 			t.Errorf("%s = %q with a profile declaring low, want low — the selection is a ceiling",
 				config.EnvEffortLevel, lvl)
 		}
 		// "max" is ABOVE it, so the selection stands.
-		if lvl := effortLevelIn(withEffortLevel(fx.root, fx.workDir, launchEnv("max"), nextStep, "")); lvl != "medium" {
+		if lvl := effortLevelIn(withEffortLevel(context.Background(), fx.root, fx.workDir, launchEnv("max"), nextStep, "")); lvl != "medium" {
 			t.Errorf("%s = %q with a profile declaring max, want medium — a profile above the "+
 				"selected level does not raise it", config.EnvEffortLevel, lvl)
 		}
@@ -238,7 +239,7 @@ func TestEffortSelectedAtLaunchLegs(t *testing.T) {
 		// "auto" is a host mode, not a rank: EffortRank returns -1 for it. Treating it as a ceiling
 		// would compare a mode against a number and refuse every reduction on a profile that had
 		// deferred to the host.
-		if lvl := effortLevelIn(withEffortLevel(fx.root, fx.workDir, launchEnv("auto"), nextStep, "")); lvl != "medium" {
+		if lvl := effortLevelIn(withEffortLevel(context.Background(), fx.root, fx.workDir, launchEnv("auto"), nextStep, "")); lvl != "medium" {
 			t.Errorf("%s = %q with a profile declaring auto, want medium", config.EnvEffortLevel, lvl)
 		}
 	})
@@ -249,7 +250,7 @@ func TestEffortSelectedAtLaunchLegs(t *testing.T) {
 
 		// "high" sits ABOVE the "medium" this fixture's history warrants, so the arm on would lower it:
 		// "high" surviving proves no selection ran, and it surviving at all proves nothing was dropped.
-		got := withEffortLevel(fx.root, fx.workDir, launchEnv("high"), nextStep, "")
+		got := withEffortLevel(context.Background(), fx.root, fx.workDir, launchEnv("high"), nextStep, "")
 		if lvl := effortLevelIn(got); lvl != "high" {
 			t.Errorf("%s = %q with the arm off, want the profile's own high — the arm governs the "+
 				"actuator's selection, not the operator's configuration (#707)", config.EnvEffortLevel, lvl)
@@ -266,7 +267,7 @@ func TestEffortSelectedAtLaunchLegs(t *testing.T) {
 
 		// A profile-declared level with NO digest entry behind it. Absence must never arm an action,
 		// and it must not disarm one either: the operator's own declaration stands.
-		got := withEffortLevel(fx.root, fx.workDir, launchEnv("high"), nextStep, "")
+		got := withEffortLevel(context.Background(), fx.root, fx.workDir, launchEnv("high"), nextStep, "")
 		if lvl := effortLevelIn(got); lvl != "high" {
 			t.Errorf("%s = %q with no learned data, want the profile's own high — an unmeasured step "+
 				"is not evidence for anything", config.EnvEffortLevel, lvl)
@@ -281,7 +282,7 @@ func TestEffortSelectedAtLaunchLegs(t *testing.T) {
 		fx, _ := setup(t)
 		gateOn(t, fx.root)
 
-		inheritLaunch(t, withEffortLevel(fx.root, fx.workDir, launchEnv(""), nextStep, ""))
+		inheritLaunch(t, withEffortLevel(context.Background(), fx.root, fx.workDir, launchEnv(""), nextStep, ""))
 
 		origHook := primeHookMode
 		primeHookMode = true
@@ -328,7 +329,7 @@ func TestEffortSelectedAtLaunchLegs(t *testing.T) {
 	// be a second source an agent's own process could edit between the two.
 	t.Run("no effort_next marker is ever created", func(t *testing.T) {
 		fx, _ := setup(t)
-		withEffortLevel(fx.root, fx.workDir, launchEnv(""), nextStep, "")
+		withEffortLevel(context.Background(), fx.root, fx.workDir, launchEnv(""), nextStep, "")
 
 		if _, err := os.Stat(filepath.Join(fx.workDir, ".runtime", "effort_next")); !os.IsNotExist(err) {
 			t.Errorf("an effort_next marker exists (stat err %v); the launch line is the only channel", err)
@@ -396,7 +397,7 @@ func TestCapacityLastResortEffort(t *testing.T) {
 	t.Run("a step that fits no session on this profile runs reduced", func(t *testing.T) {
 		fx := setup(t, tightWindowTokens)
 
-		crumb := attestationOf(withEffortLevel(fx.root, fx.workDir, launchEnv(""), nextStep, ""))
+		crumb := attestationOf(withEffortLevel(context.Background(), fx.root, fx.workDir, launchEnv(""), nextStep, ""))
 		if lvl := crumb.Level; lvl != "medium" {
 			t.Errorf("%s = %q on a %d-token window against a %d-token learned peak, want medium",
 				config.EnvEffortLevel, lvl, tightWindowTokens, tightPeakTokens)
@@ -411,7 +412,7 @@ func TestCapacityLastResortEffort(t *testing.T) {
 	t.Run("the same step on a roomy window does nothing", func(t *testing.T) {
 		fx := setup(t, roomyWindowTokens)
 
-		got := withEffortLevel(fx.root, fx.workDir, launchEnv(""), nextStep, "")
+		got := withEffortLevel(context.Background(), fx.root, fx.workDir, launchEnv(""), nextStep, "")
 		if lvl := effortLevelIn(got); lvl != "" {
 			t.Errorf("%s = %q on a %d-token window, want no level at all — a step that fits is not a "+
 				"capacity emergency, and the efficiency half declined for want of a generation baseline",
@@ -722,7 +723,7 @@ func TestEfficiencyInterventionRecorded(t *testing.T) {
 	// opening hook prime opens the session and fires the thrift; the first plain prime renders identity
 	// (count 1, not slimmed); the second plain prime is the same-session re-prime that slims and
 	// records the interview reduction (count > 1). Three efficiency acts, three mechanisms.
-	inheritLaunch(t, withEffortLevel(fx.root, fx.workDir, launchEnv(""), "step-2", ""))
+	inheritLaunch(t, withEffortLevel(context.Background(), fx.root, fx.workDir, launchEnv(""), "step-2", ""))
 	origHook := primeHookMode
 	primeHookMode = true
 	t.Cleanup(func() { primeHookMode = origHook })
@@ -798,7 +799,7 @@ func TestReduceEffortRecordJoinsReducedArm(t *testing.T) {
 	// record equals the step_end.StepID closed below.
 	seedEfficiency(t, fx.root, formula, stepLabelOf(step), model, reducibleAggregate())
 
-	inheritLaunch(t, withEffortLevel(fx.root, fx.workDir, launchEnv(""), stepLabelOf(step), ""))
+	inheritLaunch(t, withEffortLevel(context.Background(), fx.root, fx.workDir, launchEnv(""), stepLabelOf(step), ""))
 	origHook := primeHookMode
 	primeHookMode = true
 	t.Cleanup(func() { primeHookMode = origHook })
@@ -1021,7 +1022,7 @@ func TestEffortAttestationIsNotStale(t *testing.T) {
 		model, _ := resolveRecordModel(fx.root, fx.workDir, fx.agent, "")
 		seedEfficiency(t, fx.root, "offpath", measured, model, reducibleAggregate())
 
-		first := withEffortLevel(fx.root, fx.workDir, launchEnv(""), measured, "")
+		first := withEffortLevel(context.Background(), fx.root, fx.workDir, launchEnv(""), measured, "")
 		if crumb := attestationOf(first); crumb.Level != "medium" || crumb.Objective == "" {
 			t.Fatalf("the fixture's FIRST launch attested %+v, want a medium reduction; without one the "+
 				"staleness assertions below prove nothing", crumb)
@@ -1034,7 +1035,7 @@ func TestEffortAttestationIsNotStale(t *testing.T) {
 		fx := setup(t)
 
 		// The next session would otherwise attest a treatment it never received.
-		assertEnvAttestsNothing(t, withEffortLevel(fx.root, fx.workDir, launchEnv(""), unmeasured, ""))
+		assertEnvAttestsNothing(t, withEffortLevel(context.Background(), fx.root, fx.workDir, launchEnv(""), unmeasured, ""))
 	})
 
 	t.Run("turning the arm off clears it too", func(t *testing.T) {
@@ -1043,13 +1044,13 @@ func TestEffortAttestationIsNotStale(t *testing.T) {
 
 		// Same step, still warranted by the digest — only the switch changed. Nothing was selected, so
 		// a surviving attestation would have af prime attest a reduction this session never received.
-		assertEnvAttestsNothing(t, withEffortLevel(fx.root, fx.workDir, launchEnv(""), measured, ""))
+		assertEnvAttestsNothing(t, withEffortLevel(context.Background(), fx.root, fx.workDir, launchEnv(""), measured, ""))
 	})
 
 	t.Run("af prime attests nothing after a cleared attestation", func(t *testing.T) {
 		fx := setup(t)
 		gateOn(t, fx.root)
-		inheritLaunch(t, withEffortLevel(fx.root, fx.workDir, launchEnv(""), unmeasured, ""))
+		inheritLaunch(t, withEffortLevel(context.Background(), fx.root, fx.workDir, launchEnv(""), unmeasured, ""))
 
 		origHook := primeHookMode
 		primeHookMode = true

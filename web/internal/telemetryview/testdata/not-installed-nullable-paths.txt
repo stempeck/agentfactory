@@ -1,0 +1,16 @@
+# The paths of NotInstalledReport()'s wire form where null is the designed value (#780 RL-103).
+# One dot path per line; [] stands for any array index. Read by
+# TestTelemetryView_NotInstalledDTOsAreWellFormed and by the console's
+# TestTelemetryRoutes_NotInstalledRendersDesignedResponse. A null anywhere else fails both, and every
+# path listed here must be present and null, so the list cannot outlive the payload it describes.
+totals.reason
+totals.settled_at
+totals.total
+filters.since
+filters.until
+rates.as_of
+coverage.oldest_pending_age_ms
+coverage.oldest_retained_ts
+coverage.headless_unattributed_sessions
+coverage.one_sided_sessions
+coverage.over_cap_scopes

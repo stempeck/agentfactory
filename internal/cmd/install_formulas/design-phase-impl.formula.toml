@@ -1,0 +1,827 @@
+description = """
+## Overview
+Extract the NEXT pending phase from a reviewed implementation_plan_outline.md
+into a focused IMPLREADME file — Mode B ONLY. Outline construction (Mode A) is
+NOT this formula's job: it belongs to the separate `design-plan-impl` formula,
+which runs BEFORE this one and produces the outline a human then reviews.
+
+Requirements come from the assigned bead — which contains a PULL REQUEST link
+(e.g. https://github.com/org/repo/pull/361), a GitHub issue link referencing
+such a PR, or a BRANCH NAME. The referenced branch carries the reviewed
+implementation_plan_outline.md. Like soldesign-engineer, this formula MERGES
+that branch into its own fresh working branch, performs its work on top, and
+pushes its own branch with a PR summarizing the PHASE it extracted.
+
+ONE DISPATCH = ONE PHASE. This formula always extracts only the NEXT pending
+phase (the first phase in outline order with no IMPLREADME on the branch), as
+Mode B is designed. Repeat dispatches walk the outline phase by phase.
+
+This formula guides an agent through the design-plan-impl Mode B process:
+1. Resolve the input PR/branch and merge it into a fresh working branch
+2. Locate the implementation_plan_outline.md the merge delivered
+3. Detect the NEXT pending phase mechanically
+4. Re-read every file the phase references (fresh reads, never copies)
+5. Construct IMPLREADME_PHASE{X}.md for that single phase
+6. Verify IMPLREADME quality
+7. Push the branch and open a PR summarizing the extracted phase
+
+## Variables
+
+| Variable | Source | Description |
+|----------|--------|-------------|
+| issue | cli | The issue ID assigned to this agent |
+
+## Failure Modes
+
+| Situation | Action |
+|-----------|--------|
+| Outline not found on merged branch | Mail Supervisor for clarification, do not guess |
+| All phases already extracted | Mail Supervisor NO_PENDING_PHASE; finish cleanly without a PR |
+| Codebase investigation contradicts the outline | Document discrepancies in IMPLREADME Gotchas, do not silently fix the outline |
+| Tests fail | Fix them. Do not proceed with failures. |
+| Context filling up | Use af handoff to cycle to fresh session |
+| Blocked on external | Mail Supervisor, mark yourself stuck |
+| Unsure what to do | Mail Supervisor, don't guess |
+
+## Anti-Patterns to Avoid
+
+| Anti-Pattern | Prevention |
+|--------------|------------|
+| Extracting more than one phase | ONE dispatch = ONE phase. The NEXT pending phase only. |
+| Copying code from outline into IMPLREADME without re-reading | Mode B mandates fresh reads — line numbers shift |
+| Inventing requirements not in the outline | Mode B is extraction, not design |
+| Constructing or editing the outline | Mode A belongs to design-plan-impl; the outline is read-only input |
+| Choosing a phase by judgment | The next pending phase is detected mechanically, not chosen |
+| Assuming a specific file exists | Locate the outline from the merged input branch's diff, not guessed paths |
+
+## !IMPORTANT - MANDATORY Exact Step Execution
+Execute each formula step EXACTLY as written, in order, with no modifications.
+Every step produces a file artifact at a known path. `af done` is forbidden
+until the artifact exists and contains the required content. A fidelity gate
+runs after every response and will TERMINATE YOU if the step's directives are skipped.
+YOUR identity exists and DEPENDS ON YOU to FAITHFULLY EXECUTE formula steps.
+"""
+formula = "design-phase-impl"
+version = 1
+skills = []
+
+# ============================================================================
+# PRE-WORK INVARIANT STEPS
+# ============================================================================
+
+[[steps]]
+id = "load-context"
+title = "Load context and understand extraction assignment"
+description = """
+Initialize your session and understand the outline you're assigned to extract from.
+
+**1. Prime your environment:**
+```bash
+af prime                    # Load role context
+```
+
+**2. Read your assigned issue:**
+```bash
+af bead show {{issue}}           # Full issue details
+```
+
+**3. Check inbox for additional context:**
+```bash
+af mail inbox
+# Read any HANDOFF or assignment messages
+```
+
+**4. Extract the input reference from the bead:**
+The bead is your source of truth. It contains the extraction input in one of three forms —
+resolve each to SRC_BRANCH (the branch carrying the reviewed implementation_plan_outline.md):
+
+- **Pull request link** (e.g. `https://github.com/org/repo/pull/361`):
+  ```bash
+  PR_NUM=$(echo "<bead-input>" | grep -oE '[0-9]+$')
+  SRC_BRANCH=$(gh pr view "$PR_NUM" --json headRefName --jq '.headRefName')
+  ```
+- **GitHub issue link** (e.g. `https://github.com/org/repo/issues/123`): find the PR referencing it:
+  ```bash
+  ISSUE_NUM=$(echo "<bead-input>" | grep -oE '[0-9]+$')
+  SRC_BRANCH=$(gh pr list --search "$ISSUE_NUM" --json headRefName --jq '.[0].headRefName')
+  ```
+- **Branch name** (e.g. `af/design-plan-impl-a1b2c3`): use it directly:
+  ```bash
+  SRC_BRANCH="<bead-input>"
+  ```
+
+**MODE classification (drives branch-setup, cleanup-workspace, and submit-and-exit):**
+- Input contains `/pull/` → **MODE=pr** — you work ON that PR: its branch is the
+  shared work surface; you push the extracted IMPLREADME back to it and post the
+  summary as a PR comment. NO new PR is created. Record PR_NUM as well.
+- Issue link or branch name → **MODE=issue** — fresh branch + new PR (classic behavior).
+
+**5. Identify extraction inputs:**
+- **SRC_BRANCH**: The branch to merge in branch-setup — it carries the
+  implementation_plan_outline.md (and any previously extracted IMPLREADMEs,
+  which define what "next pending phase" means). Do NOT read the outline yet;
+  it arrives via the merge.
+
+**6. Verify you can proceed:**
+- SRC_BRANCH resolved and non-empty (`git ls-remote --heads origin "$SRC_BRANCH"` returns a ref)
+- No unresolved blockers on the issue
+- You understand which outline you're extracting from
+
+If blocked or unclear, mail Supervisor immediately:
+```bash
+af mail send supervisor -s "HELP: Cannot resolve input PR/branch" -m "Issue: {{issue}}
+Question: <what you need clarified>"
+```
+
+**Exit criteria:** SRC_BRANCH and MODE resolved; SRC_BRANCH verified to exist on origin."""
+
+[[steps]]
+id = "branch-setup"
+title = "Set up working branch"
+needs = ["load-context"]
+description = """
+Ensure you're on a clean feature branch ready for work.
+
+**1. Check current branch state:**
+```bash
+git status
+git branch --show-current
+```
+
+**2. If not on a feature branch, create one:**
+```bash
+# Standard naming: agent/<your-name> or feature/<issue-id>
+git checkout -b agent/<name>
+```
+
+**3. Ensure clean working state:**
+```bash
+git status                  # Should show "working tree clean"
+git stash list              # Should be empty
+```
+
+If dirty state from previous work:
+```bash
+# If changes are relevant to this issue:
+git add -A && git commit -m "WIP: <description>"
+
+# If changes are unrelated cruft:
+git stash push -m "unrelated changes before {{issue}}"
+# Or discard if truly garbage:
+git checkout -- .
+```
+
+**4. MODE=pr — point your branch AT the PR head (skip main sync):**
+The PR branch is the shared work surface. Your local branch keeps its unique
+worktree name (this is what makes per-agent worktrees safe — only the remote
+ref is shared); you re-point it at the PR head:
+```bash
+git fetch origin "$SRC_BRANCH"
+git reset --hard origin/"$SRC_BRANCH"
+```
+Do NOT rebase onto origin/{{default_branch}} and do NOT merge {{default_branch}} in — diverging or
+rewriting the PR's history breaks the push-back. Staleness vs {{default_branch}} is the
+merger's concern, not yours. Skip to action 6.
+
+**5. MODE=issue — sync with main, then merge the input branch:**
+```bash
+git fetch origin
+git rebase origin/{{default_branch}}      # Get latest, rebase your branch
+git fetch origin "$SRC_BRANCH"
+git merge origin/"$SRC_BRANCH" --no-edit
+```
+If rebase or merge conflicts: resolve carefully (incoming planning artifacts
+under `.designs/` should win), then re-verify a clean tree. If stuck, mail Supervisor.
+
+**6. Verify the branch carries the outline (mechanical check, both modes):**
+```bash
+git diff --name-only origin/{{default_branch}}...HEAD -- '*implementation_plan_outline.md'
+```
+The outline must appear. If empty, the input does not carry an implementation
+plan — mail Supervisor before proceeding; do NOT guess a path.
+
+**Exit criteria:** Clean working branch — MODE=pr: local branch reset to the PR
+head; MODE=issue: fresh branch on latest main with SRC_BRANCH merged — and an
+implementation_plan_outline.md present in the branch diff."""
+
+[[steps]]
+id = "validate-contract"
+title = "Inspect incoming outline contract"
+needs = ["branch-setup"]
+description = """
+**MANDATORY GATE CHECK** — Inspect the incoming outline before starting work.
+
+This is a Poka-yoke gate: catch input problems before they propagate through
+the extraction workflow.
+
+**1. Locate the outline the merged branch delivered, and verify it exists:**
+```bash
+OUTLINE_PATH=$(git diff --name-only origin/{{default_branch}}...HEAD -- '*implementation_plan_outline.md' | head -1)
+test -n "$OUTLINE_PATH" || OUTLINE_PATH=$(ls -t .designs/*/implementation-plan/implementation_plan_outline.md 2>/dev/null | head -1)
+test -f "$OUTLINE_PATH" && echo "EXISTS: $OUTLINE_PATH" || echo "MISSING"
+OUTLINE_DIR=$(dirname "$OUTLINE_PATH")
+```
+Record OUTLINE_PATH and OUTLINE_DIR — all later steps use them.
+
+**2. Verify the outline contains:**
+- [ ] At least one phase section matching `Phase [0-9]+[A-Za-z]?:`
+- [ ] Each phase has the 8 subsections (Objective, Prerequisites, Recommended
+      Skill, Design References, Current State, Required Changes, Acceptance
+      Criteria, Gotchas) — spot-check the first and last phase
+- [ ] A phase dependency chain section
+
+Handle peer-review annotations if present:
+- Status/severity prefixes on phase headers (e.g., "VALIDATED | HIGH |") are normal
+- An appended "Peer Review" section carries corrections that B-steps must honor
+
+**3. If NO outline exists:**
+- The input branch did not deliver an implementation plan — this is a contract
+  violation. Mail Supervisor and do NOT proceed on guessed requirements.
+
+**4. If the outline is malformed or incomplete:**
+Mail Supervisor before proceeding:
+```bash
+af mail send supervisor -s "HELP: Outline incomplete" -m "Issue: {{issue}}
+Outline: <path>
+Missing: <what's missing>"
+```
+
+**Exit criteria:** Outline located and verified (OUTLINE_PATH, OUTLINE_DIR
+recorded). Input quality assessed."""
+
+[[steps]]
+id = "preflight-tests"
+title = "Verify tests pass on main"
+needs = ["validate-contract"]
+description = """
+Check if the codebase is healthy BEFORE starting your work.
+
+**The Scotty Principle:** Don't walk past a broken warp core. But also don't
+let someone else's mess consume your entire mission.
+
+**1. Check tests on main:**
+```bash
+git stash                   # Save your branch state
+git checkout origin/{{default_branch}}
+# Discover the project's test command from CLAUDE.md, Makefile, package.json, etc.
+# Then run it. Examples: make test, npm test, cargo test, go test ./...
+```
+
+**2. If tests PASS:**
+```bash
+git checkout -              # Back to your branch
+git stash pop               # Restore state
+```
+Continue to detect-next-phase step.
+
+**3. If tests FAIL on main:**
+
+Make a judgment call:
+
+| Situation | Action |
+|-----------|--------|
+| Quick fix (<15 min) | Fix it, commit to main, then continue |
+| Medium fix (15-60 min) | Fix if it blocks your work, else file bead |
+| Big fix (>1 hour) | File bead, notify Supervisor, proceed with your work |
+
+**Quick fix path:**
+```bash
+# Fix the issue
+git add <files>
+git commit -m "fix: <description> (pre-existing failure)"
+git push origin {{default_branch}}
+git checkout -
+git stash pop
+git rebase origin/{{default_branch}}      # Get your fix
+```
+
+**File and proceed path:**
+```bash
+af bead create --title "Pre-existing test failure: <description>" \
+  --type bug --priority 1
+
+af mail send supervisor -s "NOTICE: Main has failing tests" \
+  -m "Found pre-existing test failures on main.
+Filed: <bead-id>
+Proceeding with my assigned work ({{issue}})."
+
+git checkout -
+git stash pop
+```
+
+**Context consideration:**
+If fixing pre-existing failures consumed significant context:
+```bash
+af handoff -s "Fixed pre-existing failures, ready for assigned work" \
+  -m "Issue: {{issue}}
+Fixed: <what you fixed>
+Ready to start: detect-next-phase step"
+```
+Fresh session continues from detect-next-phase.
+
+**Exit criteria:** Tests pass on main (or issue filed), ready to begin extraction work."""
+
+# ============================================================================
+# DOMAIN STEPS (Mode B of .claude/skills/design-plan-impl/SKILL.md)
+# ============================================================================
+
+[[steps]]
+id = "detect-next-phase"
+title = "Detect the NEXT pending phase (mechanical)"
+needs = ["preflight-tests"]
+description = """
+Determine which single phase this dispatch extracts. This is a MECHANICAL
+decision — no judgment, no choosing interesting phases.
+
+**1. Parse all phase numbers from the outline:**
+```bash
+mapfile -t PHASE_NUMS < <(
+    grep -E '^#{2,3} .*Phase [0-9]+[A-Za-z]?:' "$OUTLINE_PATH" |
+    sed -E 's/.*Phase ([0-9]+[A-Za-z]?).*/\\1/' |
+    while IFS= read -r p; do
+        num="${p%%[A-Za-z]*}"
+        suffix="${p#"$num"}"
+        printf '%05d%s %s\\n' "$num" "${suffix:- }" "$p"
+    done |
+    sort -u | awk '{print $2}'
+)
+echo "Phases in outline: ${PHASE_NUMS[*]}"
+```
+
+**2. Select the NEXT pending phase:**
+A phase is already extracted when its IMPLREADME exists on the branch (the
+merge delivered any previously extracted ones). The next pending phase is the
+FIRST phase in sorted outline order without one:
+```bash
+NEXT_PHASE=""
+for PNUM in "${PHASE_NUMS[@]}"; do
+    if [ ! -f "$OUTLINE_DIR/IMPLREADME_PHASE${PNUM}.md" ]; then
+        NEXT_PHASE="$PNUM"
+        break
+    fi
+done
+echo "NEXT_PHASE=${NEXT_PHASE:-NONE}"
+```
+
+**3. Record the selection (audit trail):**
+```bash
+af bead update {{issue}} --notes "design-phase-impl: outline=$OUTLINE_PATH
+phases=${PHASE_NUMS[*]}
+NEXT_PHASE=${NEXT_PHASE:-NONE}"
+```
+
+**4. If NEXT_PHASE is NONE (every phase already has an IMPLREADME):**
+There is nothing to extract. Notify and finish cleanly:
+```bash
+af mail send supervisor -s "NO_PENDING_PHASE: {{issue}}" -m "All phases in
+$OUTLINE_PATH already have IMPLREADMEs on $SRC_BRANCH. Nothing to extract."
+```
+Then proceed through the remaining steps in NO-OP MODE: make no file changes,
+skip PR creation in submit-and-exit, and close each step noting
+"N/A — no pending phase".
+
+**Exit criteria:** NEXT_PHASE determined mechanically and recorded in bead
+notes (or NO_PENDING_PHASE mailed and NO-OP MODE declared)."""
+
+[[steps]]
+id = "extract-implreadme"
+title = "Extract the next phase into an IMPLREADME"
+needs = ["detect-next-phase"]
+description = """
+Extract phase NEXT_PHASE from the outline into a focused IMPLREADME file.
+This step produces EXACTLY ONE new file. If NO-OP MODE was declared in
+detect-next-phase, close this step with "N/A — no pending phase".
+
+**B1. Parse the outline:**
+- Read `implementation_plan_outline.md` and isolate the NEXT_PHASE section
+- Handle peer-review annotations if present:
+  - Strip status/severity prefix from phase headers (e.g., "VALIDATED | HIGH |")
+  - Read appended "Peer Review" section for corrections affecting this phase
+
+**B2. Read ALL referenced files (MANDATORY):**
+For each file in the phase's "Current State" table:
+1. Read the specified line range (or full file)
+2. Verify the description still matches reality
+3. Note any discrepancies as additional context
+4. If a prior phase's IMPLREADME exists, check whether it has been implemented
+
+**CRITICAL:** Do NOT copy code from the outline. Re-read every file fresh.
+Line numbers shift. Prior phases may have modified these files.
+
+**B3. Construct the IMPLREADME:**
+
+**Mode B is extraction, not design.** Every Required Change must come from the
+outline. Every Acceptance Criterion must come from the outline (tightening
+existing ACs is allowed; inventing new requirements is not). If investigation
+reveals a gap, document it in Gotchas — do NOT invent solutions.
+
+Write `IMPLREADME_PHASE{X}.md` (X = NEXT_PHASE) in `$OUTLINE_DIR/`:
+
+````markdown
+IMPLREADME_PHASE{X}.md IMPORTANT! DO NOT modify the IMPLREADME! It should be
+used as the source-of-truth for implementation details and can only be modified
+if I explicitly ask.
+
+## Requirements
+
+{Context paragraph explaining the codebase and the specific area being modified}
+
+---
+
+### Scenario
+
+{Phase objective expanded into a clear problem statement. Include:
+- What currently exists (from Current State investigation)
+- What needs to change (from Required Changes)
+- Why it matters (from design doc context)
+- What the end state should look like}
+
+---
+
+### Design Context
+
+This phase is part of a larger architecture change documented in:
+- **Design doc**: `{path to design-doc.md}`
+- **Full outline**: `{path to implementation_plan_outline.md}`
+- **Phase**: {N} of {total} — "{Phase Title}"
+- **Prerequisites**: {list completed prerequisite phases or "None"}
+
+**Key design references** (read these for context on design decisions):
+{table from outline's Design References section}
+
+---
+
+### Files to Modify
+
+#### `{file_path}`
+**Current state** (verified {date}):
+```{language}
+{actual code snippet from fresh file read}
+```
+
+**Required change**: {description from outline}
+
+---
+
+### Acceptance Criteria
+
+The ONLY successful outcome is that ALL of the following pass:
+
+1. **{criterion description}**
+   ```bash
+   {command}
+   # Expected: {value}
+   ```
+
+### Environment
+
+{From CLAUDE.md or codebase investigation: how to build, test, run locally}
+
+### Gotchas
+
+{Copy gotchas from outline, plus any new discrepancies found during B2 re-reading}
+
+### Peer Review Corrections
+
+{If the outline was peer-reviewed, include relevant corrections. Otherwise omit.}
+- **[Claim]**: Original outline said X. Peer review found Y. Use Y.
+````
+
+**B4. Commit the single extracted phase:**
+```bash
+git add "$OUTLINE_DIR/IMPLREADME_PHASE${NEXT_PHASE}.md"
+git commit -m "plan: IMPLREADME for phase ${NEXT_PHASE} of {{issue}}"
+```
+
+**Context management:** If context fills during extraction, use `af handoff`:
+```bash
+af handoff -s "Extracting IMPLREADME for phase ${NEXT_PHASE}" -m "Issue: {{issue}}
+Outline: $OUTLINE_PATH
+NEXT_PHASE: ${NEXT_PHASE}
+Completed: <B-steps done so far>
+Ready for: continue extract-implreadme step"
+```
+
+**Exit criteria:** IMPLREADME_PHASE{NEXT_PHASE}.md written from fresh file
+reads and committed (or step closed N/A in NO-OP MODE)."""
+
+[[steps]]
+id = "gate-1-verify-implreadme"
+title = "GATE 1: Verify IMPLREADME Quality"
+needs = ["extract-implreadme"]
+description = """
+**MANDATORY GATE CHECK** — Do NOT close this step until ALL checks pass.
+If NO-OP MODE was declared, close this step with "N/A — no pending phase".
+
+**1. Exactly ONE new IMPLREADME exists (one-phase contract, mechanical):**
+```bash
+git diff --name-only origin/"$SRC_BRANCH"...HEAD -- '*IMPLREADME_PHASE*.md'
+# Expected: exactly one line — IMPLREADME_PHASE${NEXT_PHASE}.md
+```
+If zero or more than one file appears, fix before proceeding — this formula
+extracts ONE phase per dispatch.
+
+**2. Verify the extracted file:**
+- [ ] Scenario section is clear enough for an LLM with zero prior context
+- [ ] All "Current State" code snippets are from ACTUAL file reads (not copied from outline)
+- [ ] Acceptance criteria include specific bash commands
+- [ ] File paths are absolute or repo-relative (not ambiguous)
+- [ ] Design references point to real files that exist
+- [ ] Gotchas section includes discrepancies found during B2 reading
+- [ ] Every Required Change traces to the outline's Required Changes — no invented functions, methods, or APIs
+- [ ] Every Acceptance Criterion traces to the outline's ACs (tightened verification OK; new requirements not)
+
+**If ANY check FAILS**: Go back and fix the IMPLREADME. Do NOT proceed.
+**If ALL checks PASS**: Close this step and continue.
+
+**Exit criteria:** The single extracted IMPLREADME passes quality verification."""
+
+# ============================================================================
+# POST-WORK INVARIANT STEPS
+# ============================================================================
+
+[[steps]]
+id = "self-review"
+title = "Self-review changes"
+needs = ["gate-1-verify-implreadme"]
+description = """
+Review your own changes before running tests.
+
+**1. Review the diff:**
+```bash
+git diff origin/{{default_branch}}...HEAD     # All changes vs main
+git log --oneline origin/{{default_branch}}..HEAD  # All commits
+```
+
+**2. Check for common issues:**
+
+| Category | Look For |
+|----------|----------|
+| Bugs | Off-by-one, null handling, edge cases |
+| Security | Injection, auth bypass, exposed secrets |
+| Style | Naming, formatting, code organization |
+| Completeness | Missing error handling, incomplete paths |
+| Cruft | Debug prints, commented code, TODOs |
+
+**3. Fix issues found:**
+Don't just note them - fix them now. Amend or add commits as needed.
+
+**4. Verify no unintended changes:**
+```bash
+git diff --stat origin/"$SRC_BRANCH"...HEAD
+# Only IMPLREADME_PHASE${NEXT_PHASE}.md (and merge bookkeeping) should appear
+```
+
+If you accidentally modified unrelated files, remove those changes.
+
+**Exit criteria:** Changes are clean, reviewed, and ready for testing."""
+
+[[steps]]
+id = "run-tests"
+title = "Run tests and verify coverage"
+needs = ["self-review"]
+description = """
+Verify your changes don't break anything.
+
+**1. Run the full test suite:**
+```bash
+# Discover the project's test command from CLAUDE.md, Makefile, package.json, etc.
+# Then run it. Examples: make test, npm test, cargo test, go test ./...
+```
+
+**ALL TESTS MUST PASS.** Do not proceed with failures.
+
+**2. If tests fail:**
+- Read the failure output carefully
+- Determine if your change caused it:
+  - If yes: Fix it. Return to the relevant domain step if needed.
+  - If no (pre-existing): File a bead, but still must pass for your PR
+
+```bash
+# Check if failure exists on main:
+git stash
+git checkout {{default_branch}}
+# Run the same test command you discovered above
+git checkout -
+git stash pop
+```
+
+**3. Validate terraform if .tf files were modified:**
+```bash
+# Check if any .tf files were changed in this branch
+TF_CHANGED=$(git diff --name-only origin/{{default_branch}}...HEAD -- '*.tf' | head -1)
+if [ -n "$TF_CHANGED" ]; then
+  echo "Terraform files modified — running validation..."
+  TF_DIR=$(dirname "$TF_CHANGED")
+  (cd "$TF_DIR" && terraform validate) || { echo "FAIL: terraform validate failed"; exit 1; }
+  terraform fmt -check -recursive "$TF_DIR" || { echo "FAIL: terraform fmt check failed — run 'terraform fmt'"; exit 1; }
+  echo "Terraform validation passed."
+fi
+```
+
+**4. Run any other quality checks:**
+```bash
+# Discover project-specific linting/build checks from CLAUDE.md, Makefile, etc.
+# Then run them.
+```
+
+**Exit criteria:** All tests pass, terraform valid (if applicable)."""
+
+[[steps]]
+id = "self-verify"
+title = "Verify output matches extraction contract"
+needs = ["run-tests"]
+description = """
+**MANDATORY GATE CHECK** — Jidoka gate: verify the work product matches the
+Mode B extraction contract before proceeding.
+If NO-OP MODE was declared, close this step with "N/A — no pending phase".
+
+**1. Re-read the outline's NEXT_PHASE section and verify:**
+- [ ] Exactly one phase was extracted — the mechanically detected NEXT_PHASE
+- [ ] Every Required Change in the IMPLREADME traces to the outline
+- [ ] Every Acceptance Criterion traces to the outline (tightened OK, invented NOT)
+- [ ] Current State snippets came from fresh B2 file reads, not outline copies
+- [ ] Peer-review corrections (if any) affecting this phase are honored
+- [ ] The outline itself was NOT modified (read-only input)
+
+For each requirement: document the evidence (which outline lines, which
+IMPLREADME section). If any requirement is NOT addressed: go back and fix
+before proceeding.
+
+**Exit criteria:** Extraction contract verified, or gate closed N/A in NO-OP MODE."""
+
+[[steps]]
+id = "cleanup-workspace"
+title = "Clean up workspace"
+needs = ["self-verify"]
+description = """
+Ensure workspace is pristine before handoff.
+
+**Note:** The extracted IMPLREADME in `$OUTLINE_DIR/` is the actual
+deliverable — it must NOT be deleted. It is committed as part of the work product.
+
+**1. Check for uncommitted changes:**
+```bash
+git status
+```
+Must show "working tree clean". If not:
+- Commit legitimate changes
+- Discard garbage: `git checkout -- .`
+
+**2. Check for untracked files:**
+```bash
+git status --porcelain
+```
+Should be empty. If not:
+- Add to .gitignore if appropriate
+- Remove if temporary: `rm <file>`
+- Commit if needed
+
+**3. Check stash:**
+```bash
+git stash list
+```
+Should be empty. If not:
+- Pop and commit: `git stash pop && git add -A && git commit`
+- Or drop if garbage: `git stash drop`
+
+**4. Push your branch (mode-aware):**
+- **MODE=pr** — push to the PR's branch with an explicit refspec (your local
+  name differs from the remote branch):
+```bash
+git push origin HEAD:"$SRC_BRANCH"
+```
+  Rejected as non-fast-forward → the PR head moved while you worked:
+  `git pull --rebase origin "$SRC_BRANCH"`, re-run the test suite, push again.
+  If it still fails, mail manager — do NOT force-push.
+- **MODE=issue**:
+```bash
+git push -u origin $(git branch --show-current)
+```
+
+**5. Verify nothing left behind:**
+```bash
+git status                  # Clean
+git stash list              # Empty
+git log origin/{{default_branch}}..HEAD   # Your commits
+git diff origin/{{default_branch}}...HEAD # Your changes (expected)
+```
+
+**Exit criteria:** Branch pushed, workspace clean, no cruft."""
+
+[[steps]]
+id = "prepare-for-review"
+title = "Prepare work for review"
+needs = ["cleanup-workspace"]
+description = """
+Verify work is complete and ready for review.
+
+**Note:** Do NOT close the issue. The Supervisor will close it after successful merge.
+This enables conflict-resolution retries without reopening closed issues.
+
+**1. Verify the issue shows your work:**
+```bash
+af bead show {{issue}}
+# Status should still be 'in_progress' (you're working on it)
+```
+
+**2. Add completion notes:**
+```bash
+af bead update {{issue}} --notes "Implemented: design-phase-impl Mode B extraction for {{issue}}.
+Artifact: $OUTLINE_DIR/IMPLREADME_PHASE${NEXT_PHASE}.md (self-contained spec for the phase's implementation skill).
+Source branch merged: $SRC_BRANCH
+Next: implement via the phase's Recommended Skill; re-dispatch design-phase-impl for the next phase."
+```
+(In NO-OP MODE, note "NO_PENDING_PHASE — nothing extracted" instead.)
+
+**Exit criteria:** Issue updated with completion notes."""
+
+[[steps]]
+id = "submit-and-exit"
+title = "Submit PR and exit"
+needs = ["prepare-for-review"]
+description = """
+Create a PR summarizing the extracted phase, and signal completion.
+
+**Ephemeral Agent Model:**
+Once you submit, you're done. The Supervisor will:
+1. Review and merge your PR
+2. Handle rebasing (mechanical rebases done automatically)
+3. Close your issue after successful merge
+4. Create conflict-resolution tasks if needed (fresh agent handles those)
+
+**1. Deliver (mode-aware):**
+(In NO-OP MODE, skip delivery entirely and go to step 2.)
+
+**MODE=pr** — do NOT create a PR. Your extracted IMPLREADME is already on the
+input PR's branch (pushed in cleanup-workspace). Post the summary AS A COMMENT
+on that PR:
+```bash
+gh pr comment "$PR_NUM" --body "## design-phase-impl: extracted phase ${NEXT_PHASE}
+
+- Phase: ${NEXT_PHASE} — <phase title from outline>
+- Objective: <one sentence from the phase Objective>
+- Recommended Skill: <from outline>
+- Prerequisites: <from outline>
+- Files to modify: <count and list from the IMPLREADME>
+- Acceptance criteria: <count>
+
+## Next Step
+Implement via the Recommended Skill with IMPLREADME_PHASE${NEXT_PHASE}.md as
+source of truth. Then re-dispatch design-phase-impl with this PR to extract
+the next pending phase.
+"
+```
+Then skip to step 2.
+
+**MODE=issue** — create a pull request whose body SUMMARIZES the phase you extracted:
+```bash
+gh pr create --title "plan: IMPLREADME for phase ${NEXT_PHASE} of {{issue}}" \
+  --body "Phase extraction (Mode B) for {{issue}}.
+
+## Source
+- Input branch merged: $SRC_BRANCH
+- Outline: $OUTLINE_PATH
+
+## Extracted Phase
+- Phase: ${NEXT_PHASE} — <phase title from outline>
+- Objective: <one sentence from the phase Objective>
+- Recommended Skill: <from outline>
+- Prerequisites: <from outline>
+- Files to modify: <count and list from the IMPLREADME>
+- Acceptance criteria: <count>
+
+## Next Step
+Implement via the Recommended Skill with IMPLREADME_PHASE${NEXT_PHASE}.md as
+source of truth. Then re-dispatch design-phase-impl with this PR to extract
+the next pending phase.
+"
+```
+
+**2. Complete the formula:**
+```bash
+af done
+```
+
+`af done` closes the current formula step and — since this is the last step —
+mails WORK_DONE to the Supervisor and cleans up the checkpoint.
+
+**3. You're done:**
+Your PR is open (or NO_PENDING_PHASE was reported) and the Supervisor knows
+you're done. Your workspace can be cleaned up - all work is pushed to origin.
+
+If you have context remaining, you may:
+- Pick up new work from `af prime`
+- Or use `af handoff` to cycle to a fresh session
+
+If the Supervisor needs conflict resolution, it will dispatch a fresh agent.
+You do NOT need to wait around.
+
+**Exit criteria:** PR created summarizing the extracted phase (or skipped in
+NO-OP MODE), Supervisor notified via WORK_DONE, agent done."""
+
+[vars]
+[vars.issue]
+description = "The issue ID assigned to this agent"
+required = true
+source = "cli"

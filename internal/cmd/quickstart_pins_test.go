@@ -13,9 +13,9 @@ func TestQuickstartPinValues(t *testing.T) {
 	pins := []struct{ name, value string }{
 		{"NODE_MAJOR", "22"},
 		{"NODE_APT_VERSION", "22.23.5-1nodesource1"},
-		{"GH_VERSION", "2.103.2"},
-		{"GH_SHA256_ARM64", "4c3e99a50bd8b181a3fe9d69b25dd978bac768148d88f01507c6b4d1ef61a443"},
-		{"GH_SHA256_AMD64", "62ccf747115ddc61237efffdde66a3c8f70ba249433dc64f70801089b59c59c8"},
+		{"GH_VERSION", "2.106.0"},
+		{"GH_SHA256_ARM64", "5e8a0c51e1a8345f36bd0b8bb88604b6a5388df16f3ab3e3b9b6d794fa223a67"},
+		{"GH_SHA256_AMD64", "a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033"},
 		{"GO_TOOLCHAIN_VERSION", "go1.27.4"},
 		{"GO_SHA256_ARM64", "3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92"},
 		{"GO_SHA256_AMD64", "7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840"},

@@ -100,7 +100,8 @@ func TestReadModel_ErrorEnvelope(t *testing.T) {
 func TestReadModel_NotLiveIsStopped(t *testing.T) {
 	js := `[
 	  {"name":"z","type":"autonomous","formula":"f","running":true,"status":"working",
-	   "step_id":"s1","step_title":"build","step_state":"ready","gate_id":"","inputs":{}}
+	   "step_id":"s1","step_title":"build","step_state":"ready",
+	   "open_step_id":"s1","open_step_title":"build","gate_id":"","inputs":{}}
 	]`
 	rm := New(fakeLister{json: js}, fakeLiveness{sessions: []string{}}) // no af-z session
 	views, err := rm.Assemble(context.Background())
@@ -116,6 +117,55 @@ func TestReadModel_NotLiveIsStopped(t *testing.T) {
 	if views[0].Status != "stopped" {
 		t.Fatalf("status = %q, want stopped", views[0].Status)
 	}
+	if views[0].OpenStepID != "s1" || views[0].OpenStepTitle != "build" {
+		t.Fatalf("open_step = (%q, %q), want (s1, build): a stopped agent keeps its open step", views[0].OpenStepID, views[0].OpenStepTitle)
+	}
+}
+
+// After a restart no session exists, and the step a stopped agent is waiting at is the one fact
+// the Floor has to show. A blocked row has no step_id, so only the open-step keys carry it.
+func TestReadModel_NoSessions_KeepsOpenStep(t *testing.T) {
+	blocked := `[
+	  {"name":"a","type":"autonomous","formula":"f","running":false,"status":"stopped",
+	   "step_id":"","step_title":"","step_state":"blocked",
+	   "open_step_id":"mem-6","open_step_title":"Step: Build it","gate_id":"","inputs":{}}
+	]`
+	for _, c := range []struct {
+		name string
+		live fakeLiveness
+	}{
+		{"blocked_row_no_sessions", fakeLiveness{sessions: []string{}}},
+		{"nil_sessions", fakeLiveness{}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			views, err := New(fakeLister{json: blocked}, c.live).Assemble(context.Background())
+			if err != nil {
+				t.Fatalf("Assemble: %v", err)
+			}
+			v := views[0]
+			if v.Running || v.Status != "stopped" {
+				t.Errorf("running=%v status=%q, want running=false status=stopped", v.Running, v.Status)
+			}
+			if v.OpenStepID != "mem-6" || v.OpenStepTitle != "Step: Build it" {
+				t.Errorf("open_step = (%q, %q), want (mem-6, Step: Build it)", v.OpenStepID, v.OpenStepTitle)
+			}
+		})
+	}
+
+	t.Run("keys_present_empty", func(t *testing.T) {
+		js := `[
+		  {"name":"a","type":"autonomous","formula":"f","running":false,"status":"stopped",
+		   "step_id":"s1","step_title":"another agent's step","step_state":"ready",
+		   "open_step_id":"","open_step_title":"","gate_id":"","inputs":{}}
+		]`
+		views, err := New(fakeLister{json: js}, fakeLiveness{sessions: []string{}}).Assemble(context.Background())
+		if err != nil {
+			t.Fatalf("Assemble: %v", err)
+		}
+		if views[0].OpenStepID != "" || views[0].OpenStepTitle != "" {
+			t.Errorf("open_step = (%q, %q), want empty: af said no open step, so step_id must not stand in for one", views[0].OpenStepID, views[0].OpenStepTitle)
+		}
+	})
 }
 
 // tmux list-sessions parsing (the real live-path helpers) — ErrNoServer/empty ⇒ no agents lit.

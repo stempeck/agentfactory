@@ -150,7 +150,7 @@ func TestCmdDir_RealAfReadsIntendedFactory(t *testing.T) {
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	// The branch af is built without the Makefile's -X main.sourceRoot ldflag, so make py/ reachable via
 	// AF_SOURCE_ROOT (main.go: mcpstore.SetEnvSourceRoot(os.Getenv("AF_SOURCE_ROOT"))). The af child
-	// inherits this env (ExecRunner sets no cmd.Env). Without it the real issue-store can't locate py/
+	// inherits this env (ExecRunner gives the agents-list read no cmd.Env). Without it the real issue-store can't locate py/
 	// and K7 would only ever SKIP — never proving served==intended, even where Python IS available.
 	t.Setenv("AF_SOURCE_ROOT", repoRoot)
 

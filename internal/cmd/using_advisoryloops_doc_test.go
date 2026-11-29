@@ -89,3 +89,66 @@ func TestTrustBoundariesGuideCitationsResolve(t *testing.T) {
 		}
 	}
 }
+
+// #803: a finding is raised by every red run of main's head (a merge, an operator's `gh workflow run
+// test.yml`, the schedule), and a run whose commit is no longer the head raises nothing. Every shipped
+// statement about when and how a finding is raised says so; none still says only the clock raises.
+func TestAdvisoryRaiseStatementsMatchTheJob(t *testing.T) {
+	flat := func(s string) string { return strings.Join(strings.Fields(s), " ") }
+	const onDemand = "`gh workflow run test.yml`"
+	lineCite := regexp.MustCompile(`workflows/test\.yml:[0-9]`)
+	workflowComments := func() string {
+		var b strings.Builder
+		for _, l := range strings.Split(readRepoFile(t, ".github/workflows/test.yml"), "\n") {
+			if i := strings.Index(l, "#"); i != -1 && strings.TrimSpace(l[:i]) == "" {
+				b.WriteString(l[i+1:] + "\n")
+			}
+		}
+		return b.String()
+	}
+	stalls := regexp.MustCompile(`(?s)\*\*Stalls\.\*\*.*?(\n\n|$)`).FindString(g4ReadRepoDoc(t, advisoryLoopsDoc))
+	adrRow := ""
+	for _, l := range strings.Split(readRepoFile(t, "docs/architecture/adrs/README.md"), "\n") {
+		if strings.Contains(l, "](ADR-027-") {
+			adrRow = l
+		}
+	}
+	docs := []struct {
+		name, text       string
+		required, banned []string
+		noLineCites      bool
+	}{
+		{advisoryLoopsDoc, flat(g4ReadRepoDoc(t, advisoryLoopsDoc)),
+			[]string{"a red `advisory-decay` run of the default branch", onDemand, "no longer the head"},
+			[]string{"When a scheduled run of that job fails", "the next scheduled run files a fresh one", "makes the next scheduled run file a fresh one", "never files", "cannot file", "red daily", "leaves the filing to a run of the head"}, false},
+		{"the guide's Stalls paragraph", flat(stalls), []string{onDemand}, nil, false},
+		{"ADR-027", flat(readRepoFile(t, "docs/architecture/adrs/ADR-027-bootstrap-convergence-contract.md")),
+			[]string{onDemand, "or stop a red run of the head of `main` from filing"},
+			[]string{"When a scheduled run of", "within a day: the failed scheduled run", "stop a red run of `main` from filing"}, true},
+		{"the ADR index row for ADR-027", adrRow, nil, nil, true},
+		{"trust-boundaries.md §advisory-heal", flat(section(readRepoFile(t, "docs/architecture/trust-boundaries.md"), "### GitHub issue → dispatcher → healing agents (advisory-heal)", "\n### ")),
+			[]string{onDemand}, []string{"A red scheduled `advisory-decay` run"}, true},
+		{"the workflow's comments", flat(workflowComments()),
+			[]string{"gh workflow run test.yml", "no longer the head"},
+			[]string{"When a daily run", "files none", "a scheduled run from cancelling", "the run on the head files"}, false},
+	}
+	for _, d := range docs {
+		if d.text == "" {
+			t.Errorf("%s: nothing to read", d.name)
+			continue
+		}
+		for _, want := range d.required {
+			if !strings.Contains(d.text, want) {
+				t.Errorf("%s lacks %q", d.name, want)
+			}
+		}
+		for _, banned := range d.banned {
+			if strings.Contains(d.text, banned) {
+				t.Errorf("%s still says %q", d.name, banned)
+			}
+		}
+		if m := lineCite.FindString(d.text); d.noLineCites && m != "" {
+			t.Errorf("%s cites the workflow by line number (%q); lines move and nothing checks them, so cite the job or step by name", d.name, m)
+		}
+	}
+}

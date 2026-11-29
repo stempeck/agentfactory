@@ -153,6 +153,9 @@ type RespawnOptions struct {
 	// DroppedIntegrations is filled by the respawn itself from the composer, so the recovery log names every
 	// integration a recycle could not re-bind.
 	DroppedIntegrations []string
+	// ClearHistoryError is filled by the respawn itself, so the recovery log names a recycle that left the
+	// previous session's rows in the pane's history.
+	ClearHistoryError string
 }
 
 func respawnSession(opts RespawnOptions) error {
@@ -210,11 +213,26 @@ func respawnSession(opts RespawnOptions) error {
 	if err := tx.UnsetEnvironment(opts.PaneID, mgr.StaleTmuxEnvKeys()...); err != nil {
 		fmt.Fprintf(os.Stderr, "recovery: %s: stale tmux env scrub failed: %v\n", opts.AgentName, err)
 	}
-	_ = tx.ClearHistory(opts.PaneID)
 	// The respawn error is captured, recorded, then returned UNCHANGED. Letting the log write
 	// decide the return value would both mask a real respawn failure and break this function's
 	// existing error contract.
-	err = reports.startWithWindowLaunchFact(opts.FactoryRoot, opts.AgentName, true, os.Stderr, func() error { return tx.RespawnPane(opts.PaneID, respawnCmd) })
+	err = reports.startWithWindowLaunchFact(opts.FactoryRoot, opts.AgentName, true, os.Stderr, func() error {
+		if err := tx.RespawnPane(opts.PaneID, respawnCmd); err != nil {
+			return err
+		}
+		// Cleared only once the old process is gone: a clear before the respawn leaves a window in
+		// which a still-printing old session scrolls rows into history, where the watchdog's needle
+		// scan would match them against the new one. A failed respawn keeps that history, as the
+		// old session is still the pane's current one. A failed clear leaves the old session
+		// scannable, so it is recorded on the recycle's line, but it cannot undo a respawn that
+		// already happened. It is not printed: on the compact-handoff route stderr is a socket to
+		// the claude this respawn just killed, and a write there SIGPIPEs af before the recycle is
+		// recorded.
+		if err := tx.ClearHistory(opts.PaneID); err != nil {
+			opts.ClearHistoryError = err.Error()
+		}
+		return nil
+	})
 	recordRecycle(opts, err)
 	if err == nil {
 		reports.mailIntegrations(opts.FactoryRoot, os.Stderr)

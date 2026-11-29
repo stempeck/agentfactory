@@ -3,6 +3,22 @@
   "state": "ok",
   "rows": [
     {
+      "kind": "step",
+      "step_id": "s-2",
+      "step_label": null,
+      "step_title": "Phase 2 — implement",
+      "formula": "offpath",
+      "start_ts": "2026-07-27T09:15:00.000Z",
+      "end_ts": "2026-07-27T09:15:06.388Z",
+      "profile": "claude-opus-5",
+      "models": [],
+      "cost": {
+        "state": "before_upgrade",
+        "reason": null,
+        "settled_at": null,
+        "total": null,
+        "parts": []
+      },
       "agent": "manager",
       "step": "Phase 2 — implement",
       "status": "closed",
@@ -34,6 +50,22 @@
       "sessions": 1
     },
     {
+      "kind": "step",
+      "step_id": "s-3",
+      "step_label": null,
+      "step_title": "Phase 3 — review",
+      "formula": "offpath",
+      "start_ts": "2026-07-27T09:20:00.000Z",
+      "end_ts": null,
+      "profile": null,
+      "models": [],
+      "cost": {
+        "state": "before_upgrade",
+        "reason": null,
+        "settled_at": null,
+        "total": null,
+        "parts": []
+      },
       "agent": "manager",
       "step": "Phase 3 — review",
       "status": "open",
@@ -65,6 +97,138 @@
       "sessions": null
     }
   ],
+  "definitions": {
+    "cost": "cost is settled from the host's transcripts after the step closed; it is the step's cost: the sum of the committed cells of a scope's winning settle; a run line's row carries the same cost object as its run_lines entry, and every sum is over kind step rows plus run_lines",
+    "at_close": "the at-close figures are the flat keys taken inside af done when the step closed; they are what band, compare and admission read; they leave out the step's last request, its other sessions and its grading; they are not cost",
+    "step_label": "a step's label is the one stamped at close; an open step has none and matches no step filter until it closes, and by_step is built from closed steps",
+    "step_options": "step options are formula/label pairs that pass the step filter rule; a step whose label fails it is still a row",
+    "requests": "requests are computed on read from the host's transcripts by this read's in-memory pass, one per request, and nothing stores them; they are available only while the transcripts exist"
+  },
+  "filters": {
+    "agent": "",
+    "instance": "",
+    "model": "",
+    "step": "",
+    "since": null,
+    "until": null,
+    "options": {
+      "agents": [
+        "manager"
+      ],
+      "models": [],
+      "runs": [
+        "af-580-1"
+      ],
+      "steps": [],
+      "run_lines": [
+        "between_steps"
+      ]
+    }
+  },
+  "run_lines": [
+    {
+      "agent": "manager",
+      "instance_id": "af-580-1",
+      "scope": "between_steps",
+      "cost": {
+        "state": "before_upgrade",
+        "reason": null,
+        "settled_at": null,
+        "total": null,
+        "parts": []
+      }
+    }
+  ],
+  "breakdowns": {
+    "by_agent": [],
+    "by_model": [],
+    "by_run": [],
+    "by_step": []
+  },
+  "unattributed": [],
+  "totals": {
+    "state": "before_upgrade",
+    "reason": null,
+    "settled_at": null,
+    "total": null,
+    "parts": []
+  },
+  "rates": {
+    "as_of": "2026-11-21",
+    "no_rate_models": []
+  },
+  "coverage": {
+    "scopes_by_state": {
+      "exact": 0,
+      "settling": 0,
+      "open": 0,
+      "before_upgrade": 3,
+      "partial": 0,
+      "unverified": 0,
+      "unmeasured": 0
+    },
+    "pending_scopes": 0,
+    "oldest_pending_age_ms": null,
+    "no_figure_by_reason": {
+      "transcript_expired": 0,
+      "no_opening": 0,
+      "opened_before_recording": 0,
+      "unverified_shape": 0,
+      "forced_horizon": 0,
+      "transcript_not_found": 0,
+      "history_expired": 0
+    },
+    "oldest_retained_ts": "2026-07-27T09:15:00.000Z",
+    "before_upgrade_steps": 2,
+    "unclosed_steps_in_continued_runs": 0,
+    "recording_off_intervals": 0,
+    "headless_unattributed_sessions": 0,
+    "one_sided_sessions": 0,
+    "unrecognised_ids": 0,
+    "cells_without_endpoint": 0,
+    "not_computed_scopes": 0,
+    "over_cap_scopes": 0,
+    "superseded_commits": 0,
+    "roster_read": true,
+    "read_finished": true,
+    "retention": [
+      {
+        "agent": "manager",
+        "steps": {
+          "deleted_by_age_records": 0,
+          "deleted_by_guard_records": 0,
+          "guard_hits": 0,
+          "deleted_unexported_records": 0,
+          "oldest_retained_ts": "2026-07-27T09:15:00.000Z"
+        },
+        "cost": {
+          "deleted_by_age_records": 0,
+          "deleted_by_guard_records": 0,
+          "guard_hits": 0,
+          "oldest_retained_ts": null
+        },
+        "history_expired_scopes": 0
+      },
+      {
+        "agent": "supervisor",
+        "steps": {
+          "deleted_by_age_records": 0,
+          "deleted_by_guard_records": 0,
+          "guard_hits": 0,
+          "deleted_unexported_records": 0,
+          "oldest_retained_ts": null
+        },
+        "cost": {
+          "deleted_by_age_records": 0,
+          "deleted_by_guard_records": 0,
+          "guard_hits": 0,
+          "oldest_retained_ts": null
+        },
+        "history_expired_scopes": 0
+      }
+    ]
+  },
+  "requests": [],
   "stats": {
     "malformed": 0,
     "dropped": 0,

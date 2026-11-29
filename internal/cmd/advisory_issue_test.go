@@ -3,6 +3,7 @@ package cmd
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,17 +34,24 @@ case "$1 $2" in
       prev=$a
     done
     jq -c --argjson n "$limit" '.[:$n]' "$D/labels.json" ;;
-  "issue list")
-    fault "issue list" && { echo "gh: HTTP 502 (issue list)" >&2; exit 1; }
-    cat "$D/issues.json" ;;
   "issue create")
     fault "issue create" && { echo "gh: create failed" >&2; exit 1; }
     n=$(cat "$D/gh.next" 2>/dev/null || echo 101); echo $((n + 1)) > "$D/gh.next"
-    prev=""; for a in "$@"; do case "$prev" in -F|--body-file) cp "$a" "$D/body.$n" ;; esac; prev=$a; done
+    prev=""; title=""
+    for a in "$@"; do case "$prev" in -F|--body-file) cp "$a" "$D/body.$n" ;; -t|--title) title=$a ;; esac; prev=$a; done
     [ -f "$D/create.out" ] && { cat "$D/create.out"; exit 0; }
+    jq --argjson n "$n" --arg t "$title" --rawfile b "$D/body.$n" '. + [{number: $n, title: $t, body: $b}]' "$D/issues.json" > "$D/issues.next" &&
+      mv "$D/issues.next" "$D/issues.json"
     echo "https://github.com/$GITHUB_REPOSITORY/issues/$n" ;;
   "issue lock")
     fault "issue lock" && { echo "gh: lock failed" >&2; exit 1; }; : ;;
+  "api repos/"*"/issues?"*)
+    fault "api issues" && { echo "gh: HTTP 502 (issues)" >&2; exit 1; }
+    cat "$D/issues.json" ;;
+  "api repos/"*"/git/ref/heads/"*)
+    fault "api head" && { echo "gh: HTTP 502 (head)" >&2; exit 1; }
+    if [ -f "$D/head.json" ]; then cat "$D/head.json"
+    else printf '{"ref":"refs/heads/%s","object":{"sha":"%s","type":"commit"}}\n' "${2##*/git/ref/heads/}" "$GITHUB_SHA"; fi ;;
   "api "*)
     fault "api" && { echo "gh: HTTP 502 (api)" >&2; exit 1; }
     n=${2##*/}; cat "$D/locked.$n" 2>/dev/null || echo true ;;
@@ -66,6 +74,38 @@ func (fr filerRun) verb(pair ...string) [][]string {
 		}
 	}
 	return out
+}
+
+// apiReads returns the gh api calls whose endpoint contains part, in ledger order.
+func (fr filerRun) apiReads(part string) [][]string {
+	var out [][]string
+	for _, c := range fr.calls {
+		if len(c) >= 2 && c[0] == "api" && strings.Contains(c[1], part) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// dedupeReadLabels returns the labels the open-issue read filters on (its labels query parameter, which
+// GitHub splits on commas).
+func dedupeReadLabels(t *testing.T, c []string) []string {
+	t.Helper()
+	u, err := url.Parse(c[1])
+	if err != nil {
+		t.Fatalf("the open-issue read endpoint %q does not parse: %v", c[1], err)
+	}
+	return strings.Split(u.Query().Get("labels"), ",")
+}
+
+// firstCall is the ledger position of the first call matching match, or -1.
+func (fr filerRun) firstCall(match func(c []string) bool) int {
+	for i, c := range fr.calls {
+		if match(c) {
+			return i
+		}
+	}
+	return -1
 }
 
 func (fr filerRun) onlyBody(t *testing.T) string {
@@ -221,6 +261,14 @@ func pinFinding(ecosystem, name, version string, ids ...string) map[string]any {
 		"pinned_in": filerPinnedIn([2]string{ecosystem, ""}), "advisories": advs, "register": []any{}}
 }
 
+func litellmUnexcusedFinding() map[string]any {
+	return map[string]any{"class": "unexcused", "key": "litellm@1.93.2", "pinned": true, "fix_published": true,
+		"pinned_in": filerPinnedIn([2]string{"PyPI", ""}, [2]string{"GitHub", "BerriAI/litellm"}),
+		"advisories": []any{map[string]any{"id": "GHSA-p377-4hwj-f3fh", "aliases": []any{}, "source": "GitHub", "ecosystem": "GitHub", "repo": "BerriAI/litellm",
+			"against": "GitHub BerriAI/litellm 1.93.2 (yes)", "fixed": []any{"1.104.0"}, "fixed_raw": ""}},
+		"register": []any{}}
+}
+
 func litellmExcusedFixableFinding() map[string]any {
 	return map[string]any{"class": "excused-fixable", "key": "litellm@1.93.2", "pinned": true,
 		"pinned_in": filerPinnedIn([2]string{"PyPI", ""}, [2]string{"GitHub", "BerriAI/litellm"}),
@@ -228,12 +276,14 @@ func litellmExcusedFixableFinding() map[string]any {
 }
 
 const (
-	pinMoveText   = "not an acceptable resolution"
+	pinMoveText   = "The published fixes are candidates, not the selection"
 	noFixText     = "no fixed version above the pin is published"
 	expiredNoFix  = "no advisory these entries excuse has a published fix above the pin"
 	operatorText  = "Operator acceptance required:"
 	filerRepo     = "stempeck/agentfactory-pro"
 	filerRunURL   = "https://github.com/" + filerRepo + "/actions/runs/4242"
+	filerSHA      = "0123456789abcdef0123456789abcdef01234567"
+	filerNewerSHA = "fedcba9876543210fedcba9876543210fedcba98"
 	defaultLabels = `[{"name":"agentic"},{"name":"advisory-heal"}]`
 )
 
@@ -294,6 +344,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 		}
 		home := t.TempDir()
 		base := []string{"CURL_STUB_DIR=" + dir, "GITHUB_REPOSITORY=" + filerRepo, "GITHUB_SERVER_URL=https://github.com", "GITHUB_RUN_ID=4242",
+			"GITHUB_SHA=" + filerSHA, "GITHUB_REF=refs/heads/main",
 			"ADVISORY_AUDIT_RECORD=" + filepath.Join(dir, "record.json"), "ADVISORY_ISSUE_LABELS=agentic,advisory-heal", "ADVISORY_DEDUPE_LABEL=advisory-heal"}
 		res := refRun(t, t.TempDir(), refEnv(home, fake, append(base, env...)...), "", bashPath, filer)
 		fr := filerRun{res: res, calls: argvLedger(t, filepath.Join(dir, "gh.ledger")), dir: dir, bodies: map[int]string{}}
@@ -356,12 +407,32 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 		if strings.Contains(src, "advisory-heal") {
 			t.Errorf("%s names the label advisory-heal; the dedupe label has one home, ADVISORY_DEDUPE_LABEL in the workflow", advisoryIssueRel)
 		}
+		if all, why := strings.Count(src, "issue list"), strings.Count(src, "not with gh issue list --label"); all != 1 || why != 1 {
+			t.Errorf("%s says \"issue list\" %d times; it reads the open issues with gh api, so its one mention is the comment on why it does not use gh issue list --label", advisoryIssueRel, all)
+		}
 		// bash 3.2 treats "${a[@]}" of an empty array as unbound under set -u.
 		for _, m := range regexp.MustCompile(`"\$\{([A-Za-z_][A-Za-z0-9_]*)\[@\]\}"`).FindAllStringSubmatch(src, -1) {
 			bare, guarded := `"${`+m[1]+`[@]}"`, `${`+m[1]+`[@]+"${`+m[1]+`[@]}"}`
 			if strings.Count(src, bare) != strings.Count(src, guarded) {
 				t.Errorf("%s expands %s outside the bash 3.2 guard %s", advisoryIssueRel, bare, guarded)
 			}
+		}
+	})
+
+	t.Run("the harness sets only variables the filer or its gh stub reads", func(t *testing.T) {
+		harness := readRepoFile(t, "internal/cmd/advisory_issue_test.go")
+		src := readRepoFile(t, advisoryIssueRel)
+		seen := map[string]bool{}
+		for _, m := range regexp.MustCompile(`"([A-Z][A-Z0-9_]*)=`).FindAllStringSubmatch(harness, -1) {
+			if name := m[1]; !seen[name] {
+				seen[name] = true
+				if !strings.Contains(src, name) && !strings.Contains(filerGhStub, name) {
+					t.Errorf("the harness sets %s, which neither %s nor the gh stub reads, so a subtest that sets it runs the default run", name, advisoryIssueRel)
+				}
+			}
+		}
+		if len(seen) == 0 {
+			t.Fatal("found no variable the harness sets")
 		}
 	})
 
@@ -448,12 +519,12 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 					t.Errorf("create labels = %q, want every label the variable lists", got)
 				}
 			}
-			lists := fr.verb("issue", "list")
+			lists := fr.apiReads("/issues?")
 			if len(lists) == 0 {
 				t.Fatal("no dedupe query ran")
 			}
 			for _, c := range lists {
-				if got := flagValues(c, "--label", "-l"); len(got) != 1 || got[0] != "advisory-heal" {
+				if got := dedupeReadLabels(t, c); len(got) != 1 || got[0] != "advisory-heal" {
 					t.Errorf("dedupe query labels = %q, want advisory-heal alone (the dispatcher strips agentic from a picked-up issue)", got)
 				}
 			}
@@ -464,12 +535,12 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 				_ = os.WriteFile(filepath.Join(dir, "labels.json"), []byte(`[{"name":"agentic"},{"name":"heal-x"}]`), 0o644)
 			}, "ADVISORY_ISSUE_LABELS=agentic,heal-x", "ADVISORY_DEDUPE_LABEL=heal-x")
 			wantExit(t, fr, 0)
-			lists := fr.verb("issue", "list")
+			lists := fr.apiReads("/issues?")
 			if len(lists) == 0 {
 				t.Fatal("no dedupe query ran")
 			}
 			for _, c := range lists {
-				if got := flagValues(c, "--label", "-l"); len(got) != 1 || got[0] != "heal-x" {
+				if got := dedupeReadLabels(t, c); len(got) != 1 || got[0] != "heal-x" {
 					t.Errorf("dedupe query labels = %q, want heal-x alone, the label ADVISORY_DEDUPE_LABEL names", got)
 				}
 			}
@@ -549,13 +620,12 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 		if n := len(fr.verb("issue", "lock")); n != 0 {
 			t.Errorf("a locked issue was locked again (%d calls)", n)
 		}
-		for _, c := range fr.verb("issue", "list") {
-			s := strings.Join(c, " ")
-			for _, want := range []string{"--state open", "advisory-heal", "number", "title", "body"} {
-				if !strings.Contains(s, want) {
-					t.Errorf("dedupe query %q lacks %q", c, want)
-				}
-			}
+		reads := fr.apiReads("/issues?")
+		if len(reads) != 1 {
+			t.Fatalf("the open advisory-heal issues were read %d times, want 1: %q", len(reads), fr.calls)
+		}
+		if want := "repos/" + filerRepo + "/issues?state=open&labels=advisory-heal&per_page=100"; reads[0][1] != want {
+			t.Errorf("dedupe read endpoint = %q, want %q", reads[0][1], want)
 		}
 		t.Run("exact title matches without a marker", func(t *testing.T) {
 			fr := file(t, valid(), openIssue(7, oauthTitle, "Filed by hand.\n", true))
@@ -821,8 +891,8 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	t.Run("open issues are listed once per run", func(t *testing.T) {
 		fr := file(t, filerRecord("finding", oauthlibFinding(), litellmExpiredFinding()), nil)
 		wantExit(t, fr, 0)
-		if n := len(fr.verb("issue", "list")); n != 1 {
-			t.Errorf("issue list ran %d times for 2 findings, want 1 (one answer serves every finding)", n)
+		if n := len(fr.apiReads("/issues?")); n != 1 {
+			t.Errorf("the open issues were read %d times for 2 findings, want 1 (one answer serves every finding)", n)
 		}
 		if n := len(fr.verb("issue", "create")); n != 2 {
 			t.Errorf("issue create ran %d times, want 2", n)
@@ -968,7 +1038,15 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 		}
 	})
 
-	movesThePin := regexp.MustCompile(`(?i)move the pin`)
+	// ADR-030: litellm is held or moved by the same rule as every other package (#797).
+	bothPaths := func(t *testing.T, body, key string) {
+		t.Helper()
+		for _, want := range []string{operatorText, pinMoveText, "delete the register entries for `" + key + "`"} {
+			if !strings.Contains(body, want) {
+				t.Errorf("the body lacks %q; a published fix offers both the hold and the move:\n%s", want, body)
+			}
+		}
+	}
 	t.Run("litellm expired renders the renewal path", func(t *testing.T) {
 		fr := file(t, filerRecord("finding", litellmExpiredFinding()), nil)
 		wantExit(t, fr, 0)
@@ -981,9 +1059,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 		if !regexp.MustCompile(`(?i)renew`).MatchString(body) {
 			t.Errorf("the body does not say to renew the entry:\n%s", body)
 		}
-		if strings.Contains(body, pinMoveText) || movesThePin.MatchString(body) {
-			t.Errorf("the litellm body says to move the pin (ADR-024 holds it):\n%s", body)
-		}
+		bothPaths(t, body, "litellm@1.93.2")
 		t.Run("another package with one acknowledged fix moves the pin", func(t *testing.T) {
 			fr := file(t, filerRecord("finding", openobserveExpiredFinding(expiredEntry("GHSA-rw8w-37p9-mrrp", "v1.2.0"), expiredEntry("GHSA-3jpx-57gj-w458", ""))), nil)
 			wantExit(t, fr, 0)
@@ -1038,14 +1114,12 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 					t.Errorf("the body lacks %q:\n%s", want, body)
 				}
 			}
-			for _, banned := range []string{noFixText, expiredNoFix, pinMoveText} {
+			for _, banned := range []string{noFixText, expiredNoFix} {
 				if strings.Contains(body, banned) {
 					t.Errorf("the body says %q although the finding names the published fix 1.95.0:\n%s", banned, body)
 				}
 			}
-			if movesThePin.MatchString(body) {
-				t.Errorf("the litellm body says to move the pin (ADR-024 holds it):\n%s", body)
-			}
+			bothPaths(t, body, "litellm@1.93.2")
 			if strings.Contains(body, "change nothing else") {
 				t.Errorf("the body tells the entry it renews to change nothing else in it:\n%s", body)
 			}
@@ -1110,9 +1184,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 				t.Errorf("the body lacks %q:\n%s", want, body)
 			}
 		}
-		if strings.Contains(body, pinMoveText) || movesThePin.MatchString(body) {
-			t.Errorf("the litellm body says to move the pin (ADR-024 holds it):\n%s", body)
-		}
+		bothPaths(t, body, "litellm@1.93.2")
 	})
 
 	t.Run("scoped npm key is filed in backticks", func(t *testing.T) {
@@ -1133,7 +1205,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 		}
 	})
 
-	t.Run("failed issue list files nothing", func(t *testing.T) {
+	t.Run("failed open-issue read files nothing", func(t *testing.T) {
 		faulted := func(read string, setup func(dir string)) func(dir string) {
 			return func(dir string) {
 				if setup != nil {
@@ -1142,12 +1214,12 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 				_ = os.WriteFile(filepath.Join(dir, "gh.faults"), []byte(read+"\n"), 0o644)
 			}
 		}
-		fr := file(t, valid(), faulted("issue list", nil))
+		fr := file(t, valid(), faulted("api issues", nil))
 		if fr.res.exit == 0 {
 			t.Error("exit 0 after a failed dedupe read")
 		}
-		if !strings.Contains(fr.res.stderr, "::error::") || !strings.Contains(fr.res.stderr, "issue list") {
-			t.Errorf("stderr does not fail loudly naming issue list:\n%s", fr.res.stderr)
+		if !strings.Contains(fr.res.stderr, "::error::") || !strings.Contains(fr.res.stderr, "repos/"+filerRepo+"/issues?") {
+			t.Errorf("stderr does not fail loudly naming the open-issue read:\n%s", fr.res.stderr)
 		}
 		fr.reachedGh(t)
 		if n := len(fr.verb("issue", "create")); n != 0 {
@@ -1171,7 +1243,246 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 				t.Errorf("%d create or lock calls followed a failed read", n)
 			}
 		})
+		t.Run("an open issue the dedupe match cannot read", func(t *testing.T) {
+			for name, issues := range map[string]string{
+				"a body that is not text":                  `[{"number":7,"title":"filed by hand","body":5}]`,
+				"a matching issue whose number is not one": `[{"number":"x7","title":"` + oauthTitle + `","body":null}]`,
+			} {
+				t.Run(name, func(t *testing.T) {
+					fr := file(t, valid(), func(dir string) {
+						_ = os.WriteFile(filepath.Join(dir, "issues.json"), []byte(issues), 0o644)
+					})
+					wantExit(t, fr, 1)
+					fr.reachedGh(t)
+					reads := fr.apiReads("/issues?")
+					if len(reads) != 1 {
+						t.Fatalf("open-issue reads = %q, want 1", reads)
+					}
+					if want := "::error::advisory issue: gh api " + reads[0][1] + " answered something other than a list of issues"; !strings.Contains(fr.res.stderr, want) || strings.Contains(fr.res.stderr, "issue list") {
+						t.Errorf("stderr does not name the open-issue read the filer made (%q):\n%s", want, fr.res.stderr)
+					}
+					if n := len(fr.verb("issue", "create")) + len(fr.verb("issue", "lock")); n != 0 {
+						t.Errorf("%d create or lock calls followed an unreadable open-issue answer", n)
+					}
+				})
+			}
+		})
 	})
+	// #803: raising follows the head of the default branch, not the trigger. The filer files only while
+	// the commit it audited is still the tip of the ref it ran on, and it reads the open issues from the
+	// issues table rather than the search index, so a raiser that runs right after another sees its issue.
+	headIs := func(sha string) func(dir string) {
+		return func(dir string) {
+			_ = os.WriteFile(filepath.Join(dir, "head.json"), []byte(`{"ref":"refs/heads/main","object":{"sha":"`+sha+`","type":"commit"}}`), 0o644)
+		}
+	}
+	isCreate := func(c []string) bool { return len(c) >= 2 && c[0] == "issue" && c[1] == "create" }
+	isHeadRead := func(c []string) bool {
+		return len(c) >= 2 && c[0] == "api" && strings.Contains(c[1], "/git/ref/heads/")
+	}
+	isIssuesRead := func(c []string) bool { return len(c) >= 2 && c[0] == "api" && strings.Contains(c[1], "/issues?") }
+	isGET := func(t *testing.T, c []string) {
+		t.Helper()
+		for _, f := range []string{"-f", "-F", "--field", "--raw-field", "--input"} {
+			if len(flagValues(c, f)) != 0 {
+				t.Errorf("gh %q sends %s, which turns gh api into a POST", c, f)
+			}
+		}
+		if m := flagValues(c, "-X", "--method"); len(m) != 1 || m[0] != "GET" {
+			t.Errorf("gh %q is not an explicit GET (method %q)", c, m)
+		}
+	}
+
+	t.Run("KR-3 a run whose commit is no longer the head files nothing", func(t *testing.T) {
+		fr := file(t, valid(), headIs(filerNewerSHA))
+		wantExit(t, fr, 0)
+		fr.reachedGh(t)
+		if n := len(fr.verb("issue", "create")) + len(fr.verb("issue", "lock")); n != 0 {
+			t.Errorf("%d create or lock calls although main has moved past the audited commit: %q", n, fr.calls)
+		}
+		for _, want := range []string{filerSHA, filerNewerSHA, "refs/heads/main", "no longer the head"} {
+			if !strings.Contains(fr.res.stdout, want) {
+				t.Errorf("stdout does not say %q:\n%s", want, fr.res.stdout)
+			}
+		}
+	})
+
+	t.Run("KR-3 the head is read after the open issues and before every create", func(t *testing.T) {
+		fr := file(t, filerRecord("finding", oauthlibFinding(), litellmExpiredFinding()), nil)
+		wantExit(t, fr, 0)
+		heads := fr.apiReads("/git/ref/heads/")
+		if len(heads) != 2 || len(fr.verb("issue", "create")) != 2 {
+			t.Fatalf("head reads %d, creates %d; want one head read before each of the 2 creates: %q", len(heads), len(fr.verb("issue", "create")), fr.calls)
+		}
+		for _, c := range heads {
+			if want := "repos/" + filerRepo + "/git/ref/heads/main"; c[1] != want {
+				t.Errorf("head read endpoint = %q, want %q", c[1], want)
+			}
+			isGET(t, c)
+		}
+		list, head := fr.firstCall(isIssuesRead), fr.firstCall(isHeadRead)
+		if !(list != -1 && list < head) {
+			t.Errorf("the head read (%d) does not follow the open-issue read (%d): %q", head, list, fr.calls)
+		}
+		for i, c := range fr.calls {
+			if isCreate(c) && (i == 0 || !isHeadRead(fr.calls[i-1])) {
+				t.Errorf("create at ledger %d is not immediately preceded by a head read: %q", i, fr.calls)
+			}
+		}
+		t.Run("the ref comes from GITHUB_REF", func(t *testing.T) {
+			fr := file(t, valid(), nil, "GITHUB_REF=refs/heads/release/2")
+			wantExit(t, fr, 0)
+			if heads := fr.apiReads("/git/ref/heads/"); len(heads) != 1 || heads[0][1] != "repos/"+filerRepo+"/git/ref/heads/release/2" {
+				t.Errorf("head reads = %q, want one of repos/%s/git/ref/heads/release/2", heads, filerRepo)
+			}
+		})
+		t.Run("a dedupe hit reads no head", func(t *testing.T) {
+			fr := file(t, valid(), openIssue(7, oauthTitle, oauthMarker+"\n", true))
+			wantExit(t, fr, 0)
+			if n := len(fr.apiReads("/git/ref/heads/")); n != 0 {
+				t.Errorf("%d head reads although nothing is created", n)
+			}
+		})
+	})
+
+	t.Run("KR-3 the head read fails closed", func(t *testing.T) {
+		fr := file(t, valid(), func(dir string) { _ = os.WriteFile(filepath.Join(dir, "gh.faults"), []byte("api head\n"), 0o644) })
+		if fr.res.exit != 1 || !strings.Contains(fr.res.stderr, "::error::") || !strings.Contains(fr.res.stderr, "git/ref/heads/main") {
+			t.Errorf("exit %d; a failed head read must fail the step naming the read:\n%s", fr.res.exit, fr.res.stderr)
+		}
+		if n := len(fr.verb("issue", "create")); n != 0 {
+			t.Errorf("issue create ran %d times after the head read failed", n)
+		}
+		for name, answer := range map[string]string{
+			"true":             "true",
+			"null":             "null",
+			"an empty object":  "{}",
+			"a list":           "[]",
+			"not JSON":         "not json",
+			"a short sha":      `{"object":{"sha":"abc"}}`,
+			"an uppercase sha": `{"object":{"sha":"` + strings.ToUpper(filerSHA) + `"}}`,
+			"a 41-digit sha":   `{"object":{"sha":"` + filerSHA + `0"}}`,
+			"two shas":         `{"object":{"sha":"` + filerSHA + `\n` + filerSHA + `"}}`,
+			"nothing":          "",
+		} {
+			t.Run("answered "+name, func(t *testing.T) {
+				fr := file(t, valid(), func(dir string) { _ = os.WriteFile(filepath.Join(dir, "head.json"), []byte(answer), 0o644) })
+				if fr.res.exit != 1 || !strings.Contains(fr.res.stderr, "::error::") {
+					t.Errorf("exit %d; a head read that answered %s must fail the step:\n%s", fr.res.exit, name, fr.res.stderr)
+				}
+				if n := len(fr.verb("issue", "create")); n != 0 {
+					t.Errorf("issue create ran %d times", n)
+				}
+			})
+		}
+	})
+
+	t.Run("KR-3 GITHUB_SHA and GITHUB_REF are checked before any gh call", func(t *testing.T) {
+		for name, env := range map[string]string{
+			"GITHUB_SHA unset":      "GITHUB_SHA=",
+			"GITHUB_SHA short":      "GITHUB_SHA=abc",
+			"GITHUB_SHA uppercase":  "GITHUB_SHA=" + strings.ToUpper(filerSHA),
+			"GITHUB_SHA injected":   "GITHUB_SHA=$(id)",
+			"GITHUB_REF unset":      "GITHUB_REF=",
+			"GITHUB_REF a tag":      "GITHUB_REF=refs/tags/V1",
+			"GITHUB_REF a PR merge": "GITHUB_REF=refs/pull/7/merge",
+			"GITHUB_REF with space": "GITHUB_REF=refs/heads/main x",
+			"GITHUB_REF climbs out": "GITHUB_REF=refs/heads/../x",
+		} {
+			t.Run(name, func(t *testing.T) {
+				fr := file(t, valid(), nil, env)
+				variable := strings.SplitN(env, "=", 2)[0]
+				if fr.res.exit != 1 || !strings.Contains(fr.res.stderr, variable) {
+					t.Errorf("exit %d; stderr must name %s:\n%s", fr.res.exit, variable, fr.res.stderr)
+				}
+				fr.noGh(t)
+			})
+		}
+	})
+
+	t.Run("a rehearsal of any ref prints without a branch ref", func(t *testing.T) {
+		fr := file(t, valid(), nil, "ADVISORY_ISSUE_DRY_RUN=1", "GITHUB_REF=refs/tags/V1")
+		wantExit(t, fr, 0)
+		if !strings.Contains(fr.res.stdout, oauthTitle) {
+			t.Errorf("the rehearsal did not print the would-be issue:\n%s", fr.res.stdout)
+		}
+		fr.noGh(t)
+	})
+
+	t.Run("an open issue whose body is null still dedupes and does not break the read", func(t *testing.T) {
+		fr := file(t, valid(), func(dir string) {
+			_ = os.WriteFile(filepath.Join(dir, "issues.json"), []byte(`[{"number":5,"title":"filed by hand","body":null},{"number":7,"title":"`+oauthTitle+`","body":null}]`), 0o644)
+		})
+		wantExit(t, fr, 0)
+		if n := len(fr.verb("issue", "create")); n != 0 {
+			t.Errorf("issue create ran %d times although #7 carries the pin's exact title", n)
+		}
+	})
+
+	t.Run("KR-3 the body names the audited commit", func(t *testing.T) {
+		body := file(t, valid(), nil).onlyBody(t)
+		if want := filerRunURL + " at commit `" + filerSHA + "`"; !strings.Contains(body, want) {
+			t.Errorf("the body's run line does not name the commit (%q):\n%s", want, body)
+		}
+	})
+
+	t.Run("KR-4 the open issues are read from the issues table, not search", func(t *testing.T) {
+		fr := file(t, valid(), nil)
+		wantExit(t, fr, 0)
+		if n := len(fr.verb("issue", "list")); n != 0 {
+			t.Errorf("gh issue list ran %d times; with --label it is a search query, which can miss an issue created seconds earlier", n)
+		}
+		reads := fr.apiReads("/issues?")
+		if len(reads) != 1 {
+			t.Fatalf("open-issue reads = %q, want 1", reads)
+		}
+		isGET(t, reads[0])
+		t.Run("a pull request carrying the label is no hit but fills the page", func(t *testing.T) {
+			pr := func(dir string) {
+				b, _ := json.Marshal([]map[string]any{{"number": 9, "title": oauthTitle, "body": oauthMarker, "pull_request": map[string]any{"url": "x"}}})
+				_ = os.WriteFile(filepath.Join(dir, "issues.json"), b, 0o644)
+			}
+			fr := file(t, valid(), pr)
+			wantExit(t, fr, 0)
+			if n := len(fr.verb("issue", "create")); n != 1 {
+				t.Errorf("issue create ran %d times; a pull request is not the pin's issue, want 1", n)
+			}
+			full := file(t, valid(), func(dir string) {
+				var page []map[string]any
+				for i := 0; i < 100; i++ {
+					item := map[string]any{"number": 1000 + i, "title": fmt.Sprintf("advisory-decay: unexcused other@%d", i), "body": ""}
+					if i%2 == 0 {
+						item["pull_request"] = map[string]any{"url": "x"}
+					}
+					page = append(page, item)
+				}
+				b, _ := json.Marshal(page)
+				_ = os.WriteFile(filepath.Join(dir, "issues.json"), b, 0o644)
+			})
+			if full.res.exit == 0 || !strings.Contains(full.res.stderr, "100") || len(full.verb("issue", "create")) != 0 {
+				t.Errorf("exit %d, %d creates; a page of 100 items, pull requests included, may be truncated and must fail closed:\n%s", full.res.exit, len(full.verb("issue", "create")), full.res.stderr)
+			}
+		})
+	})
+
+	t.Run("KR-4 a raiser that runs after another files nothing again", func(t *testing.T) {
+		rec := filerRecord("finding", oauthlibFinding(), litellmExpiredFinding())
+		first := file(t, rec, nil)
+		wantExit(t, first, 0)
+		if n := len(first.verb("issue", "create")); n != 2 {
+			t.Fatalf("the first raiser filed %d issues, want 2", n)
+		}
+		after, err := os.ReadFile(filepath.Join(first.dir, "issues.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		second := file(t, rec, func(dir string) { _ = os.WriteFile(filepath.Join(dir, "issues.json"), after, 0o644) })
+		wantExit(t, second, 0)
+		if n := len(second.verb("issue", "create")); n != 0 {
+			t.Errorf("the second raiser filed %d issues for pins the first already filed: %q", n, second.calls)
+		}
+	})
+
 	t.Run("the job summary counts filed, already-open and failed issues", func(t *testing.T) {
 		summaryOf := func(t *testing.T, record any, setup func(dir string), env ...string) (filerRun, string) {
 			t.Helper()
@@ -1212,6 +1523,11 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 			})
 			wantExit(t, fr, 1)
 			wantLine(t, got, "advisory issues: 0 filed, 0 already open, 0 failed; stopped early (exit 1), see the step log")
+		})
+		t.Run("a run whose commit is no longer the head", func(t *testing.T) {
+			fr, got := summaryOf(t, valid(), headIs(filerNewerSHA))
+			wantExit(t, fr, 0)
+			wantLine(t, got, "advisory issues: 0 filed, 0 already open, 0 failed; not filed: "+filerSHA+" is no longer the head of refs/heads/main (now "+filerNewerSHA+"); start a run of the head with `gh workflow run test.yml` unless one is already queued")
 		})
 		t.Run("a dry run", func(t *testing.T) {
 			fr, got := summaryOf(t, valid(), nil, "ADVISORY_ISSUE_DRY_RUN=1")
@@ -1256,6 +1572,247 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 		}
 		return out
 	}
+
+	// #797 KR-10: the clauses are issue #797's statement of the ADR-030 rule, verbatim.
+	const (
+		ruleADR    = "ADR-030"
+		ruleHolds  = "a pin holds, with reviewed exceptions whose evidence shows the advisory cannot affect agentfactory, while it meets the security bar"
+		ruleMoves  = "an advisory no exception can cover, or another pin's requirement, moves it to the lowest version that has no known advisory against it and is compatible with every other pin"
+		ruleRemove = "the exceptions that have stopped applying are removed"
+		// ADR-030's 2026-11-25 amendment.
+		ruleTool = "a standalone tool, which agentfactory installs and runs as a program in its own right rather than resolving it with other pins, moves instead to its newest release with no known advisory"
+	)
+	// The pre-ADR-030 hold wording, not ADR-024 itself: ADR-030 cites ADR-024's probe as how a gateway
+	// move is shown to still work.
+	gapEncodings := []string{"D21", "ADR-024 / operator decision", "moves only on a session-shaped probe", "stays pinned under", "not an acceptable resolution"}
+	heldUnderADR024 := regexp.MustCompile(`ADR-024[^.\n]*\b(holds?|held|stays|pinned)\b|\b(holds?|held|stays|pinned)\b[^.\n]*ADR-024`)
+	gapsIn := func(s string) []string {
+		var found []string
+		for _, gap := range gapEncodings {
+			if strings.Contains(s, gap) {
+				found = append(found, gap)
+			}
+		}
+		if m := heldUnderADR024.FindString(s); m != "" {
+			found = append(found, m)
+		}
+		return found
+	}
+	flat := func(s string) string { return strings.Join(strings.Fields(s), " ") }
+	remedyOf := func(body string) string {
+		return flat(section(body, "## What fixes it", "## Other findings in this run"))
+	}
+	unpinned := func(f map[string]any) map[string]any {
+		f["pinned"] = false
+		f["pinned_in"] = []any{}
+		return f
+	}
+	classRecords := func() map[string]map[string]any {
+		return map[string]map[string]any{
+			"unexcused, fix published, PyPI":     filerRecord("finding", oauthlibFinding()),
+			"unexcused, fix published, litellm":  filerRecord("finding", litellmUnexcusedFinding()),
+			"unexcused, no fix, GitHub":          filerRecord("finding", vendorUnexcusedFinding("openobserve@v1.1.2", "GHSA-3jpx-57gj-w458", "openobserve/openobserve", []any{}, "", false)),
+			"unexcused, two-package group":       filerRecord("finding", goPair()...),
+			"expired, fix acknowledged, litellm": filerRecord("finding", litellmExpiredFinding()),
+			"expired, fix acknowledged, other":   filerRecord("finding", openobserveExpiredFinding(expiredEntry("GHSA-rw8w-37p9-mrrp", "v1.2.0"))),
+			"expired, no fix":                    filerRecord("finding", openobserveExpiredFinding(expiredEntry("GHSA-rw8w-37p9-mrrp", ""))),
+			"expired, folded, litellm":           filerRecord("finding", excusedFixable(litellmExpiredFinding(expiredEntry("GHSA-g5ff-637f-6q2m", "")), [3]string{"GHSA-g5ff-637f-6q2m", "GHSA-g5ff-637f-6q2m", "1.95.0"})),
+			"expired, folded, other":             filerRecord("finding", excusedFixable(openobserveExpiredFinding(expiredEntry("GHSA-rw8w-37p9-mrrp", "")), [3]string{"GHSA-rw8w-37p9-mrrp", "GHSA-zzzz-0000-0001", "v1.2.0"})),
+			"excused-fixable, litellm":           filerRecord("finding", litellmExcusedFixableFinding()),
+			"excused-fixable, other":             filerRecord("finding", openobserveExcusedFixableFinding()),
+			"node-behind":                        filerRecord("finding", nodeBehindFinding()),
+			"expired, key no longer pinned":      filerRecord("finding", unpinned(litellmExpiredFinding())),
+		}
+	}
+
+	t.Run("KR-10 every finding class states the pin rule", func(t *testing.T) {
+		for name, record := range classRecords() {
+			t.Run(name, func(t *testing.T) {
+				fr := file(t, record, nil)
+				wantExit(t, fr, 0)
+				if len(fr.bodies) == 0 {
+					t.Fatal("filed no body")
+				}
+				for _, body := range fr.bodies {
+					remedy := remedyOf(body)
+					for _, clause := range []string{ruleADR, ruleHolds, ruleMoves, ruleTool, ruleRemove} {
+						if n := strings.Count(remedy, clause); n != 1 {
+							t.Errorf("\"What fixes it\" states %q %d times, want once:\n%s", clause, n, remedy)
+						}
+					}
+					for _, gap := range gapsIn(body) {
+						t.Errorf("the body still carries %q, a pre-ADR-030 pin policy:\n%s", gap, body)
+					}
+				}
+			})
+		}
+	})
+
+	// Expected remedy paths per class, as the filer renders them. Declared rather than detected from the
+	// body, so a reworded or dropped path fails the count instead of escaping the detector.
+	type remedyPaths struct{ moves, holdsBesideMove, exceptionEntries int }
+	remedyPathsOf := map[string]remedyPaths{
+		"unexcused, fix published, PyPI":     {1, 1, 1},
+		"unexcused, fix published, litellm":  {1, 1, 1},
+		"unexcused, no fix, GitHub":          {0, 0, 1},
+		"unexcused, two-package group":       {2, 2, 2},
+		"expired, fix acknowledged, litellm": {1, 1, 1},
+		"expired, fix acknowledged, other":   {1, 1, 1},
+		"expired, no fix":                    {0, 0, 1},
+		"expired, folded, litellm":           {1, 1, 1},
+		"expired, folded, other":             {1, 1, 1},
+		"excused-fixable, litellm":           {1, 1, 0},
+		"excused-fixable, other":             {1, 1, 0},
+		"node-behind":                        {1, 0, 0},
+		"expired, key no longer pinned":      {1, 1, 1},
+	}
+	pypiPinned := map[string]bool{
+		"unexcused, fix published, PyPI":     true,
+		"unexcused, fix published, litellm":  true,
+		"expired, fix acknowledged, litellm": true,
+		"expired, folded, litellm":           true,
+		"excused-fixable, litellm":           true,
+	}
+
+	t.Run("KR-10 every remedy path carries the sentences a responder acts on", func(t *testing.T) {
+		const (
+			forcedMoves  = "move any pin the move requires by the same rule, not to its newest release"
+			holdCovered  = "Hold the pin only if the evidence shows the advisory cannot affect agentfactory in every way agentfactory installs, configures and runs it; evidence that covers only some of those ways does not excuse it."
+			holdEvidence = "evidence citing this issue that shows the advisory cannot affect agentfactory"
+			pypiExact    = "as an exact `==` pin in the `py/*.in` input"
+		)
+		moveLowest := regexp.MustCompile("Move the pin `[^`]+` to the lowest version that has no known advisory against it and is compatible with every other pin\\.")
+		for name, record := range classRecords() {
+			t.Run(name, func(t *testing.T) {
+				want, ok := remedyPathsOf[name]
+				if !ok {
+					t.Fatalf("no expected remedy paths declared for class %q", name)
+				}
+				fr := file(t, record, nil)
+				wantExit(t, fr, 0)
+				var moves, forced, covered, entries, pypiLines int
+				for _, body := range fr.bodies {
+					remedy := remedyOf(body)
+					moves += len(moveLowest.FindAllString(remedy, -1))
+					forced += strings.Count(remedy, forcedMoves)
+					covered += strings.Count(remedy, holdCovered)
+					entries += strings.Count(remedy, holdEvidence)
+					for _, line := range strings.Split(section(body, "## Where it is pinned", "## What fixes it"), "\n") {
+						if strings.HasPrefix(line, "- PyPI:") {
+							pypiLines++
+							if !strings.Contains(line, pypiExact) {
+								t.Errorf("the PyPI where-line does not ask for %q, so `make lock` resolves the pin to its newest release:\n%s", pypiExact, line)
+							}
+						}
+					}
+				}
+				if moves != want.moves {
+					t.Errorf("%d move path(s) send the pin to the lowest advisory-free compatible version, want %d: ADR-030 moves only a standalone tool to its newest release", moves, want.moves)
+				}
+				if forced != want.moves {
+					t.Errorf("%d move path(s) move a required pin by the same rule, not to its newest release; want %d", forced, want.moves)
+				}
+				if covered != want.holdsBesideMove {
+					t.Errorf("%d statement(s) of the all-ways evidence bar for %d hold(s) offered beside a move", covered, want.holdsBesideMove)
+				}
+				if entries != want.exceptionEntries {
+					t.Errorf("%d exception entr(ies) ask for evidence that shows the advisory cannot affect agentfactory, want %d", entries, want.exceptionEntries)
+				}
+				if (pypiLines > 0) != pypiPinned[name] {
+					t.Errorf("%d PyPI where-line(s), want PyPI-pinned = %v", pypiLines, pypiPinned[name])
+				}
+			})
+		}
+	})
+
+	const completedMove = "- Every component whose pin moved is shown to still do its job in agentfactory (ADR-030, a completed move): for the gateway that is ADR-024's session-shaped probe, `af config models check <profile> --first`, passing on the moved pin."
+
+	t.Run("KR-10 the definition of done asks for the moved component to be shown working", func(t *testing.T) {
+		for name, record := range classRecords() {
+			t.Run(name, func(t *testing.T) {
+				fr := file(t, record, nil)
+				wantExit(t, fr, 0)
+				for _, body := range fr.bodies {
+					if n := strings.Count(flat(section(body, "## Definition of done", "## Run")), completedMove); n != 1 {
+						t.Errorf("the definition of done states ADR-030's completed-move clause %d times, want once:\n%s", n, body)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("KR-10 the ban rejects the old hold wording, not the probe ADR-030 cites for gateway moves", func(t *testing.T) {
+		for _, old := range []string{
+			"`litellm@1.93.2` stays pinned under ADR-024 / operator decision D21 (its pin moves only on a session-shaped probe), so this finding takes the exception path although 1.95.0 is published.",
+			"Move the pin `oauthlib@4.0.0` to a fixed version: 4.0.1. An exception entry is not an acceptable resolution when a fixed version is published — the audit's `excused-fixable` probe fails it.",
+			"`litellm@1.93.2` holds at its pin under ADR-024 until a session-shaped probe passes.",
+		} {
+			if len(gapsIn(old)) == 0 {
+				t.Errorf("the ban lets a pre-ADR-030 pin policy back in: %q", old)
+			}
+		}
+		if gaps := gapsIn(completedMove); len(gaps) != 0 {
+			t.Errorf("the ban rejects ADR-030's completed-move clause for %q", gaps)
+		}
+	})
+
+	t.Run("KR-10 litellm takes the same remedy as any other package", func(t *testing.T) {
+		for name, f := range map[string]func() map[string]any{
+			"unexcused, fix published": litellmUnexcusedFinding,
+			"expired":                  func() map[string]any { return litellmExpiredFinding() },
+			"expired, folded": func() map[string]any {
+				return excusedFixable(litellmExpiredFinding(expiredEntry("GHSA-g5ff-637f-6q2m", "")), [3]string{"GHSA-g5ff-637f-6q2m", "GHSA-g5ff-637f-6q2m", "1.95.0"})
+			},
+			"excused-fixable": litellmExcusedFixableFinding,
+		} {
+			t.Run(name, func(t *testing.T) {
+				remedy := func(key string) string {
+					finding := f()
+					finding["key"] = key + "@1.93.2"
+					fr := file(t, filerRecord("finding", finding), nil)
+					wantExit(t, fr, 0)
+					return strings.ReplaceAll(remedyOf(fr.onlyBody(t)), "`"+key+"@1.93.2`", "`KEY`")
+				}
+				if l, o := remedy("litellm"), remedy("otherpkg"); l != o {
+					t.Errorf("litellm and another package render different remedies:\nlitellm:  %s\notherpkg: %s", l, o)
+				}
+			})
+		}
+	})
+
+	t.Run("KR-10 a hold path asks for operator acceptance and a move path deletes the stale entries", func(t *testing.T) {
+		deletes := regexp.MustCompile("delete (the register entries for|the entries that excuse) `[^`]+`")
+		for name, record := range classRecords() {
+			t.Run(name, func(t *testing.T) {
+				fr := file(t, record, nil)
+				wantExit(t, fr, 0)
+				for _, body := range fr.bodies {
+					remedy := remedyOf(body)
+					holds := regexp.MustCompile(`(?i)\b(add|renew)\b[^.]*\b(exception entry|expired entry|fix_available)`).MatchString(remedy)
+					if holds && !strings.Contains(remedy, operatorText) {
+						t.Errorf("the remedy offers a hold but omits %q:\n%s", operatorText, remedy)
+					}
+					moves := regexp.MustCompile(`(?i)\bmove the pin\b`).MatchString(remedy)
+					if f := record["findings"].([]any)[0].(map[string]any); f["class"] != "node-behind" && moves && !deletes.MatchString(remedy) {
+						t.Errorf("the remedy moves the pin but never deletes the key's register entries:\n%s", remedy)
+					}
+				}
+			})
+		}
+		fr := file(t, filerRecord("finding", nodeBehindFinding()), nil)
+		if remedy := remedyOf(fr.onlyBody(t)); strings.Contains(remedy, operatorText) || !strings.Contains(remedy, "No exception can cover") {
+			t.Errorf("a node-behind finding has no exception path; its remedy must say so and ask for no acceptance:\n%s", remedy)
+		}
+	})
+
+	t.Run("KR-10 the filer names no package and no superseded decision", func(t *testing.T) {
+		src := strings.ReplaceAll(readRepoFile(t, advisoryIssueRel), "py/litellm-requirements.txt", "py/LOCK.txt")
+		for _, banned := range []*regexp.Regexp{regexp.MustCompile(`(?i)\blitellm\b`), regexp.MustCompile(`\bD21\b`)} {
+			if loc := banned.FindStringIndex(src); loc != nil {
+				t.Errorf("%s matches %s at byte %d: a per-package pin policy is another D21 (ADR-030 is the one rule)", advisoryIssueRel, banned, loc[0])
+			}
+		}
+	})
 
 	t.Run("one pin, one issue", func(t *testing.T) {
 		t.Run("Go stdlib and toolchain from GO_TOOLCHAIN_VERSION", func(t *testing.T) {
@@ -1504,8 +2061,8 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 			if n := len(fr.verb("issue", "create")); n != 0 {
 				t.Errorf("issue create ran %d times on a rerun with every pin open", n)
 			}
-			if n := len(fr.verb("issue", "list")); n != 1 {
-				t.Errorf("issue list ran %d times, want 1", n)
+			if n := len(fr.apiReads("/issues?")); n != 1 {
+				t.Errorf("the open issues were read %d times, want 1", n)
 			}
 		})
 	})

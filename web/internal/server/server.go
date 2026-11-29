@@ -52,6 +52,7 @@ type Mutator interface {
 	Up(ctx context.Context) (exec.Result, error)
 	DownFactory(ctx context.Context, reset bool) (exec.Result, error)
 	DownAgent(ctx context.Context, name string, reset bool) (exec.Result, error)
+	UpAgent(ctx context.Context, name string) (exec.Result, error)
 	// Sling carries the operator's task as the af-sling positional argument (after a `--`
 	// terminator) plus the remaining user-providable fields as vars (#440).
 	Sling(ctx context.Context, name, task string, vars map[string]string) (exec.Result, error)
@@ -160,7 +161,7 @@ type Validator interface {
 // merely reported a degraded state, which is data and travels at HTTP 200.
 type Telemetry interface {
 	Status(ctx context.Context) (json.RawMessage, error)
-	Report(ctx context.Context, agent, instance string) (json.RawMessage, error)
+	Report(ctx context.Context, f exec.TelemetryFilter) (json.RawMessage, error)
 	Usage(ctx context.Context, agent, instance string) (json.RawMessage, error)
 }
 
@@ -199,6 +200,7 @@ type Server struct {
 	bindAddr string
 	loopback bool   // true ⇒ token optional (Origin still enforced on POST)
 	token    string // session token; required when !loopback
+	build    string
 
 	mux *http.ServeMux
 }
@@ -212,6 +214,11 @@ func WithBind(addr string) Option {
 		s.bindAddr = addr
 		s.loopback = hostIsLoopback(addr)
 	}
+}
+
+// WithBuild sets the console's build identity.
+func WithBuild(build string) Option {
+	return func(s *Server) { s.build = build }
 }
 
 // WithToken pins the session token (tests). Production mints one with crypto/rand.
@@ -320,6 +327,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/factory/up", s.handleFactoryUp)
 	s.mux.HandleFunc("POST /api/factory/down", s.handleFactoryDown)
 	s.mux.HandleFunc("POST /api/agents/{name}/down", s.handleAgentDown)
+	s.mux.HandleFunc("POST /api/agents/{name}/up", s.handleAgentUp)
 	s.mux.HandleFunc("POST /api/agents/{name}/sling", s.handleAgentSling)
 	s.mux.HandleFunc("GET /api/agents/{name}/detail", s.handleAgentDetail)
 	s.mux.HandleFunc("POST /api/agents/{name}/mail", s.handleAgentMail)
@@ -355,7 +363,7 @@ func (s *Server) routes() {
 	}
 	if s.static != nil {
 		// The CSP lands on the served HTML document ONLY — never on the API JSON responses
-		// (write() stays header-clean). The /proto/ mount is deliberately NOT wrapped: prototype
+		// (write() sets no CSP). The /proto/ mount is deliberately NOT wrapped: prototype
 		// HTML is operator-authored local content already neutralised by the iframe `sandbox`
 		// attribute — a recorded exclusion, not an oversight.
 		s.mux.Handle("/", withDocumentCSP(s.static))
@@ -398,9 +406,13 @@ func withDocumentCSP(next http.Handler) http.Handler {
 	})
 }
 
-// Listen binds the configured loopback address (127.0.0.1:0 by default), starts serving in a
-// goroutine, and returns the listener so callers can read the ephemeral Addr().
-func (s *Server) Listen() (net.Listener, error) {
+// Listen binds addr, or the configured address (127.0.0.1:0 by default) when addr is empty, starts
+// serving in a goroutine, and returns the listener so callers can read the ephemeral Addr(). A given
+// addr is applied through WithBind first so the token requirement follows the address actually bound.
+func (s *Server) Listen(addr string) (net.Listener, error) {
+	if addr != "" {
+		WithBind(addr)(s)
+	}
 	ln, err := net.Listen("tcp", s.bindAddr)
 	if err != nil {
 		return nil, err
@@ -506,12 +518,12 @@ func hostnameIsLoopback(host string) bool {
 // answer even when the bind is non-loopback so the loopback probe never blocks on auth — mirroring
 // mcpstore's unauthenticated /health (lifecycle.go:268-277).
 //
-// It also carries the resolved factory root under data so an operator (or an automated
-// check) can see WHICH factory the console resolved to. The root sits under Data (json:"data,omitempty")
-// so the bare {ok:true} liveness contract is preserved — rendezvous.healthCheck checks ONLY the 200
-// status, never the body, so surfacing the root cannot break the liveness probe.
+// It also carries the resolved factory root and the build under data: an operator (or an automated
+// check) can see WHICH factory the console resolved to, and a newer launcher reads both from the body
+// to decide whether this console is an older build of the same factory that it may replace. They
+// sit under Data (json:"data,omitempty") so the bare {ok:true} liveness contract is preserved.
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
-	s.write(w, http.StatusOK, Envelope{OK: true, Data: map[string]string{"root": s.root}})
+	s.write(w, http.StatusOK, Envelope{OK: true, Data: map[string]string{"root": s.root, "build": s.build}})
 }
 
 func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
@@ -686,6 +698,20 @@ func (s *Server) handleAgentDown(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := s.mut.DownAgent(r.Context(), name, body.Reset)
 	s.writeMutation(w, "agent stopping", res, err)
+}
+
+func (s *Server) handleAgentUp(w http.ResponseWriter, r *http.Request) {
+	if !s.guard(w, r, true) {
+		return
+	}
+	name := r.PathValue("name")
+	// The start outlives the request: a closed page must not kill af up between creating the
+	// session and telling the agent to resume. The budget still frees the agent's lock if a start
+	// hangs.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), agentStartBudget)
+	defer cancel()
+	res, err := s.mut.UpAgent(ctx, name)
+	s.writeStart(w, name, res, err, ctx.Err())
 }
 
 type downBody struct {
@@ -1360,8 +1386,9 @@ const telemetryRelayFailed = "the telemetry command could not be read; see the c
 //     case is 30s. (Note the design's scale dimension describes those probes as concurrent; the code
 //     is a plain loop, and the code is what runs. Deriving this budget from the prose would give 10s
 //     — a third of what is needed.) Plus margin for spawn, config load, and two file reads.
-//   - report: a linear scan of local per-agent record files. No network, no CLI-side ceiling; the
-//     design names 5s and the scan is comfortably inside it.
+//   - report: a linear scan of local per-agent record files, with no network. The CLI bounds its own
+//     read at 4s and then returns what it has as a degraded payload; the design's 5s leaves the
+//     spawn margin on top of that.
 //   - usage: the CLI holds ONE budget for the whole verb, ceilinged at 10s, and every request it
 //     makes derives from that, so the total cannot exceed it. Plus spawn margin.
 const (
@@ -1370,7 +1397,11 @@ const (
 	telemetryUsageBudget  = 15 * time.Second
 )
 
-// telemetryFilters reads and validates the two optional filters.
+// agentStartBudget is about four times the 70 s of timed waits inside a start, leaving room for
+// worktree and store work that has no timer.
+const agentStartBudget = 5 * time.Minute
+
+// telemetryFilters reads and validates the usage read's two optional filters.
 //
 // An empty value means "no filter" and is not validated: a query string cannot distinguish an absent
 // parameter from a present-but-empty one, and both shape rules reject the empty string — so
@@ -1401,6 +1432,71 @@ func (s *Server) telemetryFilters(w http.ResponseWriter, r *http.Request) (agent
 	return agent, instance, true
 }
 
+// telemetryReportFilters reads the report's six optional filters under telemetryFilters' rules: an
+// empty value is no filter, and a non-empty value that fails its rule is a 400 whose message does not
+// quote it. Usage keeps telemetryFilters, so a model, step or range given to it is never read.
+func (s *Server) telemetryReportFilters(w http.ResponseWriter, r *http.Request) (exec.TelemetryFilter, bool) {
+	agent, instance, ok := s.telemetryFilters(w, r)
+	if !ok {
+		return exec.TelemetryFilter{}, false
+	}
+	q := r.URL.Query()
+	f := exec.TelemetryFilter{
+		Agent:    agent,
+		Instance: instance,
+		Model:    strings.TrimSpace(q.Get("model")),
+		Step:     strings.TrimSpace(q.Get("step")),
+		Since:    strings.TrimSpace(q.Get("since")),
+		Until:    strings.TrimSpace(q.Get("until")),
+	}
+	for _, c := range []struct {
+		name, value string
+		check       func(string) error
+	}{
+		{"model", f.Model, exec.ValidateTelemetryModel},
+		{"step", f.Step, exec.ValidateTelemetryStep},
+		{"since", f.Since, exec.ValidateTelemetryInstant},
+		{"until", f.Until, exec.ValidateTelemetryInstant},
+	} {
+		if c.value == "" {
+			continue
+		}
+		if err := c.check(c.value); err != nil {
+			s.write(w, http.StatusBadRequest, Envelope{OK: false, Message: c.name + ": " + err.Error()})
+			return exec.TelemetryFilter{}, false
+		}
+	}
+	return f, true
+}
+
+const stalePageMessage = "This page is from an earlier build of the console. Reload the page."
+
+// refuseStalePage answers 409 to a telemetry read from a page served by an earlier build: such a page
+// sends no X-AF-Build, while the browser still marks the request same-origin. A script client sends
+// neither signal and is served. 409 because the old page renders a 400 as a filter error and a 401 as
+// the token prompt, but prints any other refusal's message.
+func (s *Server) refuseStalePage(w http.ResponseWriter, r *http.Request) bool {
+	if len(r.Header.Values("X-AF-Build")) > 0 || !sameOriginRequest(r) {
+		return false
+	}
+	s.write(w, http.StatusConflict, Envelope{OK: false, Message: stalePageMessage})
+	return true
+}
+
+// sameOriginRequest compares the Referer against Host, not the bind address, because behind an SSH
+// forward only Host carries the origin the page was loaded from.
+func sameOriginRequest(r *http.Request) bool {
+	if r.Header.Get("Sec-Fetch-Site") == "same-origin" {
+		return true
+	}
+	ref := r.Header.Get("Referer")
+	if ref == "" {
+		return false
+	}
+	u, err := url.Parse(ref)
+	return err == nil && u.Host != "" && strings.EqualFold(u.Host, r.Host)
+}
+
 // telemetryRelay writes the outcome of one relay: the CLI's own bytes at 200, or a transport error.
 func (s *Server) telemetryRelay(w http.ResponseWriter, raw json.RawMessage, err error) {
 	if err != nil {
@@ -1417,6 +1513,9 @@ func (s *Server) handleTelemetry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	if s.refuseStalePage(w, r) {
+		return
+	}
 	if s.telemetry == nil {
 		s.write(w, http.StatusOK, Envelope{OK: true, Data: telemetryview.NotInstalledStatus()})
 		return
@@ -1427,24 +1526,28 @@ func (s *Server) handleTelemetry(w http.ResponseWriter, r *http.Request) {
 	s.telemetryRelay(w, raw, err)
 }
 
-// handleTelemetryReport relays `af telemetry report --json`: per-step timing rows from local
-// records, plus the malformed/dropped counts that keep corruption from reading as "no records yet".
+// handleTelemetryReport relays `af telemetry report --json` under the six filters: the step rows,
+// run lines, breakdowns and totals from local records, plus the malformed/dropped counts that keep
+// corruption from reading as "no records yet".
 func (s *Server) handleTelemetryReport(w http.ResponseWriter, r *http.Request) {
 	if !s.guard(w, r, false) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	if s.refuseStalePage(w, r) {
+		return
+	}
 	if s.telemetry == nil {
 		s.write(w, http.StatusOK, Envelope{OK: true, Data: telemetryview.NotInstalledReport()})
 		return
 	}
-	agent, instance, ok := s.telemetryFilters(w, r)
+	f, ok := s.telemetryReportFilters(w, r)
 	if !ok {
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), telemetryReportBudget)
 	defer cancel()
-	raw, err := s.telemetry.Report(ctx, agent, instance)
+	raw, err := s.telemetry.Report(ctx, f)
 	s.telemetryRelay(w, raw, err)
 }
 
@@ -1456,6 +1559,9 @@ func (s *Server) handleTelemetryUsage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	if s.refuseStalePage(w, r) {
+		return
+	}
 	if s.telemetry == nil {
 		s.write(w, http.StatusOK, Envelope{OK: true, Data: telemetryview.NotInstalledUsage()})
 		return
@@ -1474,6 +1580,7 @@ func (s *Server) handleTelemetryUsage(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) write(w http.ResponseWriter, status int, env Envelope) {
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-AF-Build", s.build)
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(env)
 }
@@ -1495,6 +1602,44 @@ func (s *Server) writeMutation(w http.ResponseWriter, okMsg string, res exec.Res
 		}
 		s.write(w, http.StatusBadGateway, Envelope{OK: false, Message: err.Error()})
 	}
+}
+
+// writeStart replies with what af up printed in every case, because exit 0 does not mean the agent
+// started and a refusal says why only in its output. The budget is recognised by the handler's own
+// context: the runner reports a command killed at its deadline as an exit like any other.
+func (s *Server) writeStart(w http.ResponseWriter, name string, res exec.Result, err, ctxErr error) {
+	printed := startOutput(res)
+	switch {
+	case err == nil:
+		s.write(w, http.StatusOK, Envelope{OK: true, Message: printed, Data: map[string]int{"exit_code": res.ExitCode}})
+	case errors.Is(err, exec.ErrInvalidAgentName):
+		s.write(w, http.StatusBadRequest, Envelope{OK: false, Message: strings.TrimPrefix(err.Error(), exec.ErrInvalidAgentName.Error()+": ")})
+	case errors.Is(err, exec.ErrAgentBusy):
+		s.write(w, http.StatusConflict, Envelope{OK: false, Message: err.Error()})
+	case errors.Is(ctxErr, context.DeadlineExceeded):
+		s.write(w, http.StatusBadGateway, Envelope{OK: false, Message: withPrinted("af up "+name+": stopped after "+agentStartBudget.String()+", the console's start budget", printed)})
+	case res.ExitCode != 0:
+		s.write(w, http.StatusBadGateway, Envelope{OK: false, Message: withPrinted("af up "+name+": exit "+strconv.Itoa(res.ExitCode), printed)})
+	default:
+		s.write(w, http.StatusBadGateway, Envelope{OK: false, Message: "af up " + name + ": " + strings.TrimPrefix(err.Error(), "af up: ")})
+	}
+}
+
+func startOutput(res exec.Result) string {
+	var parts []string
+	for _, p := range []string{strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr)} {
+		if p != "" {
+			parts = append(parts, p)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+func withPrinted(head, printed string) string {
+	if printed == "" {
+		return head
+	}
+	return head + "\n" + printed
 }
 
 func isValidationErr(err error) bool {

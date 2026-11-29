@@ -20,6 +20,7 @@ import (
 	"os"
 	osexec "os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 )
 
@@ -53,7 +54,8 @@ type Runner interface {
 	RunStream(ctx context.Context, onChunk func([]byte), verb string, args ...string) (Result, error)
 }
 
-// Sentinel errors surfaced as friendly "agent busy" states by the server.
+// Sentinel errors the server maps to a status by type: busy and orchestrated are a conflict, an
+// invalid name is the caller's error.
 var (
 	// ErrAgentBusy means another UI mutation for this agent is already in flight
 	// (per-agent try-lock; closes UI-vs-itself races only).
@@ -61,6 +63,8 @@ var (
 	// ErrAgentOrchestrated means the agent's live session is driven by a dispatched /
 	// orchestrated formula (.runtime/dispatched present); the UI refuses to collide with it.
 	ErrAgentOrchestrated = errors.New("agent busy: managed by an orchestrator")
+	// ErrInvalidAgentName means the name failed validation before anything ran.
+	ErrInvalidAgentName = errors.New("invalid agent name")
 )
 
 // afArgv builds the full argv for invoking af. argv[0] is always "af"; the verb and every
@@ -171,6 +175,9 @@ func (e *ExecRunner) run(ctx context.Context, stdin []byte, verb string, args ..
 		// inherited AF_ROOT env var, which could be silently wrong or misattribute the sender
 		cmd.Dir = e.root
 	}
+	if verb == "up" {
+		cmd.Env = withoutAgentIdentity(cmd.Environ())
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -189,6 +196,22 @@ func (e *ExecRunner) run(ctx context.Context, stdin []byte, verb string, args ..
 		return res, fmt.Errorf("af %s: %w", verb, err)
 	}
 	return res, nil
+}
+
+// withoutAgentIdentity drops the variables an agent's session exports, so a console started from
+// inside an agent does not hand that agent's identity, and its worktree, to the agent it starts; an
+// operator's shell has none of them.
+func withoutAgentIdentity(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		k, _, _ := strings.Cut(kv, "=")
+		switch k {
+		case "AF_ROLE", "AF_ACTOR", "AF_WORKTREE", "AF_WORKTREE_ID":
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
 }
 
 // factoryLockKey is the per-"agent" serialization key for factory-wide up/down.
@@ -296,6 +319,17 @@ func (w *Wrapper) DownAgent(ctx context.Context, name string, reset bool) (Resul
 		args = append(args, "--reset")
 	}
 	return w.mutate(ctx, name, name, "down", args...)
+}
+
+// UpAgent starts a single agent: `af up <name>`. No dispatched pre-flight: af up removes the marker
+// itself when it relaunches a stopped agent and leaves a live one alone, so refusing on the marker
+// would refuse a start the command line accepts.
+func (w *Wrapper) UpAgent(ctx context.Context, name string) (Result, error) {
+	name = trimAgent(name)
+	if err := ValidateAgentName(name); err != nil {
+		return Result{}, fmt.Errorf("%w: %v", ErrInvalidAgentName, err)
+	}
+	return w.mutate(ctx, name, "", "up", name)
 }
 
 // Sling dispatches a task to an agent: `af sling --agent <name> --reset [--var k=v ...]`. Sling
@@ -508,24 +542,51 @@ func (w *Wrapper) MailSend(ctx context.Context, name, subject, body string) (Res
 // payload; callers branch on that .state shape, not on the process exit code. The verb is
 // allow-listed in validate.go.
 
+// TelemetryFilter is the report's filter, as the console's report route receives it. Every field
+// is a string because each is only validated and passed on; the root parses the two instants. The
+// usage read takes only Agent and Instance (its command has no other filter).
+type TelemetryFilter struct {
+	Agent, Instance, Model, Step, Since, Until string
+}
+
 // telemetryArgs appends the validated filter flags to a telemetry subcommand's argv.
 //
 // An EMPTY filter means "no filter" and is neither validated nor appended. That is not a relaxation:
 // a browser's query string cannot distinguish an absent parameter from a present-but-empty one, and
-// both shape rules reject the empty string — so validating unconditionally would refuse the ordinary
+// every shape rule rejects the empty string — so validating unconditionally would refuse the ordinary
 // unfiltered request, which is the most common one the console makes.
-func telemetryArgs(base []string, agent, instance string) ([]string, error) {
-	if agent != "" {
-		if err := ValidateTelemetryAgent(agent); err != nil {
+//
+// The two original filters keep their two-element `--flag value` pairs. The four #780 filters are
+// one `--flag=value` element each, so a value never occupies an argv slot of its own.
+func telemetryArgs(base []string, f TelemetryFilter) ([]string, error) {
+	if f.Agent != "" {
+		if err := ValidateTelemetryAgent(f.Agent); err != nil {
 			return nil, err
 		}
-		base = append(base, "--agent", agent)
+		base = append(base, "--agent", f.Agent)
 	}
-	if instance != "" {
-		if err := ValidateTelemetryInstance(instance); err != nil {
+	if f.Instance != "" {
+		if err := ValidateTelemetryInstance(f.Instance); err != nil {
 			return nil, err
 		}
-		base = append(base, "--instance", instance)
+		base = append(base, "--instance", f.Instance)
+	}
+	for _, kv := range []struct {
+		flag, value string
+		check       func(string) error
+	}{
+		{"model", f.Model, ValidateTelemetryModel},
+		{"step", f.Step, ValidateTelemetryStep},
+		{"since", f.Since, ValidateTelemetryInstant},
+		{"until", f.Until, ValidateTelemetryInstant},
+	} {
+		if kv.value == "" {
+			continue
+		}
+		if err := kv.check(kv.value); err != nil {
+			return nil, fmt.Errorf("%s: %w", kv.flag, err)
+		}
+		base = append(base, "--"+kv.flag+"="+kv.value)
 	}
 	return base, nil
 }
@@ -541,11 +602,12 @@ func (w *Wrapper) TelemetryStatus(ctx context.Context) (string, error) {
 	return res.Stdout, nil
 }
 
-// TelemetryReport returns the raw stdout of `af telemetry report --json [--agent N] [--instance I]`:
-// per-step timing rows read from local records, plus the malformed/dropped counts that keep
-// corruption from being rendered as "no records yet".
-func (w *Wrapper) TelemetryReport(ctx context.Context, agent, instance string) (string, error) {
-	args, err := telemetryArgs([]string{"report", "--json"}, agent, instance)
+// TelemetryReport returns the raw stdout of `af telemetry report --json [--agent N] [--instance I]
+// [--model=M] [--step=S] [--since=T] [--until=T]`: the per-step rows, run lines, breakdowns and
+// totals read from local records, plus the malformed/dropped counts that keep corruption from being
+// rendered as "no records yet".
+func (w *Wrapper) TelemetryReport(ctx context.Context, f TelemetryFilter) (string, error) {
+	args, err := telemetryArgs([]string{"report", "--json"}, f)
 	if err != nil {
 		return "", err
 	}
@@ -561,7 +623,7 @@ func (w *Wrapper) TelemetryReport(ctx context.Context, agent, instance string) (
 // reachable endpoint, so it is also the one whose degraded states carry the most information — all
 // of it in the payload, with the process still exiting 0.
 func (w *Wrapper) TelemetryUsage(ctx context.Context, agent, instance string) (string, error) {
-	args, err := telemetryArgs([]string{"usage", "--json"}, agent, instance)
+	args, err := telemetryArgs([]string{"usage", "--json"}, TelemetryFilter{Agent: agent, Instance: instance})
 	if err != nil {
 		return "", err
 	}

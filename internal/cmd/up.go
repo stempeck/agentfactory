@@ -95,9 +95,9 @@ func runUp(cmd *cobra.Command, args []string) error {
 
 	fmt.Fprintf(cmd.OutOrStdout(), "factory: %s\n", root)
 
-	// The third terminus for a recovery escalation (#673 item 2), after the pane token and `af
-	// statusline status`. Launch is when an operator is looking at the factory rather than at a
-	// pane, so a breaker that halted while nobody was watching is named before any agent starts —
+	// A terminus for a recovery escalation (#673 item 2), beside `af statusline status`; agent
+	// panes show no alarms (#788). Launch is when an operator is looking at the factory rather than
+	// at a pane, so a breaker that halted while nobody was watching is named before any agent starts —
 	// and named BEFORE the preflight cluster below, because an agent this reports on is one `af up`
 	// is about to leave un-recovered. It joins that cluster's contract: it cannot fail a launch,
 	// and it never precedes the `factory:` line every observability test greps for. WDOG is the one

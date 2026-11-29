@@ -65,6 +65,16 @@ const (
 	// value is a header list (Name=value,…) whose value may be a file: ref, so it takes
 	// the same inline deref ANTHROPIC_AUTH_TOKEN uses.
 	envOTelHeaders = "OTEL_EXPORTER_OTLP_HEADERS"
+
+	// Claude Code otherwise picks its renderer from a fresh-install rule and Anthropic-side rollout
+	// gates, and its fullscreen renderer draws on the alternate screen, where tmux keeps no pane
+	// history (issue #788). DISABLE_ALTERNATE_SCREEN outranks the gates, the `tui` setting and
+	// CLAUDE_CODE_NO_FLICKER; the one value ranked above it is SESSION_KIND=bg — Claude's own
+	// background-session marker, which a pane can inherit from the tmux global env — so it is
+	// cleared on the same line. An empty SESSION_KIND reads as unset to Claude (verified), which
+	// is what lets it ride the export statement rather than an `unset` segment.
+	envDisableAltScreen = "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN"
+	envSessionKind      = "CLAUDE_CODE_SESSION_KIND"
 )
 
 // redirectFamilyVars enumerates the endpoint/model redirect env the launch chokepoint
@@ -110,8 +120,8 @@ var afGatewayUpstreamAuthVars = []string{
 }
 
 // managerOwnedVars enumerates the env this Manager exports on its own authority — git
-// identity, trailer activation, build host. config.validateModelProfile denylists only the
-// AF_* identity and OTel keys, so an operator MAY legally name one of these in a profile,
+// identity, trailer activation, build host, renderer pin. config.validateModelProfile denylists
+// only the AF_* identity and OTel keys, so an operator MAY legally name one of these in a profile,
 // which would pull it into the profile-key universe. Inline, the universe's unset segment
 // follows the export statement, so an uncarved key here would be exported and then wiped in
 // the same command — a respawned agent would silently lose its git identity. That is PR
@@ -131,6 +141,8 @@ var managerOwnedVars = []string{
 	"AF_BUILD_HOST",
 	"AF_BUILD_USER",
 	"AF_HOST_MOUNT",
+	envDisableAltScreen,
+	envSessionKind,
 }
 
 // effortAttestationVars carry a selected effort level's attestation (#709). A reused session keeps
@@ -538,7 +550,7 @@ func (m *Manager) Start() error {
 		_ = m.tmux.SetEnvironment(sessionID, "AF_WORKTREE_ID", m.worktreeID)
 	}
 
-	// Enable mouse so the wheel scrolls Claude's conversation viewport instead of
+	// Enable mouse so the wheel scrolls the pane's history in tmux copy-mode instead of
 	// being translated to arrow keys by the outer terminal's alternate-scroll
 	// (Issue #412, Fix A). Session-scoped — agent sessions only, never promoted to
 	// global. Best-effort: a failed apply must never abort session creation.
@@ -731,6 +743,11 @@ func (m *Manager) buildStartupCommand() string {
 			exports += fmt.Sprintf(" AF_HOST_MOUNT=%s", shellQuote(m.c.BuildHost.MountPath))
 		}
 	}
+	// After the profile families, so a profile naming either key cannot win the shell's
+	// last-assignment rule.
+	exports += fmt.Sprintf(" %s=%s %s=''", envDisableAltScreen, shellQuote("1"), envSessionKind)
+	effective[envDisableAltScreen] = true
+	effective[envSessionKind] = true
 	// Integration env (design K9) follows every af-owned family, and a key one of them already
 	// emitted is skipped so an integration can never redirect model or telemetry traffic. An af
 	// launch key is skipped by membership even when af emitted none, because most of them sit

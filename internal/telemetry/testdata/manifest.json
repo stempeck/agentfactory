@@ -161,6 +161,18 @@
       "note": "af telemetry report --json golden: zero rows and non-zero stats together, so a log whose every line is corrupt is never reported as 'no records yet'."
     },
     {
+      "file": "telemetry-dto/report-cost.json",
+      "verdict": "not-otlp",
+      "provenance": "synthetic",
+      "note": "af telemetry report --json golden (#780 Phase 3, RL-102): committed cells covering every cost.state, a model with no rate, a gateway session, an improvement run line, an unattributed line and a grading split over two cells (grader_runs null), written by hand from the seed in internal/cmd/telemetry_goldens_test.go and the rulings; its values were then regenerated from the emitter on that seed."
+    },
+    {
+      "file": "telemetry-dto/report-requests.json",
+      "verdict": "not-otlp",
+      "provenance": "synthetic",
+      "note": "af telemetry report --json --instance r-1 --requests golden (#780 Phase 3, RL-106): one finished run whose step holds two pane requests and a sub-agent request, so requests[] carries rows. Generated from the emitter on its seed in internal/cmd/telemetry_goldens_test.go. See telemetry-dto/README.md."
+    },
+    {
       "file": "telemetry-dto/usage-ok.json",
       "verdict": "not-otlp",
       "provenance": "synthetic",
@@ -255,6 +267,18 @@
       "verdict": "not-otlp",
       "provenance": "captured-backend",
       "note": "fable-implement Step 1/#329 Phase 6b: GET <endpoint>/streams/default/schema?type=logs -> HTTP 200, captured live 2026-07-28 against this factory's own pinned backend. 74 real fields; independently reconfirms input_tokens/output_tokens/af_overhead are absent (E-4). Feeds tokensViewLogsPlaneColumns()'s pre-flight fixture and the step-6b evidence-completeness interlock (internal/cmd/telemetry_where_test.go)."
+    },
+    {
+      "file": "pre-upgrade-store/report-before.json",
+      "verdict": "not-otlp",
+      "provenance": "synthetic",
+      "note": "#780 RL-108: af telemetry report --json from the deff10ee binary over pre-upgrade-store/steps. See pre-upgrade-store/README.md."
+    },
+    {
+      "file": "pre-upgrade-store/decisions-before.json",
+      "verdict": "not-otlp",
+      "provenance": "synthetic",
+      "note": "#780 RL-108: {band, compare} --json from the deff10ee binary over pre-upgrade-store/steps. See pre-upgrade-store/README.md."
     }
   ]
 }

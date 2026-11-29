@@ -38,7 +38,7 @@ findings into neutral descriptions of state.
 | Situation | Action |
 |-----------|--------|
 | A reconciliation row still shows a gap after re-investigating | Do NOT wait for a reply — mail Supervisor a non-blocking notice, record it under Open Questions in the draft, and proceed with the best available theory |
-| Investigation surfaces an adjacent problem | Include it by default; if excluded, record the exclusion and reason under Scope Decisions in the draft rather than dropping it silently |
+| Investigation surfaces a finding beyond the report | Sort it by the Objective: if the Objective cannot be achieved while it is left as it is, it belongs in the issue; otherwise record it under Scope Decisions as not included rather than dropping it silently |
 | A validate-draft checklist item is not "none" | Fix the draft now and re-run the checklist — do not post with an unresolved item |
 | Tests fail on main | Judgment call per the Scotty Principle table — fix, file, or proceed per severity |
 | Context filling up | Use af handoff to cycle to a fresh session |
@@ -103,7 +103,7 @@ The bead is your source of truth. It may provide the problem in one of three for
 - **Existing GitHub issue URL**: The bead contains a URL (e.g.,
   `https://github.com/org/repo/issues/123`). Fetch it via
   `gh api repos/<org>/<repo>/issues/<number>` (body + comments) — your write-up
-  is posted as a COMMENT on this issue in phase-6-post, not a new issue.
+  replaces this issue's body in phase-6-post. It is never posted as a comment.
 
 Whichever form, capture the full problem statement — this is what
 phase-1-understand-problem investigates.
@@ -287,6 +287,11 @@ full body and comments in load-context via `gh api`. Re-read it carefully.
 **2. Read the problem description carefully** — note the exact symptoms, what was
 expected, and what actually happened. Do not paraphrase away specifics.
 
+**3. Record every decision the problem source already states** — success criteria it
+gives, anything it rules in or out — as verbatim quotes in
+`todos/github-issue/decisions.md`, or the word "none". They stand:
+phase-3-reconcile-findings applies them and never overrides one.
+
 **Examine all attached artifacts.** Screenshots, pasted logs, email contents, and
 configuration screenshots often carry more signal than the codebase itself. These
 are first-class evidence, not supplementary detail.
@@ -301,7 +306,7 @@ are first-class evidence, not supplementary detail.
 contain the diagnosis.
 
 **Exit criteria:** The problem as reported is fully understood, including every
-detail visible in attached artifacts."""
+detail visible in attached artifacts; `todos/github-issue/decisions.md` exists."""
 
 [[steps]]
 id = "phase-2-investigate-codebase"
@@ -324,6 +329,9 @@ The investigation must produce:
 - **Contextual gotchas**: Things that aren't broken but are relevant — orphan
   fields, naming mismatches, environment differences (staging vs prod), format
   differences (stored codes vs display labels), etc.
+- **Outcome consumers**: every person, agent, command, screen, dashboard, document,
+  formula, or hook that reads or acts on the affected data or capability, each with
+  file:line — found by searching for every reader, not only where it breaks
 
 Save the findings to `todos/github-issue/investigation.md` — phase-3-reconcile-findings
 and phase-4-draft-issue both consume this file.
@@ -354,6 +362,37 @@ explains it:
 is right and the investigation is incomplete.** Re-run phase-2-investigate-codebase
 with a narrower, more targeted Explore prompt before continuing.
 
+**Trace the purpose, then size the Objective.** Name the purpose the reported problem
+threatens, quoted from its source. A failed check, a broken command, an error, or a proof
+that could not pass is evidence that a purpose is not being met — it is not the purpose.
+Trace up to what established the broken capability: run
+`git log --diff-filter=A --format='%h %s' -- <a primary affected file>`, open the design
+document, issue, or ADR that commit names, and quote its stated purpose. If nothing
+established it, quote the bead's problem source. Then answer in writing: if exactly the
+reported problem were fixed and nothing else, would its cause be gone? If not, the draft's
+problem statement names the cause.
+
+Write the issue's Objective as one step, not the end state. The purpose often states a
+whole program; an issue whose Objective is that purpose asks an agent to build all of it
+at once, because the key results must achieve the whole Objective. The Objective is the
+smallest step toward the purpose that removes the cause, within what the bead's problem
+source describes. The quoted purpose is the Objective's `source:`; record under
+`## Scope Decisions` what of the purpose this step leaves to later issues.
+
+**Map the outcome's reach.** Every outcome consumer from phase-2-investigate-codebase
+gets one row:
+
+| Consumer | Surface (file:line) | What they need from the outcome | Key result, or "not needed: <reason>" |
+|---|---|---|---|
+
+Fill the last column when the key results are written in phase-4-draft-issue. A consumer
+with no key result and no reason was not considered: either it needs this issue's outcome,
+and a key result measures what it needs, or it does not, and the row says why (for example
+"not needed: a later step toward the purpose", or a decision from
+`todos/github-issue/decisions.md`, quoted). Every key result must appear in at least one
+row — a key result no consumer needs is not needed. The table goes into the draft as
+`### Reach`.
+
 **Non-stalling gap handling (this agent runs unattended — it must NEVER wait for a
 human reply):**
 
@@ -366,21 +405,36 @@ reply and do NOT block or stall the formula on it. Instead:
 3. Proceed with the best available theory for that row rather than halting the
    formula.
 
-**Adjacent findings (non-stalling scoping decision):**
+**Sort every finding beyond the report by the Objective (non-stalling):**
 
-Adjacent findings expand the deliverable **by default**. If the investigation
-surfaced problems beyond the reported one, include them in the write-up. Do NOT
-wait for a reply to decide whether to scope one out — an unattended agent cannot
-block on that. Instead:
-- Default: include the adjacent finding.
-- If you judge an adjacent finding should be excluded (e.g., clearly out of scope,
-  a separate unrelated system), you may exclude it, but you MUST record the
-  exclusion and your reasoning under a `## Scope Decisions` heading you will carry
-  into the draft — never drop a finding silently.
+Give a row to every defect, gap, or mismatch in `todos/github-issue/investigation.md` that
+the symptom table does not use — a deeper root, an incident's actual mechanism, a defect
+that only shares a file, screen, or data with the reported problem. One with no row was
+not considered:
+
+| Finding beyond the report | Can the Objective be achieved while this is left exactly as it is? (yes/no + why) |
+|---|---|
+
+- **No** — it is the cause, or it stands between a consumer and the Objective, so it
+  belongs to this issue: the draft's problem statement names it and a key result measures
+  it. Do not split, defer, or narrow it yourself. If a decision in
+  `todos/github-issue/decisions.md` excludes it, that decision and the Objective conflict.
+  Do NOT wait for a reply: keep the decision, send the same non-blocking notice as for a
+  gap (naming the finding and what stays broken), and record the conflict under a
+  `## Scope Decisions` heading you will carry into the draft.
+- **Yes** — it is not this issue's. It gets no key result: widening the issue to cover it
+  is scope creep, and so is proposing to change behavior the problem source did not ask to
+  change. Record it under `## Scope Decisions` as not included, with its "why" — never
+  drop a finding silently. Mention it under Additional Context only when the implementer
+  needs it to deliver this issue.
 
 **Exit criteria:** Every reported symptom is mapped to a finding or an explicit,
-mailed, and drafted-visible Open Question; every adjacent finding is either
-included or has a recorded Scope Decision. Save the reconciliation table, Open
+mailed, and drafted-visible Open Question; every finding beyond the report has a sort
+row, and every "yes" row and every conflict has a recorded Scope Decision; the purpose is
+quoted with its source, the
+fix-exactly-this answer is written, and the Objective is stated as one step with what it
+leaves recorded; every outcome consumer has a Reach row. Save the reconciliation table,
+the purpose with its source, that answer, the Objective, the sort, the Reach table, Open
 Questions, and Scope Decisions to `todos/github-issue/reconciliation.md` for
 phase-4-draft-issue to consume."""
 
@@ -393,13 +447,19 @@ Draft the body locally to `todos/github-issue/draft.md`. Do NOT post yet —
 phase-5-validate-draft validates the draft and phase-6-post posts it.
 
 **If a GitHub issue already exists** (the bead's problem source was a GitHub issue
-URL): the draft is posted as a comment in phase-6-post.
+URL): the draft replaces that issue's body in phase-6-post. Carry every still-accurate
+fact from the current body into the draft — GitHub keeps the replaced body in the
+issue's edit history, and nothing reads it there.
 **If no GitHub issue exists** (the bead's problem source was inline text or a
 file): the draft becomes the body of a new issue in phase-6-post.
 
 Structure:
 
 ```markdown
+## Objective
+
+[One sentence: the outcome this issue delivers, and for whom — the one step written in phase-3-reconcile-findings; no mechanism, file, or command] — source: "[the purpose quoted in phase-3-reconcile-findings, verbatim]" ([issue number, URL, or file path it comes from, without backticks])
+
 ## Investigation Notes
 
 [1-2 sentence summary of what's happening and where the break occurs]
@@ -419,9 +479,14 @@ Structure:
 
 ### Acceptance Criteria
 
-- [Observable behavior that defines "done"]
-- [Edge cases or existing behavior that must be preserved]
-- [Test coverage expectations]
+- **KR-1** — [metric]: [target number]. Measured against: [the ground truth, which the fix cannot change]. Scope: [the whole population, e.g. 100% of X].
+- **KR-2** — [...]
+
+### Reach
+
+| Consumer | Surface (file:line) | What they need from the outcome | Key result |
+|---|---|---|---|
+| [row from phase-3-reconcile-findings] | [...] | [...] | [KR-n, or "not needed: <reason>"] |
 
 ### Open Questions
 
@@ -430,20 +495,88 @@ if there were none]
 
 ### Scope Decisions
 
-[Any adjacent-finding include/exclude decisions recorded in
-phase-3-reconcile-findings — omit this section entirely if every adjacent finding
-was included with no exclusions to record]
+[What of the purpose this issue leaves to later issues, every finding sorted "yes" in
+phase-3-reconcile-findings as not included with its why, and every conflict with a stated
+decision — omit this section entirely if there is nothing to record]
 ```
 
 **Writing guidelines:**
 - Every file mentioned must be a real path confirmed by phase-2-investigate-codebase
-- Acceptance criteria must be testable statements, not implementation steps
+- Each acceptance criterion is a key result on one line: a measured outcome with a target
+  number, a ground truth the fix cannot change, and a scope. A key result
+  never names the current system's internal files, functions, or states; it names a
+  surface (a screen, a command, a document) only when a Reach row shows someone reads the
+  outcome there. It never offers a way to be done without the outcome; removing the surface
+  a consumer reads is such a way, so a key result about a surface holds only while the
+  consumer still reads the outcome there. Behavior that must be preserved is a key result
+  too (e.g. "0 regressions in ...").
 - Do NOT prescribe a fix — you are drawing the map, not writing the solution.
   Never say "add this line to this file" or name a specific function/flag/command
   substitution as "the correct" / "the equivalent" fix.
 
+**Key-result check.** Write the check once, run it against the draft, then fix the draft
+and re-run until it prints `KR FORM: PASS`:
+```bash
+mkdir -p todos/github-issue
+cat > todos/github-issue/check-kr.sh <<'CHECK'
+D=todos/github-issue/draft.md; fail=0
+src=$(sed -n '/^## Objective/,/^#/p' "$D" | sed '1d' | grep -v '^#')
+obj=$(printf '%s\\n' "$src" | sed -E 's/"[^"]*"//g')
+ac=$(sed -n '/^### Acceptance Criteria/,/^#/p' "$D" | sed '1d' | grep -v '^#')
+[ -n "$(printf '%s' "$obj" | tr -d '[:space:]')" ] || { echo "FAIL: no Objective"; fail=1; }
+printf '%s\\n' "$src" | grep -qE 'source: *"[^"]{8,}" *\\(.+\\)' || { echo 'FAIL: the Objective does not quote its source as: source: "..." (where)'; fail=1; }
+if printf '%s\\n%s\\n' "$obj" "$ac" | grep -n '`'; then echo "FAIL: the lines above name an artifact"; fail=1; fi
+if printf '%s\\n%s\\n' "$obj" "$ac" | grep -inE 'degrad|best[- ]effort|where possible|if possible|if available|when available|unavailable|or document|documents? (explicitly )?why|honest(ly)? (classified )?state|fallback'; then echo "FAIL: the lines above allow done without the outcome"; fail=1; fi
+n=0
+while IFS= read -r line; do
+  case "$line" in
+    "- **KR-"*)
+      n=$((n + 1)); body=$(printf '%s' "$line" | sed -E 's/^- [*][*]KR-[0-9]+[*][*]//')
+      printf '%s' "$body" | grep -q '[0-9]' || { echo "FAIL: no target number: $line"; fail=1; }
+      for f in 'Measured against:' 'Scope:'; do
+        printf '%s' "$body" | grep -qF "$f" || { echo "FAIL: missing '$f': $line"; fail=1; }
+      done ;;
+    "- "* | "* "*) echo "FAIL: not a key result: $line"; fail=1 ;;
+  esac
+done < <(printf '%s\\n' "$ac")
+[ "$n" -ge 1 ] || { echo "FAIL: no key results"; fail=1; }
+reach=$(sed -n '/^### Reach/,/^#/p' "$D" | sed '1d' | grep -v '^#' | grep '^|' | grep -vE '^\\|[-: |]+\\|$' | sed '1d')
+krs=$(printf '%s\\n' "$ac" | grep -oE '^- [*][*]KR-[0-9]+' | grep -oE 'KR-[0-9]+')
+[ -n "$reach" ] || { echo "FAIL: no Reach rows"; fail=1; }
+while IFS= read -r row; do
+  [ -n "$row" ] || continue
+  last=$(printf '%s' "$row" | sed -E 's/\\|[[:space:]]*$//; s/.*\\|//')
+  case "$last" in
+    *"not needed:"*) ;;
+    *KR-[0-9]*) for k in $(printf '%s' "$last" | grep -oE 'KR-[0-9]+'); do printf '%s\\n' "$krs" | grep -qx "$k" || { echo "FAIL: Reach cites $k, which is not a key result: $row"; fail=1; }; done ;;
+    *) echo "FAIL: consumer with no key result and no reason: $row"; fail=1 ;;
+  esac
+done < <(printf '%s\\n' "$reach")
+for k in $krs; do printf '%s\\n' "$reach" | grep -qE "$k([^0-9]|\\$)" || { echo "FAIL: $k serves no consumer in Reach"; fail=1; }; done
+if [ "$fail" = 0 ]; then echo "KR FORM: PASS"; else echo "KR FORM: FAIL"; exit 1; fi
+CHECK
+bash todos/github-issue/check-kr.sh
+```
+
+The check covers form only. The key results must be the measurables the Objective cannot
+be achieved without, and that together achieve it. Write all three answers to
+`todos/github-issue/kr-review.md`:
+- **Necessity**, for each key result, quoted: can the Objective be achieved while this
+  key result is not met? The answer must be "no", with the reason. A "yes" means the key
+  result is not needed — remove it, or rewrite it until the Objective depends on it.
+- **Sufficiency**, for the whole set: if every key result is met, is the Objective
+  achieved for every consumer in Reach? The answer must be "yes", with the reason. A "no" means a measurable is
+  missing — name what the Objective still lacks and add the key result that measures it.
+- **Sort**, for each row of the sort in `todos/github-issue/reconciliation.md`: for a "no"
+  row, quote the draft sentence that names it and its key result. For a "yes" row, confirm
+  no key result measures it and every key result can be met while it is left as it is; if
+  one cannot, the row is a "no" — fix the draft.
+Re-run the check after any rewrite.
+
 **Exit criteria:** `todos/github-issue/draft.md` exists with the full structure
-above populated from phase-2 and phase-3 findings."""
+above populated from phase-2 and phase-3 findings; `bash todos/github-issue/check-kr.sh`
+prints `KR FORM: PASS`; `todos/github-issue/kr-review.md` answers every necessity
+question "no" and the sufficiency question "yes", and covers every sort row."""
 
 [[steps]]
 id = "phase-5-validate-draft"
@@ -457,8 +590,8 @@ reading every section of the draft.
 
 1. **Scope constraints** — Does the draft constrain the scope of the fix (e.g., "no
    changes to X", "read-only on Y", "cleanup only", "no new features")? Quote every
-   such constraint. For each: did the bead's problem source state this, or did you
-   add it? If you added it, remove it.
+   such constraint. For each: is it a decision in `todos/github-issue/decisions.md`, or
+   did you add it? If you added it, remove it.
 2. **Prescribed mechanisms** — Does the draft name a specific function, flag, file
    path, command substitution, variable, or implementation approach as "the
    correct" / "the right" / "the equivalent" / "the substitute"? Quote each. Remove
@@ -487,11 +620,16 @@ id = "phase-6-post"
 title = "Phase 6: Post"
 needs = ["phase-5-validate-draft"]
 description = """
-Post `todos/github-issue/draft.md` now that phase-5-validate-draft has passed.
-
-**Existing issue comment** (bead's problem source was a GitHub issue URL):
+Post `todos/github-issue/draft.md` now that phase-5-validate-draft has passed. Run the
+key-result check first; a FAIL stops here and returns to phase-4-draft-issue:
 ```bash
-gh api repos/{owner}/{repo}/issues/{number}/comments -X POST -f body="$(cat todos/github-issue/draft.md)"
+bash todos/github-issue/check-kr.sh || exit 1
+```
+
+**Existing issue** (bead's problem source was a GitHub issue URL): replace its body, and
+add `-f title="<title>"` when the title no longer states the problem:
+```bash
+gh api repos/{owner}/{repo}/issues/{number} -X PATCH -F body=@todos/github-issue/draft.md
 ```
 
 **New issue** (bead's problem source was inline text or a file):
@@ -499,9 +637,9 @@ gh api repos/{owner}/{repo}/issues/{number}/comments -X POST -f body="$(cat todo
 gh api repos/{owner}/{repo}/issues -X POST -f title="<title>" -f body="$(cat todos/github-issue/draft.md)"
 ```
 
-Record the resulting issue URL (or comment URL) — prepare-for-review needs it.
+Record the issue URL — prepare-for-review needs it.
 
-**Exit criteria:** The draft is posted; the issue/comment URL is recorded."""
+**Exit criteria:** The draft is the issue's body; the issue URL is recorded."""
 
 [[steps]]
 id = "phase-7-bead-dispatch"
@@ -658,7 +796,7 @@ rm -rf todos/github-issue/
 ```
 
 The github-issue formula produces no other file artifacts — the work product is a
-GitHub issue (or comment) posted via `gh api`. Verify no accidental files were left
+GitHub issue body written via `gh api`. Verify no accidental files were left
 behind.
 
 **1. Check for uncommitted changes:**
@@ -719,7 +857,7 @@ af bead show {{issue}}
 
 **2. Add completion notes:**
 ```bash
-af bead update {{issue}} --notes "Posted: <new issue URL or comment URL from phase-6-post>
+af bead update {{issue}} --notes "Posted: <issue URL from phase-6-post>
 Symptom coverage: <N of N reported symptoms mapped to findings>
 Open Questions recorded: <count, or 'none'>
 Scope Decisions recorded: <count, or 'none'>
@@ -733,8 +871,8 @@ id = "submit-and-exit"
 title = "Submit and exit"
 needs = ["prepare-for-review"]
 description = """
-Signal completion. This formula's work product is a posted GitHub issue or
-comment, not a code PR — so this step focuses on signaling done.
+Signal completion. This formula's work product is a GitHub issue body, not a
+code PR — so this step focuses on signaling done.
 
 **1. Create a PR (only if commits exist on the branch):**
 ```bash
@@ -756,11 +894,11 @@ This closes the current formula step. When all steps are complete, it:
 
 **Ephemeral Agent Model:**
 Once you signal completion, you're done. The Supervisor will:
-1. Review the posted issue/comment (and any PR, if one was created)
+1. Review the issue (and any PR, if one was created)
 2. Close your assignment after review
 
 **3. You're done:**
-Your work is submitted — the issue/comment is posted to GitHub.
+Your work is submitted — the issue is written to GitHub.
 
 If you have context remaining, you may:
 - Pick up new work from `af prime`

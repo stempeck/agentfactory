@@ -158,7 +158,7 @@ func TestTheLearnedDigestOutlivesTheRecords(t *testing.T) {
 
 		seedClosedRun(t, dir(fx), fx.agent, "design-v7", "P2", 20)
 		stderr := captureStderr(t, func() {
-			updateLearnedDigest(fx.root, telemetry.StepEvent{Formula: "design-v7", TS: "2026-08-30T09:30:00.000Z"})
+			updateLearnedDigest(fx.root, telemetry.StepEvent{Formula: "design-v7", TS: "2026-08-30T09:30:00.000Z"}, nil)
 		})
 		if stderr != "" {
 			t.Errorf("the close warned: %s", stderr)
@@ -323,7 +323,7 @@ func TestDoneUpdatesTheLearnedDigest(t *testing.T) {
 		seedClosedRun(t, config.TelemetryDir(fx.root), fx.agent, "design-v7", "P1", 5)
 
 		stderr := captureStderr(t, func() {
-			updateLearnedDigest(fx.root, telemetry.StepEvent{TS: "2026-08-30T09:15:00.000Z"})
+			updateLearnedDigest(fx.root, telemetry.StepEvent{TS: "2026-08-30T09:15:00.000Z"}, nil)
 		})
 		if stderr != "" {
 			t.Errorf("a nameless record produced output: %s", stderr)
@@ -376,7 +376,7 @@ func TestDoneUpdatesTheLearnedDigest(t *testing.T) {
 		gateOn(t, fx.root)
 
 		stderr := captureStderr(t, func() {
-			updateLearnedDigest(fx.root, telemetry.StepEvent{Formula: "../escape", TS: "2026-08-30T09:15:00.000Z"})
+			updateLearnedDigest(fx.root, telemetry.StepEvent{Formula: "../escape", TS: "2026-08-30T09:15:00.000Z"}, nil)
 		})
 		if !strings.Contains(stderr, "cannot name a digest file") {
 			t.Errorf("an unfileable formula name was skipped silently:\n%s", stderr)

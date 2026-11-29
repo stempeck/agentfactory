@@ -38,7 +38,7 @@ Codex CLI session is already authenticated.
 The normal bootstrap runs first; the gateway setup runs last, is idempotent, and
 can be rerun anytime. It:
 
-- installs `litellm[proxy]==1.93.2` and its whole dependency closure from the
+- installs `litellm[proxy]==1.111.0` and its whole dependency closure from the
   hash lock `py/litellm-requirements.txt` (`--require-hashes --only-binary :all:`,
   so a tampered or source-only package fails the install instead of building).
   A recreated container loses pip installs — rerun the flag after recreating.
@@ -171,12 +171,13 @@ a subscription-mode seed has no `openai/` lane configured to fall back to.
   admission pool across two unrelated upstream capacities. Run a second gateway
   on a different port if you need both at once.
 - **`.agentfactory/af_codex_compat.py` is af's, not yours.** Claude Code sends
-  its system prompt as an array of text blocks. LiteLLM forwards that to the
-  Codex backend as a system-role item, and the backend rejects it with
-  `System messages are not allowed` (BerriAI/litellm#21420, closed not
-  planned) — every turn, so an unhooked subscription gateway serves no session
-  at all. The hook flattens the array to a string before translation, which
-  LiteLLM already folds into Responses `instructions`. The subscription yaml
+  its system prompt as an array of text blocks. Unhooked, LiteLLM sends that
+  array to the Codex backend as a separate `developer`-role input item instead
+  of Responses `instructions`. The hook flattens the array to a string before
+  translation, which LiteLLM folds into `instructions`. It exists because the
+  backend rejects system-role items with `System messages are not allowed`
+  (BerriAI/litellm#21420, closed not planned), and earlier LiteLLM releases sent
+  the array that way. The subscription yaml
   names it under `litellm_settings.callbacks`, LiteLLM resolves it relative to
   the yaml's directory, and every bootstrap rewrites the file. Drop the
   `callbacks:` line only when `af config models check codex-subscription
@@ -184,11 +185,12 @@ a subscription-mode seed has no `openai/` lane configured to fall back to.
 - **Never run the gateway with `--detailed_debug` in subscription mode.** It logs
   the request headers LiteLLM builds for the upstream call, including the bearer
   token.
-- **A device-code banner in the gateway pane means the imported session is
-  dead — do not complete that login.** LiteLLM falls back to its own device-code
-  flow when the imported credential is invalid; completing it creates a second,
-  LiteLLM-owned session that drifts from your Codex CLI login. Re-run `af gateway
-  auth import` instead.
+- **`ChatGPT device-code login needs a human and cannot run inside … the LiteLLM
+  proxy` means the gateway could not use or refresh the imported session.** It
+  appears in the `--first` verdict, in a session's API error and in the gateway
+  pane. Do not run the login that message suggests: it creates a second,
+  LiteLLM-owned session that drifts from your Codex CLI login. Run `codex login`,
+  then `af gateway auth import`.
 - **`af config models check <profile> --live` spends real quota** on a
   subscription profile — each class it probes is one real inference against your
   ChatGPT plan, not a free transport check.

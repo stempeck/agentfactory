@@ -3,7 +3,8 @@
 This is the operator runbook for reaching the agentfactory **web console** (`webui`) from your
 laptop browser. The console is an optional binary that lives in this module (`web/cmd/afweb` →
 `webui`); building and installing it is covered in the root [`README.md`](../README.md#web-console-optional).
-This document covers **how you open it** once a factory container is running.
+This document covers **how you open it** once a factory container is running, and how to continue
+interrupted work from the Floor.
 
 The console binds **loopback only** inside the container (`127.0.0.1`) and is **never** exposed to
 the network. The standard way to reach it is a one-command local bridge:
@@ -152,6 +153,25 @@ After you bring the container back with `docker start <container>`:
 docker start af_user_myrepo
 quickdocker.sh user/myrepo --web      # re-bridge; same URL, ready again
 ```
+
+---
+
+## Continuing interrupted work from the Floor
+
+A stopped agent that still has an open formula step shows `Current Step: <step>` on its card and an **Up** button. Up
+starts that one agent, as `af up <agent>` does, and the agent continues from that step. What the factory printed stays on
+the Floor until you dismiss it or start another agent; if the factory refuses the start, it says why.
+
+- After a restart, start interrupted agents from their cards **before** you press **Start Factory** (or **Start the
+  Factory** on an empty Floor). A running dispatcher can later hand a still-stopped agent its work again from the
+  beginning, which also removes that agent's earlier worktree.
+- If the reply says `Created worktree …`, the agent was started in a fresh worktree and does not have the files from any
+  earlier steps. This happens, for example, to an agent that was working inside another agent's worktree.
+- If the reply warns `open formula instances — cannot auto-resume; resolve manually`, the agent has several open
+  formula instances and was started without its step. Stop it with **Down**, resolve them as the warning says, and
+  start it again.
+- An agent started with Up keeps its session when its formula completes. Stop it with **Down** so it can take new work.
+- After upgrading the console, reload the Floor page: a page opened before the upgrade keeps the old cards.
 
 ---
 

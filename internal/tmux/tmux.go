@@ -43,6 +43,9 @@ func IsInsideTmux(tmuxEnv string) bool {
 // any destructive op against a production identity (see guardOp).
 type Tmux struct {
 	guard bool
+	// sleep stands in for time.Sleep at the chokepoints' fixed delays, so a unit test can record
+	// them instead of paying them. Nil, as NewTmux leaves it, keeps real time.
+	sleep func(time.Duration)
 }
 
 // NewTmux creates a new Tmux wrapper. The guard flag is taken from the
@@ -50,6 +53,14 @@ type Tmux struct {
 // so this single constructor chokepoint guards every construction site at once.
 func NewTmux() *Tmux {
 	return &Tmux{guard: guardMode}
+}
+
+func (t *Tmux) pause(d time.Duration) {
+	if t.sleep != nil {
+		t.sleep(d)
+		return
+	}
+	time.Sleep(d)
 }
 
 // productionRealOps counts real tmux subprocess execs against production-identity
@@ -392,7 +403,7 @@ func (t *Tmux) SendKeysDebounced(session, keys string, debounceMillis int) error
 		return err
 	}
 	if debounceMillis > 0 {
-		time.Sleep(time.Duration(debounceMillis) * time.Millisecond)
+		t.pause(time.Duration(debounceMillis) * time.Millisecond)
 	}
 	_, err := t.run("send-keys", "-t", session, "Enter")
 	return err
@@ -403,6 +414,9 @@ func (t *Tmux) SendKeysRaw(session, keys string) error {
 	if t.guardOp("send-keys", session) {
 		return nil
 	}
+	// Copy-mode consumes a non -X key as a mode command, so Stop's C-c would cancel the
+	// scroll-back instead of interrupting the process.
+	_ = t.exitCopyMode(session)
 	_, err := t.run("send-keys", "-t", session, keys)
 	return err
 }
@@ -412,7 +426,7 @@ func (t *Tmux) SendKeysDelayed(session, keys string, delayMs int) error {
 	if t.guardOp("send-keys", session) {
 		return nil
 	}
-	time.Sleep(time.Duration(delayMs) * time.Millisecond)
+	t.pause(time.Duration(delayMs) * time.Millisecond)
 	return t.SendKeys(session, keys)
 }
 
@@ -427,12 +441,12 @@ func (t *Tmux) NudgeSession(session, message string) error {
 		return err
 	}
 
-	time.Sleep(500 * time.Millisecond)
+	t.pause(500 * time.Millisecond)
 
 	var lastErr error
 	for attempt := 0; attempt < 3; attempt++ {
 		if attempt > 0 {
-			time.Sleep(200 * time.Millisecond)
+			t.pause(200 * time.Millisecond)
 		}
 		if _, err := t.run("send-keys", "-t", session, "Enter"); err != nil {
 			lastErr = err
@@ -741,7 +755,7 @@ func (t *Tmux) WaitForCommand(session string, excludeCommands []string, timeout 
 
 // AcceptBypassPermissionsWarning dismisses the Claude Code bypass permissions warning.
 func (t *Tmux) AcceptBypassPermissionsWarning(session string) error {
-	time.Sleep(5 * time.Second)
+	t.pause(5 * time.Second)
 
 	// Best-effort: drop a latched pane out of copy-mode so the Down/Enter below
 	// reach the warning dialog. The helper self-guards, so it is safe even though
@@ -761,7 +775,7 @@ func (t *Tmux) AcceptBypassPermissionsWarning(session string) error {
 		return err
 	}
 
-	time.Sleep(200 * time.Millisecond)
+	t.pause(200 * time.Millisecond)
 
 	if _, err := t.run("send-keys", "-t", session, "Enter"); err != nil {
 		return err

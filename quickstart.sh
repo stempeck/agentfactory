@@ -58,12 +58,11 @@ CONVERGE_FAILURES=""
 CONVERGE_ROWS=""
 APT_CHANGED=0
 PYTHON_CHANGED=0
-WEBUI_REBUILT=0
 NODE_APT_ERROR=""
 RUN_AT=""
 WITH_LITELLM=false
 LITELLM_AUTH_MODE=""
-LITELLM_VERSION="1.93.2"
+LITELLM_VERSION="1.111.0"
 LITELLM_PORT=4000
 CODEX_LOGIN_TIMEOUT=900
 
@@ -85,9 +84,9 @@ OPENOBSERVE_BIN="$HOME/.local/bin/openobserve"
 # a bump is a reviewed edit here and in internal/cmd/quickstart_pins_test.go, never a runtime input.
 NODE_MAJOR="22"
 NODE_APT_VERSION="22.23.5-1nodesource1"
-GH_VERSION="2.103.2"
-GH_SHA256_ARM64="4c3e99a50bd8b181a3fe9d69b25dd978bac768148d88f01507c6b4d1ef61a443"
-GH_SHA256_AMD64="62ccf747115ddc61237efffdde66a3c8f70ba249433dc64f70801089b59c59c8"
+GH_VERSION="2.106.0"
+GH_SHA256_ARM64="5e8a0c51e1a8345f36bd0b8bb88604b6a5388df16f3ab3e3b9b6d794fa223a67"
+GH_SHA256_AMD64="a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033"
 GO_TOOLCHAIN_VERSION="go1.27.4"
 GO_SHA256_ARM64="3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92"
 GO_SHA256_AMD64="7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840"
@@ -1146,7 +1145,10 @@ install_af() {
     make sync-skills
     make build
     mkdir -p "$HOME/.local/bin"
-    cp "$SCRIPT_DIR/af" "$HOME/.local/bin/af"
+    # Linux refuses to overwrite a running executable (ETXTBSY), and an agent or the watchdog may be
+    # running af; a rename swaps the inode under them instead.
+    install -m 0755 "$SCRIPT_DIR/af" "$HOME/.local/bin/.af.new.$$"
+    mv -f "$HOME/.local/bin/.af.new.$$" "$HOME/.local/bin/af"
 
     # Build + install the optional web console (separate web/ module: web/go.mod) so the phase-5
     # launch guard's [ -x "$HOME/.local/bin/webui" ] test is true and the console actually starts.
@@ -1156,12 +1158,11 @@ install_af() {
     # new af, so that failure is ledgered (D-46). `make build-webui` builds ./webui into the repo
     # root but does NOT install it, so build fresh (avoids installing a stale copy left by a prior
     # branch) THEN install. CWD is still "$SCRIPT_DIR" here (set above), where build-webui's -o
-    # ../webui lands; `install -m 0755` is a deliberate deviation from the adjacent `cp af` — it sets
-    # the exec bit the guard gates on in a single step.
+    # ../webui lands; `install -m 0755` sets the exec bit the guard gates on and writes a new inode,
+    # so it replaces a running console's binary rather than failing on it.
     if [ -x "$HOME/.local/bin/webui" ]; then
         if make build-webui && [ -f webui ]; then
             install -m 0755 webui "$HOME/.local/bin/webui"
-            WEBUI_REBUILT=1
             log_info "Rebuilt webui at ~/.local/bin/webui"
         else
             log_error "build-webui failed; the installed web console keeps its old build"
@@ -2002,7 +2003,8 @@ configure_login_init() {
         echo "# bash --login (container PID 1 on docker start) reads ~/.bash_profile, NOT ~/.bashrc,"
         echo "# so the optional web console is relaunched here on every restart (AC-2). AF_ROOT is"
         echo "# PINNED because a login shell starts at \$HOME, not the repo (Phase-4 / Gap 8)."
-        echo "# Idempotent: webui's rendezvous.Ensure no-ops if a healthy server is already up."
+        echo "# A launch replaces a console running an older build; otherwise webui declines and the"
+        echo "# running console keeps serving."
         echo "[ -f \"\$HOME/.bashrc\" ] && . \"\$HOME/.bashrc\""
         echo "if [ -x \"\$HOME/.local/bin/webui\" ]; then"
         echo "    AF_ROOT=\"\${AF_ROOT:-$factory_root}\" nohup \"\$HOME/.local/bin/webui\" >/tmp/webui.log 2>&1 &"
@@ -2076,11 +2078,12 @@ _ensure_mode_yaml() {
 # to the yaml. Rewritten on every bootstrap — it is af's, never the operator's — and a changed body
 # stops the running gateway so _reconcile_gateway relaunches it with the new hook loaded: the
 # launch identity hashes only the yaml, and a gateway serving a stale hook is the stale-proxy class
-# issue #693 removed. Why it exists: the ChatGPT/Codex backend rejects system-role input items
-# ("System messages are not allowed"); LiteLLM folds a STRING system prompt into Responses
-# `instructions` but forwards the block-array system prompt Claude Code sends on every turn as a
-# system-role item (BerriAI/litellm#21420, closed not-planned). Flattening the array to a string
-# before translation is the whole fix. Retire it when `af config models check <profile> --first`
+# issue #693 removed. Why it exists: LiteLLM folds a STRING system prompt into Responses
+# `instructions` but passes the block-array system prompt Claude Code sends on every turn as a
+# separate input item: `developer`-role on the pinned release, system-role on earlier ones, which
+# the ChatGPT/Codex backend rejects ("System messages are not allowed"; BerriAI/litellm#21420,
+# closed not-planned). Flattening the array to a string before translation keeps it in
+# `instructions`. Retire it when `af config models check <profile> --first`
 # passes with the callbacks line removed.
 _write_codex_compat_module() {
     local dir="$1/.agentfactory" target tmp
@@ -2089,11 +2092,12 @@ _write_codex_compat_module() {
     cat > "$tmp" << 'PYEOF'
 """af-owned LiteLLM proxy hook for the ChatGPT-subscription (Codex) route.
 
-Written by quickstart.sh on every bootstrap; edits here are overwritten. The Codex backend
-rejects system-role input items ("System messages are not allowed"). LiteLLM folds a string
-system prompt into Responses `instructions` but forwards a block-array system prompt — what
-Claude Code sends on every turn — as a system-role item. This hook flattens the array into a
-string before LiteLLM translates the request (upstream: BerriAI/litellm#21420).
+Written by quickstart.sh on every bootstrap; edits here are overwritten. LiteLLM folds a string
+system prompt into Responses `instructions` but passes a block-array system prompt — what Claude
+Code sends on every turn — as a separate input item: `developer`-role on the pinned release,
+system-role on earlier ones, which the Codex backend rejects ("System messages are not allowed").
+This hook flattens the array into a string before LiteLLM translates the request, so it reaches
+`instructions` (upstream: BerriAI/litellm#21420).
 """
 from typing import Any, Optional, Union
 
@@ -2294,8 +2298,8 @@ setup_litellm() {
     fi
     _lock_result litellm-lock py/litellm-requirements.txt "$lite_rc" 0 "$lite_report"
     rm -f "$lite_report"
-    log_success "litellm present: $(litellm --version 2>/dev/null | grep -m1 . || echo 'version unknown')"
-    if ! python3 -c 'import litellm.proxy' 2>/dev/null; then
+    log_success "litellm present: $(LITELLM_LOCAL_MODEL_COST_MAP=True litellm --version 2>/dev/null | grep -m1 . || echo 'version unknown')"
+    if ! LITELLM_LOCAL_MODEL_COST_MAP=True python3 -c 'import litellm.proxy' 2>/dev/null; then
         log_error "litellm.proxy failed to import after install — the build appears corrupt"
         exit 1
     fi
@@ -2497,8 +2501,10 @@ model_list:
 
 litellm_settings:
   # af_codex_compat.py sits next to this file and is rewritten by every bootstrap: it flattens
-  # Claude Code's block-array system prompt to a string before translation, because the Codex
-  # backend rejects system-role items ("System messages are not allowed", BerriAI/litellm#21420).
+  # Claude Code's block-array system prompt to a string before translation, so it reaches the Codex
+  # backend as Responses `instructions` rather than as a separate input item (`developer`-role on
+  # the pinned LiteLLM; system-role, which the backend rejects, on earlier releases —
+  # BerriAI/litellm#21420).
   # Drop this line only when `af config models check <profile> --first` passes without it.
   callbacks: af_codex_compat.proxy_handler_instance
   drop_params: true
@@ -2607,7 +2613,7 @@ esac
 # config file is named and hashed identically at every site (BODY-5); a single source makes the
 # name/hash-drift class of bug structurally impossible. sha256sum is a coreutil the image
 # guarantees; openssl is not (BODY-6). grep -m1 . skips litellm --version's leading blank line (T3).
-_gw_litellm_version="$(litellm --version 2>/dev/null | grep -m1 .)"
+_gw_litellm_version="$(LITELLM_LOCAL_MODEL_COST_MAP=True litellm --version 2>/dev/null | grep -m1 .)"
 _gw_config_sha256="$(sha256sum "$_gw_config_file" 2>/dev/null)"
 _gw_config_sha256="${_gw_config_sha256%% *}"
 if [ "$1" = "--identity" ]; then
@@ -2634,7 +2640,7 @@ if [ "$LITELLM_AUTH_MODE" = "api-key" ]; then
         exit 0
     fi
     if tmux new-session -d -s litellm -c "$FACTORY_ROOT" \
-        'OPENAI_API_KEY="$(cat .agentfactory/secrets/openai.key)" LITELLM_MASTER_KEY="$(cat .agentfactory/secrets/litellm.key)" litellm --port '"$LITELLM_PORT"' --config .agentfactory/litellm.yaml'; then
+        'OPENAI_API_KEY="$(cat .agentfactory/secrets/openai.key)" LITELLM_MASTER_KEY="$(cat .agentfactory/secrets/litellm.key)" LITELLM_LOCAL_MODEL_COST_MAP=True env -u DATABASE_URL -u DIRECT_URL -u DATABASE_HOST -u DATABASE_PORT -u DATABASE_USER -u DATABASE_USERNAME -u DATABASE_PASSWORD -u DATABASE_NAME -u DATABASE_SCHEMA -u IAM_TOKEN_DB_AUTH litellm --port '"$LITELLM_PORT"' --config .agentfactory/litellm.yaml'; then
         launched=1
     fi
 elif [ "$LITELLM_AUTH_MODE" = "codex-subscription" ]; then
@@ -2643,7 +2649,7 @@ elif [ "$LITELLM_AUTH_MODE" = "codex-subscription" ]; then
         exit 0
     fi
     if tmux new-session -d -s litellm -c "$FACTORY_ROOT" \
-        'CHATGPT_TOKEN_DIR="'"$FACTORY_ROOT"'/.agentfactory/secrets/chatgpt" CHATGPT_DEFAULT_INSTRUCTIONS="You are a helpful coding assistant." LITELLM_MASTER_KEY="$(cat .agentfactory/secrets/litellm.key)" litellm --port '"$LITELLM_PORT"' --config .agentfactory/litellm.codex-subscription.yaml'; then
+        'CHATGPT_TOKEN_DIR="'"$FACTORY_ROOT"'/.agentfactory/secrets/chatgpt" CHATGPT_DEFAULT_INSTRUCTIONS="You are a helpful coding assistant." LITELLM_MASTER_KEY="$(cat .agentfactory/secrets/litellm.key)" LITELLM_LOCAL_MODEL_COST_MAP=True env -u DATABASE_URL -u DIRECT_URL -u DATABASE_HOST -u DATABASE_PORT -u DATABASE_USER -u DATABASE_USERNAME -u DATABASE_PASSWORD -u DATABASE_NAME -u DATABASE_SCHEMA -u IAM_TOKEN_DB_AUTH litellm --port '"$LITELLM_PORT"' --config .agentfactory/litellm.codex-subscription.yaml'; then
         launched=1
     fi
 fi
@@ -2744,27 +2750,17 @@ EOF
     # it can be extracted via extractShellFunction and stub-harness-tested in isolation instead
     # of needing a stub for setup_litellm()'s entire ~500-line body. `_relogin_attempted` scopes
     # the ladder to at most once per invocation (D6) — "no further login on a second failure."
+    # LiteLLM 1.111.0 refuses its device-code login inside the proxy and writes nothing to the
+    # handle, so the probe's own verdict is the only signal: AUTH, TIMEOUT, or UNEXPECTED carrying
+    # that refusal on the verdict line.
     _first_probe_bootstrap() {
         local profile="$1" relaunch_script="$2"
         local _relogin_attempted=0 _first_out
         if ! _first_out="$(af config models check "$profile" --first 2>&1)"; then
             if [ "$LITELLM_AUTH_MODE" = "codex-subscription" ] && [ "$_relogin_attempted" -eq 0 ] \
-                && printf '%s' "$_first_out" | grep -qE -- '--first → (AUTH|TIMEOUT)'; then
+                && printf '%s' "$_first_out" | grep -qE -- '--first → (AUTH|TIMEOUT)|--first → UNEXPECTED .*ChatGPT device-code login needs a human'; then
                 _relogin_attempted=1
-                log_info "af config models check $profile --first reported an auth verdict; polling for a device-code re-login window"
-                local device_code_requested="" _poll_attempts=0
-                while [ "$_poll_attempts" -lt 10 ]; do
-                    if af gateway auth status --json 2>/dev/null | jq -e '.device_code_requested == true' >/dev/null 2>&1; then
-                        device_code_requested=1
-                        break
-                    fi
-                    _poll_attempts=$((_poll_attempts + 1))
-                    sleep 2
-                done
-                if [ -z "$device_code_requested" ]; then
-                    log_error "af gateway auth status --json never reported device_code_requested after 20s (10 attempts x 2s) — gateway is not authenticated; bootstrap failed"
-                    exit 1
-                fi
+                log_info "af config models check $profile --first did not pass (AUTH, TIMEOUT or the gateway's device-code refusal); re-importing the Codex session once"
                 _ensure_codex_session
                 if ! af gateway auth import; then
                     exit 1
@@ -3373,30 +3369,54 @@ converge_present_components() {
     return 0
 }
 
-# _restart_rebuilt_webui: a running console keeps its old build until it is restarted; the phase-5
-# launch guard below then starts the rebuilt binary.
-_restart_rebuilt_webui() {
-    [ "$WEBUI_REBUILT" = 1 ] || return 0
-    # Under AF_SRC the web console itself is running this bootstrap (Generate All); stopping it
-    # would kill the job mid-run.
-    [ -z "${AF_SRC:-}" ] || return 0
-    local rendezvous="${AF_ROOT:-$PWD}/.runtime/webui_server.json" pid exe waited=0
-    [ -f "$rendezvous" ] || return 0
-    pid="$(jq -r '.pid // empty' "$rendezvous" 2>/dev/null)" || pid=""
-    [ -n "$pid" ] || return 0
-    exe="$(readlink "/proc/$pid/exe" 2>/dev/null)" || exe=""
-    case "$exe" in
-        "$HOME/.local/bin/webui"|"$HOME/.local/bin/webui (deleted)") ;;
-        *) return 0 ;;
-    esac
-    log_info "Restarting the web console (pid $pid) on the rebuilt binary"
-    kill -TERM "$pid" 2>/dev/null || return 0
-    while kill -0 "$pid" 2>/dev/null && [ "$waited" -lt 10 ]; do
-        sleep 1
-        waited=$((waited + 1))
+# _webui_job_active <root>: the console's generate job is running (B2-12). The console declines to be
+# replaced while it runs, so quickstart under that job leaves a waiter to launch the rebuilt binary.
+_webui_job_active() {
+    local state="$1/.runtime/webui_jobs/generate-agents.json" phase pid
+    [ -f "$state" ] || return 1
+    phase="$(sed -n 's/^  "phase": "\([a-z]*\)",*$/\1/p' "$state")"
+    pid="$(sed -n 's/^  "pid": \([0-9]*\),*$/\1/p' "$state")"
+    case "$phase" in install|up) ;; *) return 1 ;; esac
+    [ -n "$pid" ] && [ "$pid" -gt 0 ] && kill -0 "$pid" 2>/dev/null
+}
+
+# _webui_waiter <root>: launches the console once the generate job ends. It runs alone in a detached
+# `bash -c` built from `declare -f`, so it calls no other quickstart function. Between the install
+# child's exit and the `up` phase the state file shows a dead pid (P6:F20), so it fires only after two
+# polls that both see the pid dead and the file unchanged (D31). Change is a content compare: stat's
+# flags differ between GNU and BSD; time is a poll count (360 polls of 5 s, RL-6's 30 min).
+_webui_waiter() {
+    local root="$1" state log prev="" cur phase pid unchanged=0 polls=0
+    state="$root/.runtime/webui_jobs/generate-agents.json"
+    log="$root/.runtime/webui-waiter.log"
+    while [ "$polls" -lt 360 ]; do
+        sleep 5
+        polls=$((polls + 1))
+        cur="$(cat "$state" 2>/dev/null)" || cur=""
+        phase="$(printf '%s\n' "$cur" | sed -n 's/^  "phase": "\([a-z]*\)",*$/\1/p')"
+        pid="$(printf '%s\n' "$cur" | sed -n 's/^  "pid": \([0-9]*\),*$/\1/p')"
+        if [ "$cur" = "$prev" ]; then
+            unchanged=$((unchanged + 1))
+        else
+            unchanged=0
+            prev="$cur"
+        fi
+        case "$phase" in
+            done|failed) ;;
+            *)
+                if [ -n "$pid" ] && [ "$pid" -gt 0 ] && kill -0 "$pid" 2>/dev/null; then unchanged=0; continue; fi
+                [ "$unchanged" -ge 2 ] || continue
+                ;;
+        esac
+        if [ -x "$HOME/.local/bin/webui" ]; then
+            AF_ROOT="$root" nohup "$HOME/.local/bin/webui" >/tmp/webui.log 2>&1 </dev/null &
+            echo "waiter: launched the web console after $polls polls (phase ${phase:-unknown})" >>"$log"
+        else
+            echo "waiter: the job ended after $polls polls but no web console is installed" >>"$log"
+        fi
+        return 0
     done
-    rm -f "$rendezvous"
-    return 0
+    echo "waiter: gave up after $polls polls; the generate job never ended" >>"$log"
 }
 
 # _factory_repo_dir: the factory root configure_factory selects (the first git repo under the
@@ -3598,16 +3618,16 @@ main() {
     configure_factory
     configure_shell
     converge_present_components
-    _restart_rebuilt_webui
     configure_login_init
 
     # Phase 5 (C0): best-effort, IFF-available web console launch — driven from the container
     # bootstrap, NOT from `af up`/up.go, so af-core keeps ZERO UI knowledge (cross-review H-3).
     # Mirrors the watchdog/dispatcher warn-don't-abort posture: when the binary is absent we skip
     # silently and the factory bootstrap proceeds normally; when present we launch it detached and
-    # it owns its own rendezvous + start-lock (.runtime/webui_server.json) so repeated launches are
-    # idempotent. The socket stays loopback (never -p-published; CR-1) — reach it via SSH
-    # local-forward (see README "Web Console").
+    # it owns its own rendezvous + start-lock (.runtime/webui_server.json): a launch replaces a
+    # console running an older build, and otherwise declines, leaving the running one serving. The
+    # socket stays loopback (never -p-published; CR-1) — reach it via SSH local-forward (see README
+    # "Web Console").
     # >>> phase5 webui launch guard >>>
     if [ -x "$HOME/.local/bin/webui" ]; then
         # Export AF_ROOT so the detached webui's served root is deterministic rather than
@@ -3615,31 +3635,50 @@ main() {
         # here first); the persistent login-init relaunch guard (quickdocker*.sh Step 7) pins
         # AF_ROOT to the known repo path instead, since a login shell starts at $HOME.
         AF_ROOT="${AF_ROOT:-$PWD}" nohup "$HOME/.local/bin/webui" >/tmp/webui.log 2>&1 &
-        # Honest status: the detached webui binds its loopback listener and publishes its
-        # rendezvous file (.runtime/webui_server.json) ASYNCHRONOUSLY, so a success log at
-        # spawn time would lie if the bind fails (port conflict) or startup panics. The
-        # rendezvous file is written only AFTER the listener binds — poll for it (bounded)
-        # before claiming success, and downgrade to a warning on timeout.
+        webui_pid=$!
+        # The record already on disk may be the old console's, so only a record naming this child
+        # confirms the launch; a child that exits instead either declined (status 0) or failed.
+        # 40s outlasts a start-lock loser's 30s wait and a replace's 5s stop wait.
         webui_rendezvous="${AF_ROOT:-$PWD}/.runtime/webui_server.json"
-        webui_ready=""
+        webui_outcome=""
         webui_attempts=0
-        while [ "$webui_attempts" -lt 25 ]; do
-            if [ -f "$webui_rendezvous" ]; then
-                webui_ready=1
+        while [ "$webui_attempts" -lt 200 ]; do
+            webui_gone=""
+            kill -0 "$webui_pid" 2>/dev/null || webui_gone=1
+            webui_record_pid="$(sed -n 's/^  "pid": \([0-9]*\),*$/\1/p' "$webui_rendezvous" 2>/dev/null)" || webui_record_pid=""
+            if [ "$webui_record_pid" = "$webui_pid" ]; then
+                webui_outcome=started
+                break
+            fi
+            if [ -n "$webui_gone" ]; then
+                webui_rc=0
+                wait "$webui_pid" || webui_rc=$?
+                if [ "$webui_rc" -eq 0 ]; then webui_outcome=declined; else webui_outcome=failed; fi
                 break
             fi
             webui_attempts=$((webui_attempts + 1))
             sleep 0.2
         done
-        if [ -n "$webui_ready" ]; then
-            log_success "Web UI started (optional)"
-        else
-            log_warn "Web UI launch attempted but did not confirm binding within 5s (see /tmp/webui.log); continuing"
-        fi
+        case "$webui_outcome" in
+            started) log_success "Web UI started (optional)" ;;
+            declined) log_info "Web UI declined: the old console keeps serving (see /tmp/webui.log)" ;;
+            failed) log_warn "Web UI launch failed (see /tmp/webui.log); continuing" ;;
+            *) log_warn "Web UI did not confirm within 40s (see /tmp/webui.log); continuing" ;;
+        esac
     else
         log_info "webui binary not present; skipping optional web UI"
     fi
     # <<< phase5 webui launch guard <<<
+    # Under the generate job the guard's launch declines, so a detached waiter launches the console
+    # once the job ends; it logs on its own because quickstart's stdout here is the job's log.
+    if _webui_job_active "${AF_ROOT:-$PWD}"; then
+        webui_waiter_log="${AF_ROOT:-$PWD}/.runtime/webui-waiter.log"
+        if command -v setsid >/dev/null 2>&1; then
+            setsid bash -c "$(declare -f _webui_waiter); _webui_waiter \"\$1\"" _ "${AF_ROOT:-$PWD}" >>"$webui_waiter_log" 2>&1 </dev/null &
+        else
+            nohup bash -c "$(declare -f _webui_waiter); _webui_waiter \"\$1\"" _ "${AF_ROOT:-$PWD}" >>"$webui_waiter_log" 2>&1 </dev/null &
+        fi
+    fi
 
     # Opt-in LiteLLM gateway — LAST, after the normal bootstrap is fully done, so
     # it behaves exactly like running USING_LITELLM.md's steps by hand post-setup.

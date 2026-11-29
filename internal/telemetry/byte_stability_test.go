@@ -37,6 +37,33 @@ const (
 		`"agent":"manager","worktree_id":"","formula":"bootstrap","instance_id":"af-1-instance",` +
 		`"step_id":"","step_seq":0,"step_title":"","session_id":"","model":"fable-5",` +
 		`"model_source":"models_json","verb":"sling","verb_ms":31}`
+
+	// A step_end as written after #678 landed: the generation scalars, host version and effort
+	// level that the at-close pass stamps. Captured against the struct as it stood before the
+	// cost fields, so a cost field missing omitempty grows a key here too.
+	post678StepEndRecord = `{"v":1,"event":"step_end","ts":"2026-11-18T10:14:52.631Z",` +
+		`"agent":"fable-implement","worktree_id":"wt-5a17c0","formula":"fable-implement",` +
+		`"instance_id":"af-771-instance","step_id":"phase-6-green","step_seq":17,` +
+		`"step_title":"Phase 6: Minimal implementation (GREEN) with retry",` +
+		`"session_id":"5f2c1d90-0000-4000-8000-000000000002","model":"claude-opus-5-5",` +
+		`"model_source":"models_json","verb":"done","verb_ms":38,` +
+		`"ctx_used_pct":41.2,"ctx_tokens_used":82400,"ctx_tokens_total":200000,` +
+		`"ctx_observed_at":"2026-11-18T10:14:50Z","cum_tokens":1904000,` +
+		`"duration_ms":412881,"status":"closed","ctx_tokens_start":30100,` +
+		`"cum_tokens_delta":311000,"ctx_bound_tokens":200000,` +
+		`"out_tokens":18422,"think_tokens":6105,"in_tokens":91,` +
+		`"cache_read_tokens":2810442,"cache_creation_tokens":64110,` +
+		`"subagent_launches":2,"workflow_launches":0,"repeat_reads":3,"gate_flags":0,` +
+		`"host_version":"2.1.322","effort_level":"high"}`
+
+	// An instance_start as written after #678: the provenance stamps and the sling digest.
+	post678InstanceStartRecord = `{"v":1,"event":"instance_start","ts":"2026-11-18T09:58:03.207Z",` +
+		`"agent":"fable-implement","worktree_id":"wt-5a17c0","formula":"fable-implement",` +
+		`"instance_id":"af-771-instance","step_id":"","step_seq":0,"step_title":"",` +
+		`"session_id":"","model":"claude-opus-5-5","model_source":"models_json",` +
+		`"verb":"sling","verb_ms":44,"formula_digest":"9c1e0b7a4f2d6e38",` +
+		`"af_version":"0.31.0","af_commit":"e5ba4bf3","tokenomics_state":"on",` +
+		`"checkout_commit":"e5ba4bf3","sling_digest":"3b8f1a0c92d4e7a5"}`
 )
 
 // TestExistingRecordsByteStable is the guard on the digest-bookmark invariant StepEvent's doc states.
@@ -58,6 +85,8 @@ func TestExistingRecordsByteStable(t *testing.T) {
 		{"a fully measured step_end", preTokenomicsMeasuredRecord},
 		{"a step_start that measured nothing", preTokenomicsUnmeasuredRecord},
 		{"an instance_start", preTokenomicsInstanceStartRecord},
+		{"a step_end written after #678", post678StepEndRecord},
+		{"an instance_start written after #678", post678InstanceStartRecord},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var ev StepEvent
@@ -119,5 +148,56 @@ func TestExistingRecordsByteStableIsNotVacuous(t *testing.T) {
 	if len(keys) != len(preTokenomicsKeys) {
 		t.Errorf("the measured fixture carries %d keys, want the %d that existed before #668",
 			len(keys), len(preTokenomicsKeys))
+	}
+	assertPost678KeysPinned(t)
+}
+
+// The post-#678 key sets, spelled out by hand for the same reason as preTokenomicsKeys: the
+// literals above prove stability only for the keys they carry, and these lists are what notices a
+// literal that quietly stopped carrying out_tokens, think_tokens, host_version, effort_level or
+// sling_digest.
+var (
+	post678StepEndKeys = []string{
+		"v", "event", "ts", "agent", "worktree_id", "formula", "instance_id",
+		"step_id", "step_seq", "step_title", "session_id", "model", "model_source",
+		"verb", "verb_ms",
+		"ctx_used_pct", "ctx_tokens_used", "ctx_tokens_total", "ctx_observed_at", "cum_tokens",
+		"duration_ms", "status", "ctx_tokens_start", "cum_tokens_delta", "ctx_bound_tokens",
+		"out_tokens", "think_tokens", "in_tokens", "cache_read_tokens", "cache_creation_tokens",
+		"subagent_launches", "workflow_launches", "repeat_reads", "gate_flags",
+		"host_version", "effort_level",
+	}
+	post678InstanceStartKeys = []string{
+		"v", "event", "ts", "agent", "worktree_id", "formula", "instance_id",
+		"step_id", "step_seq", "step_title", "session_id", "model", "model_source",
+		"verb", "verb_ms",
+		"formula_digest", "af_version", "af_commit", "tokenomics_state", "checkout_commit",
+		"sling_digest",
+	}
+)
+
+func assertPost678KeysPinned(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raw  string
+		keys []string
+	}{
+		{"post-#678 step_end", post678StepEndRecord, post678StepEndKeys},
+		{"post-#678 instance_start", post678InstanceStartRecord, post678InstanceStartKeys},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var keys map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(tc.raw), &keys); err != nil {
+				t.Fatalf("decoding: %v", err)
+			}
+			for _, k := range tc.keys {
+				if _, present := keys[k]; !present {
+					t.Errorf("the fixture omits %q, so it cannot prove that key stays byte-stable", k)
+				}
+			}
+			if len(keys) != len(tc.keys) {
+				t.Errorf("the fixture carries %d keys, want the %d listed by hand", len(keys), len(tc.keys))
+			}
+		})
 	}
 }

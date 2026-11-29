@@ -7,6 +7,7 @@ import (
 	"go/token"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -49,19 +50,56 @@ var pinnedWireLiterals = map[string]string{
 	"ObjectiveEfficiency":     "efficiency",
 	"TokenomicsStateOn":       "on",
 	"TokenomicsStateOff":      "off",
+	// #780 K1: the cost record kinds and the closed vocabularies their fields draw from. The read
+	// surface folds on these bytes, so a rename that moved one would silently drop cells from a fold.
+	"EventCostCell":                   "cost_cell",
+	"EventCostSettle":                 "cost_settle",
+	"EventCostBoundary":               "cost_boundary",
+	"ScopeStep":                       "step",
+	"ScopeBeforeFirstStep":            "before_first_step",
+	"ScopeBetweenSteps":               "between_steps",
+	"ScopeAfterLastStep":              "after_last_step",
+	"ScopeImprovement":                "improvement",
+	"ScopeUnattributed":               "unattributed",
+	"PartOwn":                         "own",
+	"PartSubagent":                    "subagent",
+	"PartNested":                      "nested",
+	"PartGrading":                     "grading",
+	"CostReasonTranscriptExpired":     "transcript_expired",
+	"CostReasonNoOpening":             "no_opening",
+	"CostReasonOpenedBeforeRecording": "opened_before_recording",
+	"CostReasonUnverifiedShape":       "unverified_shape",
+	"CostReasonForcedHorizon":         "forced_horizon",
+	"CostReasonTranscriptNotFound":    "transcript_not_found",
+	"CostReasonHistoryExpired":        "history_expired",
+	"EndpointProvider":                "provider",
+	"EndpointGateway":                 "gateway",
+	"CostStateExact":                  "exact",
+	"CostStateSettling":               "settling",
+	"CostStateOpen":                   "open",
+	"CostStateBeforeUpgrade":          "before_upgrade",
+	"CostStatePartial":                "partial",
+	"CostStateUnverified":             "unverified",
+	"CostStateUnmeasured":             "unmeasured",
+	"RateStatePriced":                 "priced",
+	"RateStateNoRate":                 "no_rate",
+	"RateStatePartial":                "partial",
+	"ModelUnrecognised":               "unrecognised",
 }
 
-// declaredWireConstants returns the names of the exported untyped string constants declared in
-// the named file, which is the set whose literal values are part of the on-disk contract.
+// declaredWireConstants returns the exported untyped string constants declared in the named file,
+// name to literal value, which is the set whose values are part of the on-disk contract. The value
+// is read off the source rather than through the identifier so that a constant nobody lists by hand
+// still has its bytes compared with its pin.
 // SchemaVersion and TimestampLayout are excluded: the first is not a string, and the second is a
 // format the records are written WITH rather than a value written INTO one.
-func declaredWireConstants(t *testing.T, file string) []string {
+func declaredWireConstants(t *testing.T, file string) map[string]string {
 	t.Helper()
 	parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)
 	if err != nil {
 		t.Fatalf("parsing %s: %v", file, err)
 	}
-	var names []string
+	names := map[string]string{}
 	for _, decl := range parsed.Decls {
 		gen, ok := decl.(*ast.GenDecl)
 		if !ok || gen.Tok != token.CONST {
@@ -80,7 +118,11 @@ func declaredWireConstants(t *testing.T, file string) []string {
 				if !ok || lit.Kind != token.STRING || ident.Name == "TimestampLayout" {
 					continue
 				}
-				names = append(names, ident.Name)
+				value, err := strconv.Unquote(lit.Value)
+				if err != nil {
+					t.Fatalf("unquoting %s's literal %s: %v", ident.Name, lit.Value, err)
+				}
+				names[ident.Name] = value
 			}
 		}
 	}
@@ -123,6 +165,15 @@ var allowlist = []string{
 	// one digest. sling_digest is the design's "input_digest" renamed — the content-name subtest below
 	// matches "input" as a substring and rejects that name; see the field's comment in event.go.
 	"af_version", "af_commit", "tokenomics_state", "checkout_commit", "base_commit", "sling_digest",
+	// #780 K1: the cost cell, settle and boundary records. Every value is a count, a closed-vocabulary
+	// label, a reported id or a timestamp; dollars are derived on read and never stored, which is why
+	// no usd key is here.
+	"cost_rule", "scope", "part", "reported_model", "speed", "service_tier", "inference_geo",
+	"ctx_band", "credited", "rate_day", "cache_creation_1h_tokens", "requests", "transcripts",
+	"active_ms", "settle_id", "scope_start_ts", "scope_end_ts", "cells", "cost_reason",
+	"transcript_dir", "endpoint",
+	// #780 coverage: two counts of sessions a settle saw that no part counts, on its cost_settle.
+	"headless_unattributed_sessions", "one_sided_sessions",
 }
 
 // contentBearingNames are concepts that must never name a field. The record is the privacy
@@ -337,14 +388,20 @@ func TestStepEventFieldAllowlist(t *testing.T) {
 		if len(declared) == 0 {
 			t.Fatal("parsed no wire constants out of event.go; the source walk is broken, not the schema")
 		}
-		for _, name := range declared {
-			if _, pinned := pinnedWireLiterals[name]; !pinned {
+		for name, value := range declared {
+			pinned, ok := pinnedWireLiterals[name]
+			if !ok {
 				t.Errorf("constant %s is declared in event.go but its wire literal is not pinned; "+
 					"the literal value is the on-disk contract and a rename must not be able to move it", name)
+				continue
+			}
+			if value != pinned {
+				t.Errorf("constant %s is declared as %q in event.go but pinned as %q; the bytes on disk "+
+					"would move", name, value, pinned)
 			}
 		}
 		for name := range pinnedWireLiterals {
-			if !slices.Contains(declared, name) {
+			if _, ok := declared[name]; !ok {
 				t.Errorf("wire literal %q is pinned but no such constant is declared in event.go", name)
 			}
 		}
@@ -633,6 +690,8 @@ func fullyPopulatedEvent() StepEvent {
 	subagentLaunches, workflowLaunches, subagentNestedLaunches := int64(4), int64(1), int64(2)
 	repeatReads, gateFlags := int64(3), int64(2)
 	subagentInTokens, subagentOutTokens := int64(30110), int64(11080)
+	cacheCreation1hTokens := int64(12000)
+	headlessUnattributed, oneSided := 1, 2
 	return StepEvent{
 		V:           SchemaVersion,
 		Event:       EventStepEnd,
@@ -699,5 +758,30 @@ func fullyPopulatedEvent() StepEvent {
 		CheckoutCommit:  "ee49c6a276f653ab12bbcbd2bd78b4aed1d2f75a",
 		BaseCommit:      "d19491982467a37acee661c2d85b15dcb77efc9e",
 		SlingDigest:     "9f2b7c4e1a8d6035b7e2c9418f0a3d5671c8b24e0f9a6d3712b5c8e4a17d0369",
+
+		CostRule:              CostRule,
+		Scope:                 ScopeStep,
+		Part:                  PartSubagent,
+		ReportedModel:         "claude-opus-5-5",
+		Speed:                 "standard",
+		ServiceTier:           "standard",
+		InferenceGeo:          "global",
+		CtxBand:               "0_100000",
+		Credited:              1,
+		RateDay:               "2026-07-22",
+		CacheCreation1hTokens: &cacheCreation1hTokens,
+		Requests:              12,
+		Transcripts:           3,
+		ActiveMS:              418230,
+		SettleID:              "c41e9a07d2b35f86",
+		ScopeStartTS:          "2026-07-22T18:12:40.017Z",
+		ScopeEndTS:            "2026-07-22T18:31:04.112Z",
+		Cells:                 4,
+		CostReason:            CostReasonUnverifiedShape,
+		TranscriptDir:         "/home/operator/.claude/projects/-home-operator-repo",
+		Endpoint:              EndpointProvider,
+
+		HeadlessUnattributedSessions: &headlessUnattributed,
+		OneSidedSessions:             &oneSided,
 	}
 }

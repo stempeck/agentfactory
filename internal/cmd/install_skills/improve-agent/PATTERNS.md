@@ -168,7 +168,7 @@ Verification examples by type:
 
 ## Authoring-Artifact Waste
 
-**When**: A step generates far more tokens than its output justifies — high `out_tokens` or `subagent_tokens` in `af telemetry report --instance <id> --json`, `"direction":"above"` in `af telemetry band --instance <id> --json` — and reading the step text shows it re-reading, re-copying or re-deriving something the run has already produced. Selected in Phase 1.5b.
+**When**: A step costs far more than its output justifies — a high `cost.total` (dollars, or tokens where the step has no dollar figure; its `subagent` part in `cost.parts[]` included) in `af telemetry report --instance <id> --json`, `"direction":"above"` in `af telemetry band --instance <id> --json` — and reading the step text shows it re-reading, re-copying or re-deriving something the run has already produced. Selected in Phase 1.5b, which ranks the steps by `cost.total`.
 
 **Root cause**: The formula asks the agent to carry a whole artifact through the context window when it needs a fact ABOUT that artifact. Four spellings of the same mistake: a top-to-bottom re-read of a file an earlier step wrote, a re-verification sub-agent that re-derives an established fact, a re-copy table that reproduces content already on disk, and a sub-agent prompt handed a large file when a section would do.
 

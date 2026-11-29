@@ -19,6 +19,11 @@ const (
 	// Its payload is scalar like every other record's: a mechanism label, the action taken, and
 	// the arithmetic that triggered it.
 	EventIntervention = "intervention"
+	// The cost records (#780 K1). A cell carries one scope's tokens for one rate key, the settle
+	// says a scope's cells are whole, and the boundary closes a scope no step_end can close.
+	EventCostCell     = "cost_cell"
+	EventCostSettle   = "cost_settle"
+	EventCostBoundary = "cost_boundary"
 )
 
 // Actions are what a firing mechanism DID, and the vocabulary is closed at three because there
@@ -101,6 +106,70 @@ const (
 	TokenomicsStateOn  = "on"
 	TokenomicsStateOff = "off"
 )
+
+// CostRule is the counting rule a record's tokens were reduced under. A record without it was
+// written before the rule existed, which is the only way a reader can tell a pre-upgrade figure
+// from one counted once per request.
+const CostRule = 1
+
+// What a cost cell's window covers. Every request of a run lands in exactly one of these, which is
+// why the vocabulary includes the gaps around steps and a scope for what no window could claim.
+const (
+	ScopeStep            = "step"
+	ScopeBeforeFirstStep = "before_first_step"
+	ScopeBetweenSteps    = "between_steps"
+	ScopeAfterLastStep   = "after_last_step"
+	ScopeImprovement     = "improvement"
+	ScopeUnattributed    = "unattributed"
+)
+
+// Whose transcript a cell's requests came from.
+const (
+	PartOwn      = "own"
+	PartSubagent = "subagent"
+	PartNested   = "nested"
+	PartGrading  = "grading"
+)
+
+// Why a scope's cost is not exact. The first five are stored on a settle; the last two are only
+// ever produced on read, because they describe what the reader could not find, not what the writer
+// knew.
+const (
+	CostReasonTranscriptExpired     = "transcript_expired"
+	CostReasonNoOpening             = "no_opening"
+	CostReasonOpenedBeforeRecording = "opened_before_recording"
+	CostReasonUnverifiedShape       = "unverified_shape"
+	CostReasonForcedHorizon         = "forced_horizon"
+	CostReasonTranscriptNotFound    = "transcript_not_found"
+	CostReasonHistoryExpired        = "history_expired"
+)
+
+// Where a session's requests were sent. A gateway can map a claude-* name onto any backend, so a
+// gateway cell is never priced at the reported model's list rate.
+const (
+	EndpointProvider = "provider"
+	EndpointGateway  = "gateway"
+)
+
+const (
+	CostStateExact         = "exact"
+	CostStateSettling      = "settling"
+	CostStateOpen          = "open"
+	CostStateBeforeUpgrade = "before_upgrade"
+	CostStatePartial       = "partial"
+	CostStateUnverified    = "unverified"
+	CostStateUnmeasured    = "unmeasured"
+)
+
+const (
+	RateStatePriced  = "priced"
+	RateStateNoRate  = "no_rate"
+	RateStatePartial = "partial"
+)
+
+// ModelUnrecognised is stored in place of a model or modifier value that fails its shape rule, so
+// every stored value is one a filter can accept, and the unrecognised one has no rate.
+const ModelUnrecognised = "unrecognised"
 
 // TimestampLayout is millisecond precision on purpose. Step attribution is a half-open window
 // join over discrete events, and second precision cannot separate an event that arrived just
@@ -189,8 +258,8 @@ type StepEvent struct {
 	// reader can tell "this step took no time" from "this record is not about a step ending".
 	//
 	// CtxTokensStart echoes the step_start figure and CumTokensDelta is the difference across
-	// the step — the direct answer to "what did this step cost", immune to compaction because
-	// cum_tokens never decreases. CtxBoundTokens is the bound that was IN EFFECT at close, so
+	// the step as seen at its close — the figure the decisions read, not the step's cost (that is
+	// the cost record's), and immune to compaction because cum_tokens never decreases. CtxBoundTokens is the bound that was IN EFFECT at close, so
 	// history stays interpretable after an operator changes it.
 	DurationMS     int    `json:"duration_ms,omitempty"`
 	Status         string `json:"status,omitempty"`
@@ -377,4 +446,42 @@ type StepEvent struct {
 	// produces it instead. This is the second time the ban list has forced this rename: OutTokens is
 	// not OutputTokens for exactly the same reason. The CLI flag remains --input-digest.
 	SlingDigest string `json:"sling_digest,omitempty"`
+
+	// The cost record fields (#780 K1). A cell is one scope's requests under one rate key, which is
+	// why every rate input sits here beside the tokens: a cell priced whole must equal its requests
+	// priced one by one. Dollars are derived on read and never stored, so a corrected rate table
+	// reprices history without rewriting it.
+	//
+	// Credited is an int and not a bool because the closed schema admits no bool.
+	// CacheCreation1hTokens is a pointer because a missing split read as 0 would price every cache
+	// write at the 5-minute rate without a label.
+	CostRule              int    `json:"cost_rule,omitempty"`
+	Scope                 string `json:"scope,omitempty"`
+	Part                  string `json:"part,omitempty"`
+	ReportedModel         string `json:"reported_model,omitempty"`
+	Speed                 string `json:"speed,omitempty"`
+	ServiceTier           string `json:"service_tier,omitempty"`
+	InferenceGeo          string `json:"inference_geo,omitempty"`
+	CtxBand               string `json:"ctx_band,omitempty"`
+	Credited              int    `json:"credited,omitempty"`
+	RateDay               string `json:"rate_day,omitempty"`
+	CacheCreation1hTokens *int64 `json:"cache_creation_1h_tokens,omitempty"`
+	Requests              int    `json:"requests,omitempty"`
+	Transcripts           int    `json:"transcripts,omitempty"`
+	ActiveMS              int    `json:"active_ms,omitempty"`
+	SettleID              string `json:"settle_id,omitempty"`
+	ScopeStartTS          string `json:"scope_start_ts,omitempty"`
+	ScopeEndTS            string `json:"scope_end_ts,omitempty"`
+	Cells                 int    `json:"cells,omitempty"`
+	CostReason            string `json:"cost_reason,omitempty"`
+	TranscriptDir         string `json:"transcript_dir,omitempty"`
+	Endpoint              string `json:"endpoint,omitempty"`
+
+	// The sessions a settle saw for a committed scope that no part counts (#780 DD:542): headless
+	// sessions no agent has launch evidence for, and sessions found on only one side of the
+	// cross-check between af's records and the host's transcripts. Carried only on a cost_settle.
+	// Pointers because a commit written before the counts existed, or one whose count could not be
+	// known, is a different fact from a commit that saw none.
+	HeadlessUnattributedSessions *int `json:"headless_unattributed_sessions,omitempty"`
+	OneSidedSessions             *int `json:"one_sided_sessions,omitempty"`
 }

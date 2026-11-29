@@ -24,9 +24,9 @@ var sentinelFence = strings.NewReplacer("<", "&lt;", ">", "&gt;")
 
 func FenceSentinel(s string) string { return sentinelFence.Replace(s) }
 
-// stripControl drops the runes statusline.SanitizeToken strips, without its 64-rune cap (this
-// package may not import statusline), plus the line and paragraph separators, which that set
-// keeps and which would break a pinned line in two.
+// stripControl drops the runes the statusline renderer's sanitize strips — C0, DEL, C1 and Cf —
+// without its 64-rune cap (this package may not import statusline), plus the line and paragraph
+// separators, which that set keeps and which would break a pinned line in two.
 func stripControl(s string) string {
 	var b strings.Builder
 	for _, r := range s {

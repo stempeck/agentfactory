@@ -98,6 +98,7 @@ func qgGoSandbox(t *testing.T) (*cvSandbox, string) {
 	s.stub("uname", `case "$1" in -m) echo aarch64 ;; *) echo Linux ;; esac`+"\n")
 	s.stub("make", `echo "make $* GOTOOLCHAIN=${GOTOOLCHAIN-}" >>"$CV_LOG"`+"\n")
 	s.stub("cp", `echo "cp $*" >>"$CV_LOG"`+"\n")
+	s.stub("install", `echo "install $*" >>"$CV_LOG"; for a; do d=$a; done; : >"$d"`+"\n")
 	s.stub("af", "echo af test\n")
 	s.stub("curl", `echo "curl $*" >>"$CV_LOG"; exit 22`+"\n")
 	return s, harness

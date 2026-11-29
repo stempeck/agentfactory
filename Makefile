@@ -38,12 +38,20 @@ build: check-formulas check-skills check-formula-skills
 build-webui:
 	cd web && CGO_ENABLED=0 go build -o ../webui ./cmd/afweb
 
+# Both binaries go in by rename: Linux refuses to write over a running executable (ETXTBSY), and a
+# rename leaves a running af or console on its old file. An installed console is rebuilt so it never
+# lags af; a console that does not build must never fail the af install, so it is left as it was.
+# webui-relaunch.sh then has each running console replaced by the new build.
 install: build install-hooks
 	mkdir -p ~/.local/bin
-	cp $(BUILD_DIR)/$(BINARY) ~/.local/bin/$(BINARY)
-	@# Phase 5: install the web console best-effort — a missing/unbuilt `webui` must never fail the
-	@# af install (run `make build-webui` first to produce it; the entrypoint guard launches it iff present).
-	@[ -f webui ] && cp webui ~/.local/bin/webui || true
+	@console=; if [ -x "$$HOME/.local/bin/webui" ]; then console=installed; fi; \
+	install -m 0755 $(BUILD_DIR)/$(BINARY) "$$HOME/.local/bin/.$(BINARY).new.$$$$" && mv -f "$$HOME/.local/bin/.$(BINARY).new.$$$$" "$$HOME/.local/bin/$(BINARY)" || exit 1; \
+	if [ -n "$$console" ] && ! $(MAKE) --no-print-directory build-webui; then \
+		echo "make install: warning: the installed web console could not be rebuilt; ~/.local/bin/webui is unchanged" >&2; \
+	elif [ -f webui ]; then \
+		install -m 0755 webui "$$HOME/.local/bin/.webui.new.$$$$" && mv -f "$$HOME/.local/bin/.webui.new.$$$$" "$$HOME/.local/bin/webui" || exit 1; \
+	fi; \
+	sh ./webui-relaunch.sh
 
 install-hooks:
 	cp hooks/protect-agent-scaffold.sh .git/hooks/pre-commit
@@ -77,13 +85,15 @@ test-web:
 # store formulas. This is the EXACT command the toml-conformance CI job runs, so
 # `make conformance` matches the CI lane byte-for-byte (local<->CI parity). Needs node +
 # python3.12 (tomllib) on PATH; it is a plain Node script, no build step. Only test-engine.js
-# needs python — the other three are node-only. Order matches the CI job's step order, so the two
-# hand-maintained lists compare by eye.
+# needs python; the others are node-only. The list and the CI job's steps are kept in the same
+# order, and TestConformanceScripts_ListedEverywhere fails when they differ or name a missing script.
 conformance:
 	node web/conformance/test-engine.js .agentfactory/store/formulas
 	node web/conformance/test-telemetry-banner.js
 	node web/conformance/test-recovery-badge.js
 	node web/conformance/test-settings.js
+	node web/conformance/test-telemetry-panes.js
+	node web/conformance/test-stopped-card.js
 
 # The venv is rebuilt only when py/requirements.txt changes (marker file
 # guards re-install on every test run). Fails fast with a clear message if
@@ -98,13 +108,13 @@ $(VENV_MARKER): $(PY_REQS)
 
 test-integration: $(VENV_MARKER)
 	@mkdir -p $(AF_TEST_TMPDIR)
-	PATH="$(CURDIR)/$(VENV)/bin:$$PATH" TMPDIR=$(AF_TEST_TMPDIR) GOTMPDIR=$(AF_TEST_TMPDIR) CGO_ENABLED=0 go test -tags=integration -timeout=6m ./...
+	PATH="$(CURDIR)/$(VENV)/bin:$$PATH" TMPDIR=$(AF_TEST_TMPDIR) GOTMPDIR=$(AF_TEST_TMPDIR) CGO_ENABLED=0 go test -tags=integration -timeout=5m ./...
 	@# Issue #425 Phase 5A: the web console is a SEPARATE Go module (web/go.mod), so the root
 	@# `go test ./...` above never descends into it. Run its integration tier explicitly — the only
 	@# `cd web` precedent is build-webui above. The `//go:build integration` bridge test lives here
 	@# (web/internal/server/bridge_integration_test.go) and t.Skips when docker is absent, so CI
 	@# (which runs `make test-integration` without a guaranteed docker host) stays green.
-	cd web && TMPDIR=$(AF_TEST_TMPDIR) GOTMPDIR=$(AF_TEST_TMPDIR) CGO_ENABLED=0 go test -tags=integration -timeout=4m ./...
+	cd web && TMPDIR=$(AF_TEST_TMPDIR) GOTMPDIR=$(AF_TEST_TMPDIR) CGO_ENABLED=0 go test -tags=integration -timeout=5m ./...
 
 # Recompiles both Python hash locks from their tracked .in inputs. The issue-store lock is compiled
 # first and is its own seed, so no pin moves unless an input forces it; the LiteLLM lock is then

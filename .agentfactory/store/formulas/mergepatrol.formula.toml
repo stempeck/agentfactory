@@ -251,6 +251,20 @@ If branch doesn't exist for a queued item:
 - Notify the sender that the branch is gone (if mail-sourced)
 - Remove from processing queue
 
+**Already-escalated conflict**: a true conflict leaves the PR open with its label and MERGE_READY
+mail in place, so both sources rediscover it every cycle, and re-running process-branch against an
+unmoved head only re-derives the same conflict and files a duplicate bead. Resolving it requires a
+push, which moves the head, so for each remaining item check for an open conflict bead recorded
+against the current head:
+```bash
+af bead list --all --json | jq -r --arg pr "<pr-url>" --arg sha "$(git rev-parse origin/<agent-branch>)" '.[] | select(.status != "closed" and (.title | startswith("Resolve merge conflicts:")) and ((.description // "") | contains("Original PR: " + $pr + "\n")) and ((.description // "") | contains("Branch SHA: " + $sha + "\n"))) | .id' | head -1
+```
+If that returns an id, remove the item from the queue and name the PR and bead in the cycle
+summary. If it returns nothing, keep it: a closed bead, or one recorded against an older head, means
+the branch changed or the resolution was abandoned, so the PR is due a fresh attempt.
+
+If these removals leave the queue empty, take the empty-queue path above.
+
 Track verified branch list for this cycle."""
 
 [[steps]]
@@ -278,6 +292,19 @@ If the fetch itself fails, STOP — do not fall through to the capture. A failed
 the branch was deleted from origin, and the stale tracking ref survives, so everything below would
 silently proceed against a head that no longer exists. Treat it as handle-failures does a
 branch-caused failure: file a bead naming the PR and the fetch error, and skip this branch.
+
+Set aside your rendered identity file before touching `temp`. Provisioning rewrites this agent's
+`CLAUDE.md` for the worktree, so it sits in the tree as an unstaged change and `git rebase` refuses
+to run on a dirty tree. Park it in the worktree's own git dir — never the shared stash stack —
+and burn-or-loop puts it back. The guard makes a re-entry a no-op, so the parked copy is never
+overwritten by the reverted one:
+```bash
+IDENTITY_BAK="$(git rev-parse --git-dir)/mergepatrol-identity.bak"
+git diff --quiet -- CLAUDE.md || { cp CLAUDE.md "$IDENTITY_BAK" && git checkout -- CLAUDE.md; }
+git status --porcelain --untracked-files=no
+```
+If that last command prints anything, the tree holds a change that is not yours to discard: treat it
+as the fetch failure above — file a bead naming the files, and skip this branch.
 ```bash
 git fetch origin <agent-branch>
 TESTED_HEAD_OID=$(git rev-parse origin/<agent-branch>)
@@ -357,6 +384,8 @@ BRANCH_SHA=$(git rev-parse origin/<agent-branch>)
 ```
 
    c. **Create conflict-resolution task**:
+Substitute the literal SHAs from 4b: its shell variables do not survive into a new invocation, and
+queue-scan matches on the `Branch SHA:` line, so an empty one defeats its rediscovery check.
 ```bash
 af bead create --type task --priority 1 \
   --title "Resolve merge conflicts: <original-issue-title>" \
@@ -888,7 +917,17 @@ Ask yourself:
 Rule of thumb: If you've done 3+ merges or processed significant cleanup work,
 it's time for a fresh session.
 
-**Step 2: Decision tree**
+**Step 2: Restore your rendered identity file (before either branch below)**
+
+process-branch parked this agent's `CLAUDE.md` so the rebase could run. `af handoff` does not
+re-render it, so without this the next session boots from the reverted copy, whose working
+directory is wrong for this worktree. A no-op when nothing was parked:
+```bash
+IDENTITY_BAK="$(git rev-parse --git-dir)/mergepatrol-identity.bak"
+[ ! -f "$IDENTITY_BAK" ] || { cp "$IDENTITY_BAK" CLAUDE.md && rm "$IDENTITY_BAK"; }
+```
+
+**Step 3: Decision tree**
 
 If queue non-empty AND context LOW:
 - Squash this wisp to digest

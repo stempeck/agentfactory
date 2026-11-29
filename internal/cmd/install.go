@@ -796,14 +796,14 @@ const selfExecEnv = "AF_INSTALL_SELFEXEC"
 
 // relinkSelfForReinstall makes `af install --agents` and `af plugin install` survive
 // reinstalling the very `af` they run as. The operation IS a reinstall of af:
-// agent-gen-all.sh's `make install` and quickstart.sh's install_af both `cp` a freshly built af over
-// ~/.local/bin/af. Linux refuses to open a file for writing while its inode has an
-// active text (exec) mapping — ETXTBSY, "Text file busy" — so a `cp` over the inode
-// THIS process is executing fails. The kernel guards the inode's mapping, not the
-// name, so we move this process's mapping off that inode: copy our own binary to a
-// throwaway file and re-exec from it. ~/.local/bin/af keeps its name (the scripts'
-// own `af down`/`af version` still resolve on PATH) but is no longer the busy inode,
-// so every downstream `cp` over it succeeds — without editing either script.
+// agent-gen-all.sh's `make install` and quickstart.sh's install_af both install a freshly built af
+// over ~/.local/bin/af by rename; a source tree from before that still `cp`s over it. Linux refuses
+// to open a file for writing while its inode has an active text (exec) mapping — ETXTBSY, "Text
+// file busy" — so such a `cp` over the inode THIS process is executing fails. The kernel
+// guards the inode's mapping, not the name, so we move this process's mapping off that
+// inode: copy our own binary to a throwaway file and re-exec from it. ~/.local/bin/af
+// keeps its name (the scripts' own `af down`/`af version` still resolve on PATH) but is no
+// longer the busy inode, so a downstream `cp` over it succeeds as well.
 //
 // On the re-exec'd copy this unlinks the throwaway file (Linux keeps the inode, and
 // thus this process, alive until exit) so nothing lingers on disk. Best-effort

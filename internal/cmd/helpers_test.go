@@ -163,6 +163,7 @@ type mockTmux struct {
 		keys   []string
 	}
 	unsetErr error
+	clearErr error
 	// calls is the cross-method call order, so a test can pin that a tmux effect happens
 	// before the pane is respawned rather than merely at some point.
 	calls []string
@@ -173,7 +174,7 @@ type mockTmux struct {
 func (m *mockTmux) ClearHistory(pane string) error {
 	m.calls = append(m.calls, "ClearHistory")
 	m.clearHistoryCalls = append(m.clearHistoryCalls, pane)
-	return nil
+	return m.clearErr
 }
 
 func (m *mockTmux) RespawnPane(pane, command string) error {

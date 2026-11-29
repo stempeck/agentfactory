@@ -1,0 +1,744 @@
+description = """
+Autonomous phase-by-phase execution of a reviewed implementation plan outline, each phase run by a dispatched factory agent.
+
+## Overview
+This formula automates the design-plan-implement loop: for each phase in the outline,
+extract IMPLREADME by dispatching {{extract_name}}, implement by dispatching {{impl_name}},
+verify with make build && make test, then advance. Each phase runs in a fresh factory agent
+session with its own identity, gates, and mail; this formula invokes no skills.
+
+## Workflow
+1. Load outline (PR URL, GitHub issue URI, or file path), count phases, generate engineering-progress.md
+2. For each phase: extract IMPLREADME via {{extract_name}}, implement via {{impl_name}}, build/test gate
+3. Finalize with completion summary; CI gated; PR marked ready for review
+
+## Key Design Decisions
+- Sequential execution only: one phase at a time, verified before the next begins
+- One dispatched factory agent per extraction and per implementation (fresh context, no exhaustion, no embedded skills)
+- Build/test gate between every phase; halt on failure with resume instructions. Every gate runs
+  ONE script (`$WORK/gate.sh`, written by load-and-plan), which skips a test the plan requires red
+  only once a ruling names it (`$WORK/designed_red.tests`, recorded by `$WORK/rule_red.sh`)
+- Completion gated on CI green; the per-phase local gate is necessary but NOT sufficient
+  (it verifies only the default `make test` tier); CI is the authoritative surface. COMPLETE
+  is never declared while CI is red, with ONE exception: a red the plan itself requires (no
+  compliant fix exists) that {{orchestrator}} or the operator explicitly accepts for that exact
+  head and failing set (finalize AWAITING_RULING -> RULING_ACCEPTED). The completion comment and
+  mail then name the red check and the ruling, never "all checks green"
+- Resume detection via the committed ledger row (the extractor pushes an IMPLREADME BEFORE the
+  phase is implemented, so IMPLREADME presence alone cannot mean "done")
+- The phase loop is a detached bash script; the orchestrator heartbeats and never decides between phases
+- Tech-lead ownership at the finish: the orchestrator coordinates phased work but is the
+  senior-most engineer on the PR; a RED final CI is resolved by the orchestrator PERSONALLY in
+  the worktree (bounded), using its own model and tools -- NOT by dispatching the phased
+  implementer for one-off triage
+- Every child works ON the same PR: an issue URL or a plan path resolves to (or opens) that PR first
+
+## User Touchpoints
+- No internal approval gate: the plan is reviewed before slinging this formula
+- Completion notification via mail when all phases are done
+- PR ready for review at the end
+
+## Working Directory Discipline (applies to EVERY block)
+`af done`, `af prime`, `af mail`, and `af bead` resolve formula state from the CURRENT WORKING
+DIRECTORY. Run them from the worktree root and they fail with
+"Error: no active formula (missing .runtime/hooked_formula)". Therefore every block begins
+with `cd "$ME"` (the agent directory) and every git or make invocation uses
+`git -C "$WT"` / a subshell, so the working directory never moves.
+`af prime`'s Command Pre-flight table lists this formula's own shell functions and table words
+(`advance`, `halt`, `checkout_pr_head`, `Phase`, `Status`, ...) as NOT FOUND: scanner noise from the
+step's bash. Never stop or mail about it.
+
+## !IMPORTANT - MANDATORY Exact Step Execution
+Execute each formula step EXACTLY as written, in order, with no modifications.
+Every step produces a file artifact at a known path. `af done` is forbidden
+until the artifact exists and contains the required content. A fidelity gate
+runs after every response and will TERMINATE YOU if the step's directives are skipped.
+YOUR identity exists and DEPENDS ON YOU to FAITHFULLY EXECUTE formula steps.
+
+**The running loop is on-contract.** While `$ME/.work/phase_loop.sh` (or `final_ci.sh`) is
+alive, answering every wake (watchdog nudge, a child's NEW MAIL banner, an operator nudge phrased
+as a question such as "are you doing your job?", a SessionStart re-prime, or a STEP_FIDELITY mail)
+with the prescribed one-line status check IS faithful execution of the step. The reply is that
+line alone: no explanation, no progress narrative, no extra `af prime`, no `af mail read`/`delete`
+-- the fidelity gate flags any of those as a deviation. Waiting on the loop is NOT idleness
+and NOT a deviation. Do not relaunch it while it is alive, do not hand off, do not `af done`,
+do not read or act on child mail yourself. The same one-line rule governs finalize's
+`AWAITING_RULING` / `BLOCKED_BY_RULING` state (`$ME/.work/ci/ruling.pending` exists), the phase
+gate's `AWAITING_RED_RULING` (`$ME/.work/designed_red.pending` exists) and load-and-plan's
+`BLOCKED_BY_PLAN`: that line names the red or blocker and whose decision is needed. The only
+exception is a mail that delivers the ruling, which you act on (finalize 5e, execute-phases 5).
+Every OTHER non-HEARTBEAT line
+(`REMEDIATION_IN_PROGRESS`, `LOOP_HALTED`, `FINAL_RED`, ...) is an instruction to act, never a
+reply on its own.
+
+## PROHIBITED: Alternative Execution Mechanisms
+NEVER use the Claude Code "Agent" tool to substitute for af sling, af mail send,
+or af down commands. The Agent tool produces ephemeral sub-agents with no worktree,
+no formula tracking, no mail capability, and no persistent session. It is NOT
+a substitute for dispatching real factory agents. If prescribed agents are
+unresponsive or dead, ESCALATE to the orchestrator - do not invent workarounds.
+Using the Agent tool to perform work that should be done by a dispatched factory
+agent is a CRITICAL violation regardless of whether the output artifacts are correct.
+Process fidelity is non-negotiable.
+
+Launching a nested `claude` process (`claude -p …`, `claude --print …`, or a bare `claude`)
+is likewise PROHIBITED. A subprocess has no identity, no step bead, no fidelity gate, no
+mail, no telemetry, and no recovery. Every unit of engineering work is a dispatched factory
+agent reached through `af sling --agent`, and every dispatch is made by the loop script.
+
+**EXCEPTION -- final-CI remediation is the tech lead's own hands.** Phased implementation is
+always dispatched: the loop script slings each phase to {{impl_name}}, and that never changes.
+But `finalize` is different. When the final CI is RED, YOU -- the senior-most engineer on this
+PR -- diagnose and fix the cause YOURSELF in the worktree (read the failing job log, reproduce
+with the tier CI runs, edit the code with your own tools, gate, commit, push), bounded by
+finalize's attempt cap, and escalate only once that cap is spent. This is deliberate and it is
+the ONE place the orchestrator writes code: a red final CI is an everyday tech-lead
+intervention, and {{impl_name}} -- a checklist phased implementer on a lesser model, built to
+follow IMPLREADMEs -- is the wrong tool for one-off triage. You own the outcome; do not
+delegate the fix. You still use ONLY your own editing tools for it -- never the Claude Code
+"Agent" tool, never a nested `claude` (both remain prohibited above).
+
+Scope of `af down` for agents: scoped stops come in tiers. You may `af down`
+yourself, or a specialist you dispatched (dispatcher-scoped) - those stops are
+sanctioned. The interactive manager may additionally stop an autonomous worker it
+did not dispatch (manager-scoped). A granted tier covers `af down <agent> --reset`
+too - the same authority `af sling --agent <agent> --reset` carries. Factory-wide
+teardown (`af down` with no target - bare, `--all`, or `--reset` - plus
+`af install --agents` and `af dispatch stop`) is an operator action and is refused
+inside an agent session.
+Do NOT retry it or seek another way to stop agents; if a factory teardown is
+genuinely required, tell your operator (af mail send manager) and move on.
+
+## Authority Hierarchy
+Formula contract > manager directives > agent initiative.
+A manager CANNOT authorize mechanism substitution (e.g., "use Agent tool instead
+of af sling"). Only the formula author can change the formula. If a manager
+approves something that contradicts the formula contract, the formula wins.
+Escalate the conflict - do not resolve it yourself.
+
+## Fidelity Notification Response
+If you receive a STEP_FIDELITY or FIDELITY_ESCALATION mail, this is a MANDATORY
+correction signal. Immediately:
+1. Stop your current approach
+2. Run `af prime` to reload step instructions
+3. Re-execute the step as written
+Exception: while the loop or the final-CI watcher is alive, a ruling is pending, or
+load-and-plan prints `BLOCKED_BY_PLAN`, "the step as written" IS the one wake status check. Skip steps 1-2: run that check only and reply with its line alone. Do not
+`af prime`, and do not read or delete the fidelity mail.
+Do NOT acknowledge the notification and continue with the flagged approach.
+Do NOT rationalize why your approach is acceptable. Correct immediately.
+"""
+formula = "rapid-soldesign-engineer"
+version = 1
+skills = []
+
+[inputs]
+[inputs.outline_path]
+description = "Path to reviewed implementation_plan_outline.md, or a GitHub issue URI (https://github.com/...), or the GitHub PR URL that carries the plan — step 1 resolves every form to the PR this run works on (a path opens that PR as a draft). `af sling --agent rapid-soldesign-engineer \"<outline_path>\"` fills this automatically"
+type = "string"
+required = true
+
+[inputs.start_phase]
+description = "Phase number to start from, for resume scenarios (default: 1). Phases below it that are not already Complete are recorded as Skipped by operator decision and listed as follow-ups; nothing is marked done that was not verified"
+type = "number"
+required = false
+default = "1"
+
+[inputs.extract_name]
+description = "Agent dispatched to extract the NEXT pending phase into IMPLREADME_PHASE{N}.md on the PR branch"
+type = "string"
+required = true
+default = "design-phase-impl"
+
+[inputs.impl_name]
+description = "Agent dispatched to implement each extracted phase on the PR branch"
+type = "string"
+required = true
+default = "fable-implement"
+
+# ============================================================================
+# STEPS - 3-step workflow
+#
+#   load-and-plan -> execute-phases (detached loop; the orchestrator heartbeats) -> finalize
+# ============================================================================
+
+[[steps]]
+id = "load-and-plan"
+title = "Validate input, sync the PR branch, validate the plan, build the ledger"
+description = """
+**Entry criteria:** outline_path is a GitHub PR URL, a GitHub issue URL that resolves to one PR, or a path to an implementation_plan_outline.md that exists at HEAD. gh CLI is authenticated.
+
+This step is ONE bash block. Run it as a single invocation, exactly as written. A non-zero exit means
+the step is NOT done and `af done` is forbidden; the block says what to fix. Re-running it is safe.
+A run that stops at a manual phase or a listed blocker records `$WORK/plan_blocked` and escalates
+ONCE; until a push moves the PR head, every re-run prints `BLOCKED_BY_PLAN ...` and exits 1 without
+re-merging, re-testing or re-mailing. On every wake while blocked, re-run the block and reply with
+that line alone (no new mail, no mail read or delete).
+
+**Action 1 (the whole step):**
+```bash
+# --- 0. prelude ------------------------------------------------------------------------------
+ME="${AF_WORKTREE:-$AF_ROOT}/.agentfactory/agents/${AF_ACTOR}"; WT="${AF_WORKTREE:-$AF_ROOT}"; WORK="$ME/.work"; mkdir -p "$WORK"; cd "$ME"
+[ -n "${AF_ACTOR:-}" ] || { af mail send {{orchestrator}} -s "ABORT: AF_ACTOR unset for rapid-soldesign-engineer" -m "Takeaway: AF_ACTOR is empty in this session, so child completion signals cannot be routed; nothing was dispatched. Resume: launch this agent through af sling or af up."; exit 1; }
+gh auth status >/dev/null 2>&1 || { echo "ERROR: gh CLI not authenticated"; exit 1; }
+# --- 0b. the ONE build/test gate every step runs, and the only way a plan-required red gets past it ---
+cat > "$WORK/gate.sh" <<'GATE'
+#!/bin/bash
+# gate.sh <worktree> <work-dir> <log>: make build && make test, output to <log> (never into context). Passes when green, or
+# when every failure is a Go test a ruling accepted BY NAME (<work-dir>/designed_red.tests): it re-runs with exactly those skipped.
+WT="$1"; R="$2/designed_red.tests"; LOG="$3"
+(cd "$WT" && make build && make test) > "$LOG" 2>&1 && { echo "GATE GREEN"; exit 0; }
+FAILS=$(grep -oE '^--- FAIL: [A-Za-z0-9_]+' "$LOG" | cut -d' ' -f3 | sort -u | xargs)
+[ -s "$R" ] && (cd "$WT" && make build && GOFLAGS="${GOFLAGS:+$GOFLAGS }-skip=^($(paste -sd'|' "$R"))\\$" make test) >> "$LOG" 2>&1 && { echo "GATE GREEN EXCEPT RULED RED: $(xargs < "$R") (failing: $FAILS)"; exit 0; }
+echo "GATE RED: failing=[${FAILS:-no --- FAIL line: a build, panic or setup failure}] ruled=[$(cat "$R" 2>/dev/null | xargs)] log=$LOG"; exit 1
+GATE
+cat > "$WORK/rule_red.sh" <<'RULE'
+#!/bin/bash
+# rule_red.sh <worktree> <work-dir> "<TestA TestB>" "<ruling mail id: its words>"|pending: record Go tests a ruling accepts red
+# BY NAME (gate.sh then skips exactly those), or with `pending` ask {{orchestrator}} for that ruling ONCE. No ruling, no record.
+WT="$1"; WORK="$2"; TESTS="$3"; REF="$4"; . "$WORK/formula-vars.env"; P="$WORK/designed_red.pending"
+case "$REF" in ""|"<"*) echo "set the last argument: the ruling mail's id and words, or pending"; exit 1 ;; esac
+[ -n "$TESTS" ] || { echo "name the failing tests"; exit 1; }
+for T in $TESTS; do
+  [[ "$T" =~ ^Test[A-Za-z0-9_]+$ ]] || { echo "'$T' is not a Go test name"; exit 1; }
+  grep -q "$T" "$WT/$plan_path" || { echo "$T is not in $plan_path: only a red the plan requires can be ruled"; exit 1; }
+  [ "$REF" = pending ] || grep -q "$T" <<< "$REF" || { echo "$T is not named in the ruling: record only the tests it names"; exit 1; }
+done
+if [ "$REF" = pending ]; then
+  [ -f "$P" ] || { printf 'since=%s tests=%s\\n' "$(date -u +%FT%TZ)" "$TESTS" > "$P"; af mail send {{orchestrator}} -s "RULING NEEDED: PR #$pr_num phase gate is red only on tests the plan requires red" -m "Failing: $TESTS. $plan_path requires each of them red, so no phase passes make test until a ruling names them. Rule (A) accept them BY NAME (every gate then skips exactly those; finalize still asks before COMPLETE) or (B) not (the phase stays Blocked for a fix)."; }
+  echo "AWAITING_RED_RULING $(cat "$P")"; exit 0
+fi
+{ cat "$WORK/designed_red.tests" 2>/dev/null; printf '%s\\n' $TESTS; } | sort -u > "$WORK/designed_red.tests.tmp" && mv "$WORK/designed_red.tests.tmp" "$WORK/designed_red.tests"; rm -f "$P"
+printf '%s tests=%s ruling=%s\\n' "$(date -u +%FT%TZ)" "$TESTS" "$REF" >> "$WORK/designed_red.ruling"
+echo "RULED RED: $(xargs < "$WORK/designed_red.tests") -- gate.sh now skips exactly these"
+RULE
+RESUME="af sling --agent rapid-soldesign-engineer --reset {{outline_path}}"
+# --- 1. classify the input; every accepted form resolves to the PR this run works on (fail closed) --
+# Three forms are accepted: a PR URL, a GitHub issue URL, or a path to the plan at HEAD.
+CREATED_PR=no; ORCH_BRANCH=$(git -C "$WT" branch --show-current); [ -n "$ORCH_BRANCH" ] || ORCH_BRANCH="af/${AF_ACTOR}-work"
+case "{{outline_path}}" in
+  https://github.com/*/pull/[0-9]*)
+    PR_NUM=$(echo "{{outline_path}}" | grep -oE '[0-9]+$') ;;
+  https://github.com/*/issues/[0-9]*)
+    ISSUE_NUM=$(echo "{{outline_path}}" | grep -oE '[0-9]+$')
+    OWNER=$(echo "{{outline_path}}" | sed -E 's|https://github.com/([^/]+)/[^/]+/issues/.*|\\1|')
+    REPO=$(echo "{{outline_path}}"  | sed -E 's|https://github.com/[^/]+/([^/]+)/issues/.*|\\1|')
+    PRS=$(gh api graphql -f query='query($owner:String!,$repo:String!,$number:Int!){ repository(owner:$owner,name:$repo){ issue(number:$number){ closedByPullRequestsReferences(first:50, includeClosedPrs:true){ nodes { number } } } } }' -F owner="$OWNER" -F repo="$REPO" -F number="$ISSUE_NUM" --jq '[.data.repository.issue.closedByPullRequestsReferences.nodes[].number]')
+    COUNT=$(echo "$PRS" | jq 'length')
+    if [ "$COUNT" -eq 1 ]; then PR_NUM=$(echo "$PRS" | jq '.[0]')
+    elif [ "$COUNT" -eq 0 ]; then
+      # no closing keyword yet: fall back to a title search, accepted only when it is unambiguous
+      PR_NUM=$(gh pr list --search "$ISSUE_NUM" --state open --json number --jq 'if length==1 then .[0].number else empty end')
+      [ -n "$PR_NUM" ] || { af mail send {{orchestrator}} -s "ESCALATE: no PR found for issue #$ISSUE_NUM" -m "Issue #$ISSUE_NUM has no PR that closes it and no single open PR that mentions it; nothing was dispatched. Resume: af sling --agent rapid-soldesign-engineer --reset <pr-url>"; exit 1; }
+    else af mail send {{orchestrator}} -s "ESCALATE: cannot resolve issue to a single linked PR" -m "Issue #$ISSUE_NUM is closed by $COUNT PRs, not one; nothing was dispatched. Resume: af sling --agent rapid-soldesign-engineer --reset <pr-url>"; exit 1; fi ;;
+  http://*|https://*)
+    af mail send {{orchestrator}} -s "ESCALATE: unsupported input for rapid-soldesign-engineer" -m "'{{outline_path}}' is a URL but neither a GitHub PR nor a GitHub issue; nothing was dispatched. Resume: af sling --agent rapid-soldesign-engineer --reset <pr-url>"; exit 1 ;;
+  *)
+    # MODE=path: the plan is a file at HEAD. The children take only a PR
+    # URL, so this run opens the PR now (as a draft; it is marked ready when the final CI is green) and the
+    # outline gains one trailer line so it is part of the PR's diff, which is how the children locate it.
+    PLAN="{{outline_path}}"; PLAN="${PLAN#$WT/}"; PLAN="${PLAN#./}"
+    [ -f "$WT/$PLAN" ] || { af mail send {{orchestrator}} -s "ESCALATE: outline path not found" -m "'{{outline_path}}' does not exist in this worktree ($WT, branch $ORCH_BRANCH cut from the default branch); nothing was dispatched. Resume: af sling --agent rapid-soldesign-engineer --reset <pr-url-or-path>"; exit 1; }
+    case "$PLAN" in *implementation_plan_outline.md) ;; *) af mail send {{orchestrator}} -s "ESCALATE: outline path does not name an implementation_plan_outline.md" -m "'{{outline_path}}' exists but is not an implementation_plan_outline.md; nothing was dispatched. Resume: af sling --agent rapid-soldesign-engineer --reset <path-to-implementation_plan_outline.md>"; exit 1 ;; esac
+    ISSUE_NUM=$(echo "$PLAN" | grep -oE '\\.designs/[0-9]+/' | grep -oE '[0-9]+' | head -1)
+    TITLE=$(head -1 "$WT/$PLAN" | sed 's/^# *//')
+    git -C "$WT" checkout -q -B "$ORCH_BRANCH"
+    printf '\\n<!-- rapid-soldesign-engineer run opened %s; ledger: engineering-progress.md beside this file -->\\n' "$(date -u +%FT%TZ)" >> "$WT/$PLAN"
+    git -C "$WT" add "$PLAN"; git -C "$WT" commit -q -m "chore(engineer): open PR for $PLAN"
+    git -C "$WT" push -q origin HEAD:"$ORCH_BRANCH"
+    BODY=$(printf '%sPhased implementation of %s by rapid-soldesign-engineer. Opened as a draft; marked ready for review when every phase is verified and CI is green on the final head.' "${ISSUE_NUM:+Resolves #$ISSUE_NUM. }" "$PLAN")
+    PR_URL=$(gh pr create --draft --base {{default_branch}} --head "$ORCH_BRANCH" --title "feat: ${TITLE:-$PLAN}" --body "$BODY")
+    PR_NUM=$(echo "$PR_URL" | grep -oE '[0-9]+$'); CREATED_PR=yes
+    [ -n "$PR_NUM" ] || { af mail send {{orchestrator}} -s "ESCALATE: could not open a PR for $PLAN" -m "The plan exists but gh pr create returned no PR number; nothing was dispatched. Output: $PR_URL Resume: af sling --agent rapid-soldesign-engineer --reset <pr-url>"; exit 1; } ;;
+esac
+PR_URL=$(gh pr view "$PR_NUM" --json url --jq '.url')
+SRC_BRANCH=$(gh pr view "$PR_NUM" --json headRefName --jq '.headRefName')
+{ [ -n "$SRC_BRANCH" ] && git -C "$WT" ls-remote --heads origin "$SRC_BRANCH" | grep -q .; } || { af mail send {{orchestrator}} -s "ESCALATE: PR #$PR_NUM has no reachable head branch" -m "PR #$PR_NUM reports head branch '$SRC_BRANCH' and origin does not have it; nothing was dispatched. Resume: $RESUME"; exit 1; }
+RESUME="af sling --agent rapid-soldesign-engineer --reset $PR_URL"
+printf 'pr_num="%s"\\npr_url="%s"\\nsrc_branch="%s"\\norch_branch="%s"\\ncreated_pr="%s"\\n' "$PR_NUM" "$PR_URL" "$SRC_BRANCH" "$ORCH_BRANCH" "$CREATED_PR" > "$WORK/formula-vars.env"
+echo "INPUT OK: pr=$PR_NUM branch=$SRC_BRANCH orch_branch=$ORCH_BRANCH created_pr=$CREATED_PR"
+PB="$WORK/plan_blocked"
+if [ -f "$PB" ] && [ "$(git -C "$WT" ls-remote origin "refs/heads/$SRC_BRANCH" | cut -f1)" = "$(sed -E 's/^head=([0-9a-f]+) .*/\\1/' "$PB")" ]; then
+  echo "BLOCKED_BY_PLAN $(cat "$PB") -- $SRC_BRANCH has not moved since it was escalated; nothing re-run or re-mailed. Reply with this line alone until a push resolves it."; exit 1
+fi
+rm -f "$PB"
+
+# --- 3. baseline the shared worktree on the PR head; merge the default branch; gate; push -----
+git -C "$WT" fetch -q origin "$SRC_BRANCH" {{default_branch}}
+git -C "$WT" checkout -q -B "$ORCH_BRANCH" "origin/$SRC_BRANCH"
+if ! git -C "$WT" merge "origin/{{default_branch}}" --no-edit; then
+  git -C "$WT" status --short
+  echo "CONFLICTS above: resolve each file SEMANTICALLY (read both sides in full), then: git -C $WT add -A && git -C $WT commit --no-edit, then re-run this block"
+  exit 1
+fi
+G=$(bash "$WORK/gate.sh" "$WT" "$WORK" "$WORK/gate-load.log") || { echo "$G"; echo "RED GATE after merge: semantic conflict. Resolve reading both parents (git -C $WT show HEAD^1:<file> / HEAD^2:<file>), fold the fix into the merge commit, re-run this block. Do NOT push."; exit 1; }; echo "$G"
+git -C "$WT" push origin HEAD:"$SRC_BRANCH"
+echo "BASELINE OK: $(git -C "$WT" rev-parse --short HEAD) pushed to $SRC_BRANCH"
+
+# --- 4. locate the outline on the PR branch (never a guessed path) ---------------------------
+OUTLINE_PATH=$(git -C "$WT" diff --name-only "origin/{{default_branch}}...HEAD" -- '*implementation_plan_outline.md' | head -1)
+[ -n "$OUTLINE_PATH" ] || { af mail send {{orchestrator}} -s "ESCALATE: no implementation_plan_outline.md on PR #$PR_NUM" -m "Branch $SRC_BRANCH adds no implementation_plan_outline.md relative to origin/{{default_branch}}; nothing was dispatched. Resume: $RESUME"; exit 1; }
+OUTLINE_DIR=$(dirname "$OUTLINE_PATH")
+printf 'plan_path="%s"\\noutline_dir="%s"\\n' "$OUTLINE_PATH" "$OUTLINE_DIR" >> "$WORK/formula-vars.env"
+OUT="$WT/$OUTLINE_PATH"; echo "OUTLINE: $OUTLINE_PATH"
+
+# --- 5. phase headings, enumerated with the EXTRACTOR's own block so the ledger and the extractor agree ---
+OUT="$WT/$OUTLINE_PATH"
+mapfile -t PHASE_NUMS < <(
+    grep -E '^#{2,3} .*Phase [0-9]+[A-Za-z]?:' "$OUT" |
+    sed -E 's/.*Phase ([0-9]+[A-Za-z]?).*/\\1/' |
+    while IFS= read -r p; do num="${p%%[A-Za-z]*}"; suffix="${p#"$num"}"; printf '%05d%s %s\\n' "$num" "${suffix:- }" "$p"; done |
+    sort -u | awk '{print $2}'
+)
+[ "${#PHASE_NUMS[@]}" -gt 0 ] || { af mail send {{orchestrator}} -s "ESCALATE: outline has no parseable phase headings on PR #$PR_NUM" -m "$OUTLINE_PATH has no '## Phase N:' heading; nothing was dispatched. Resume: fix the headings, push, then $RESUME"; exit 1; }
+echo "PHASES OK: ${PHASE_NUMS[*]}"
+
+# --- 6. capability per phase: every phase is implemented by {{impl_name}}; a `manual` phase or a listed blocker refuses the plan
+declare -A PHASE_TITLE PHASE_CAP PHASE_AGENT; MANUAL_PHASES=()
+mapfile -t HL < <(grep -nE '^#{2,3} .*Phase [0-9]+[A-Za-z]?:' "$OUT"); TOTAL=$(wc -l < "$OUT")
+for i in "${!HL[@]}"; do
+  LINE="${HL[$i]%%:*}"; HEAD_TXT="${HL[$i]#*:}"
+  PNUM=$(echo "$HEAD_TXT" | sed -E 's/.*Phase ([0-9]+[A-Za-z]?).*/\\1/')
+  [ -z "${PHASE_TITLE[$PNUM]+x}" ] || continue
+  if [ $((i+1)) -lt "${#HL[@]}" ]; then END=$(( ${HL[$((i+1))]%%:*} - 1 )); else END="$TOTAL"; fi
+  SECTION=$(sed -n "${LINE},${END}p" "$OUT")
+  PHASE_TITLE[$PNUM]=$(echo "$HEAD_TXT" | sed -E 's/^#+ .*Phase [0-9]+[A-Za-z]?: *//' | tr -d '|')
+  SKILL=$(echo "$SECTION" | grep -A1 'Recommended Skill' | grep -oE '`/?[a-z][-a-z]*`' | head -1 | tr -d '`/' || true)
+  [ "$SKILL" != manual ] || MANUAL_PHASES+=("$PNUM")
+  PHASE_CAP[$PNUM]=implement; PHASE_AGENT[$PNUM]="{{impl_name}}"
+done
+[ "${#MANUAL_PHASES[@]}" -eq 0 ] || { printf 'head=%s manual phases %s\\n' "$(git -C "$WT" rev-parse HEAD)" "${MANUAL_PHASES[*]}" > "$PB"; af mail send {{orchestrator}} -s "ESCALATE: outline has manual phases on PR #$PR_NUM" -m "Phases ${MANUAL_PHASES[*]} of $OUTLINE_PATH have Recommended Skill manual. Manual phases are not accepted: every phase is implemented by {{impl_name}}, and work no agent can automate is a blocker. Nothing was dispatched. Resume: replan those phases as agent-implemented work, or list them under ## Blockers and resolve them, push, then $RESUME"; exit 1; }
+BLOCKERS=$(awk '/^## Blockers/ { f=1; next } f && /^## / { exit } f && /^- / { print }' "$OUT")
+[ -z "$BLOCKERS" ] || { printf 'head=%s blockers: %s\\n' "$(git -C "$WT" rev-parse HEAD)" "$(echo "$BLOCKERS" | paste -sd ';' - | cut -c1-400)" > "$PB"; af mail send {{orchestrator}} -s "ESCALATE: outline lists blockers on PR #$PR_NUM" -m "$OUTLINE_PATH lists work no agent can automate under ## Blockers: $(echo "$BLOCKERS" | paste -sd ';' -). Nothing was dispatched. Resume: resolve each blocker and remove it from the outline, push, then $RESUME"; exit 1; }
+: > "$WORK/phase_map"; for PNUM in "${PHASE_NUMS[@]}"; do printf '%s\\t%s\\t%s\\t%s\\n' "$PNUM" "${PHASE_CAP[$PNUM]}" "${PHASE_AGENT[$PNUM]:--}" "${PHASE_TITLE[$PNUM]}" >> "$WORK/phase_map"; done
+echo "CAPABILITIES OK:"; cat "$WORK/phase_map"
+# --- 6b. designed red: a plan that requires a check/test to STAY red can never pass the phase gate or a green final CI;
+# ask for the ruling now (non-fatal), so finalize does not stall hours on an unanswered question
+grep -niE '(designed[- ]red|stays? red|red until|red by design|expected (to be |to stay )?red|only test allowed to fail| red [^.]{0,80}(is|are) (expected|required))' "$OUT" | cut -c1-240 > "$WORK/designed_red.txt" || true
+if [ -s "$WORK/designed_red.txt" ]; then
+  echo "DESIGNED-RED NOTICE: the outline requires red in $(wc -l < "$WORK/designed_red.txt") place(s):"; cat "$WORK/designed_red.txt"
+  [ -f "$WORK/designed_red.mailed" ] || { af mail send {{orchestrator}} -s "HEADS-UP PR #$PR_NUM: the plan requires checks/tests to stay red" -m "$OUTLINE_PATH requires red here: $(paste -sd ';' "$WORK/designed_red.txt" | cut -c1-1500). A required red cannot pass the per-phase gate (if it is a make test test) or a green final CI. Finalize will verify on the final head that ONLY the required red fails, then ask you once to accept it as the PR's final CI state. Rule now if you can, naming each test you accept red by its Go test name: every make-test gate skips exactly the tests a ruling names, and no others." && touch "$WORK/designed_red.mailed"; }
+fi
+
+# --- 7. ledger: build it, or reconcile an existing one (resume), record run notes, then PUSH it -------------
+LEDGER_REL="$OUTLINE_DIR/engineering-progress.md"; LEDGER="$WT/$LEDGER_REL"
+git -C "$WT" checkout -q -B "$ORCH_BRANCH" "origin/$SRC_BRANCH"
+SHA=$(git -C "$WT" rev-parse --short "origin/$SRC_BRANCH"); TS=$(date -u +%FT%TZ)
+if ! git -C "$WT" cat-file -e "origin/$SRC_BRANCH:$LEDGER_REL" 2>/dev/null; then
+  {
+    echo "# Engineering Progress: $(head -1 "$OUT" | sed 's/^# *//')"; echo
+    echo "**Started**: $TS"; echo "**Status**: In Progress"; echo "**Outline Path**: $OUTLINE_PATH"
+    echo "**Source PR**: $PR_NUM"; echo "**Source Branch**: $SRC_BRANCH"; echo "**Orchestrator**: $AF_ACTOR"; echo "**Total Phases**: $(wc -l < "$WORK/phase_map")"; echo
+    echo "## Phase Status"; echo; echo "| Phase | Title | Capability | Agent | Status | Ledger SHA | Started | Completed |"; echo "|---|---|---|---|---|---|---|---|"
+    while IFS=$'\\t' read -r P C A T; do echo "| $P | $T | $C | $A | Pending | - | - | - |"; done < "$WORK/phase_map"
+  } > "$LEDGER"
+fi
+while IFS=$'\\t' read -r P C A T; do
+  if git -C "$WT" cat-file -e "origin/$SRC_BRANCH:$OUTLINE_DIR/IMPLREADME_PHASE${P}.md" 2>/dev/null; then
+    awk -F'|' -v OFS='|' -v p="$P" -v sha="$SHA" -v ts="$TS" '$2 == " " p " " && $6 == " Pending " { $6=" Extracted "; $7=" " sha " "; $8=" " ts " " } { print }' "$LEDGER" > "$LEDGER.tmp" && mv "$LEDGER.tmp" "$LEDGER"
+  fi
+done < "$WORK/phase_map"
+# --- 7b. start_phase: rows below it that are not yet Complete become Skipped (operator decision, recorded, never faked)
+if [ -n "{{start_phase}}" ] && [ "{{start_phase}}" != "1" ]; then
+  norm() { local n="${1%%[A-Za-z]*}"; printf '%05d%s' "$n" "${1#"$n"}"; }; NS=$(norm "{{start_phase}}")
+  while IFS=$'\\t' read -r P C A T; do
+    [[ "$(norm "$P")" < "$NS" ]] || continue
+    awk -F'|' -v OFS='|' -v p="$P" -v sha="$SHA" -v ts="$TS" '$2 == " " p " " && ($6 == " Pending " || $6 == " Extracted " || $6 == " Implemented ") { $6=" Skipped "; $7=" " sha " "; $9=" " ts " " } { print }' "$LEDGER" > "$LEDGER.tmp" && mv "$LEDGER.tmp" "$LEDGER"
+  done < "$WORK/phase_map"
+  echo "start_phase={{start_phase}}: phases below it that were Pending or Extracted are now Skipped (listed as operator follow-ups)"
+fi
+git -C "$WT" add "$LEDGER_REL"; git -C "$WT" reset -q HEAD -- .agentfactory/ 2>/dev/null || true
+git -C "$WT" diff --cached --quiet || git -C "$WT" commit -q -m "chore(engineer): ledger for PR #$PR_NUM"
+git -C "$WT" push origin HEAD:"$SRC_BRANCH"
+cd "$ME"; echo "LEDGER OK: $LEDGER_REL on origin/$SRC_BRANCH"; grep -E '^\\| [0-9]+[A-Za-z]? \\|' "$LEDGER"
+echo "LOAD-AND-PLAN COMPLETE"
+```
+
+**Exit criteria:**
+- The block printed `LOAD-AND-PLAN COMPLETE` (any earlier exit produced ONE ESCALATE mail and no `af done`; a blocked plan answers later wakes with `BLOCKED_BY_PLAN` and no further mail)
+- pr_num, pr_url, src_branch, orch_branch, created_pr, plan_path, outline_dir recorded in `$WORK/formula-vars.env`; `$WORK/phase_map`, `$WORK/gate.sh` and `$WORK/rule_red.sh` written
+- Worktree on `$orch_branch` at the PR head with the default branch merged; `make build && make test` GREEN through `$WORK/gate.sh`; pushed
+- Outline parsed with phase count > 0, no `manual` phase and no listed blocker; every phase routed to {{impl_name}}
+- Ledger present on origin/$src_branch with one row per phase, reconciled, committed AND pushed
+- `af done` run from `$ME`, then `af handoff` in the same turn: execute-phases answers hours of wakes, and starting it in a fresh session keeps this step's context out of every one of them
+"""
+
+[[steps]]
+id = "execute-phases"
+title = "Run the detached phase loop to completion; the loop dispatches, verifies, and advances; you heartbeat"
+needs = ["load-and-plan"]
+description = """
+**Entry criteria:** load-and-plan printed `LOAD-AND-PLAN COMPLETE`; ledger committed on origin/$src_branch.
+
+The loop below makes every inter-phase decision. You write it verbatim, launch it once, and then
+answer every wake (watchdog nudge, NEW MAIL banner from a child, SessionStart re-prime,
+STEP_FIDELITY mail) with the ONE status check in action 3 and nothing else. You never read or delete
+child mail (the loop consumes it), never dispatch, never `af done` until the check prints
+`LOOP_DONE`, and never relaunch while the loop is alive.
+
+Every block starts with this PRELUDE:
+```bash
+ME="${AF_WORKTREE:-$AF_ROOT}/.agentfactory/agents/${AF_ACTOR}"; WT="${AF_WORKTREE:-$AF_ROOT}"; WORK="$ME/.work"; mkdir -p "$WORK/ci"; cd "$ME"
+[ -f "$WORK/formula-vars.env" ] && . "$WORK/formula-vars.env"
+```
+
+**Actions:**
+
+1. **Write the loop script VERBATIM to `$WORK/phase_loop.sh`** (a file write to your own agent directory; every `{{…}}` below has already been rendered for this run):
+   ```bash
+   #!/bin/bash
+   # rapid-soldesign-engineer phase loop. Detached: it runs whether or not the orchestrator is awake,
+   # and every decision between phases is made here. Usage: phase_loop.sh <agent-dir> <worktree>
+   ME="$1"; WT="$2"; WORK="$ME/.work"; mkdir -p "$WORK"; cd "$ME" || exit 1
+   echo $$ > "$WORK/loop.pid"
+   . "$WORK/formula-vars.env"
+   LEDGER_REL="$outline_dir/engineering-progress.md"; LEDGER="$WT/$LEDGER_REL"
+   EXTRACT="{{extract_name}}"; IMPL="{{impl_name}}"; WAIT_MAX=10800
+   RESUME="af sling --agent rapid-soldesign-engineer --reset $pr_url"
+   log() { echo "$(date -u +%FT%TZ) $*"; }
+   status() { printf 'ts=%s phase=%s status=%s state=%s child=%s\\n' "$(date -u +%FT%TZ)" "$1" "$2" "$3" "$4" > "$WORK/loop.status"; log "phase=$1 status=$2 state=$3 child=$4"; }
+   ledger_row() { git -C "$WT" show "origin/$src_branch:$LEDGER_REL" 2>/dev/null | awk -F'|' 'NF>=10 && $2 ~ /^ [0-9]+[A-Za-z]? $/ { s=$6; gsub(/^ +| +$/,"",s); if (s!="Complete" && s!="Skipped") { print; exit } }'; }
+   checkout_pr_head() { # checkout_pr_head <phase> <purpose>: fail CLOSED -- an unchecked checkout once committed onto a child's local RED branch and pushed it to the PR
+     git -C "$WT" fetch -q origin "$src_branch" && git -C "$WT" checkout -q -B "$orch_branch" "origin/$src_branch" && return 0
+     git -C "$WT" status --short --branch
+     af mail send "${AF_ACTOR:-rapid-soldesign-engineer}" -s "LOOP HALTED: PR #$pr_num phase $1 — you own the resolution" -m "The shared worktree cannot be checked out at origin/$src_branch ($2). Nothing was committed or pushed and the ledger row is unchanged. The branch and dirty files are listed in $WORK/loop.log; they are usually a child's unpushed work: preserve them (commit them to the PR branch, or set them aside) and never discard them, then relaunch the loop (action 2)."
+     status "$1" - halted "-"; echo "LOOP HALTED phase=$1 reason=checkout of origin/$src_branch failed ($2); nothing pushed"; exit 1
+   }
+   advance() { # advance <phase> <status>: rewrite one ledger row, commit, push (the resume key lives on origin)
+     checkout_pr_head "$1" "setting phase $1 to $2"
+     local sha ts; sha=$(git -C "$WT" rev-parse --short "origin/$src_branch"); ts=$(date -u +%FT%TZ)
+     awk -F'|' -v OFS='|' -v p="$1" -v st="$2" -v sha="$sha" -v ts="$ts" '$2 == " " p " " { $6=" " st " "; $7=" " sha " "; if (st=="Extracted" && $8 ~ /^ *- *$/) $8=" " ts " "; if (st=="Complete" || st=="Blocked") $9=" " ts " " } { print }' "$LEDGER" > "$LEDGER.tmp" && mv "$LEDGER.tmp" "$LEDGER"
+     git -C "$WT" add "$LEDGER_REL"; git -C "$WT" reset -q HEAD -- .agentfactory/ 2>/dev/null || true
+     git -C "$WT" diff --cached --quiet || git -C "$WT" commit -q -m "chore(engineer): phase $1 -> $2"
+     git -C "$WT" push -q origin HEAD:"$src_branch" || { git -C "$WT" pull -q --rebase origin "$src_branch" && git -C "$WT" push -q origin HEAD:"$src_branch"; }
+     log "LEDGER phase $1 -> $2 @ $(git -C "$WT" rev-parse --short "origin/$src_branch")"
+   }
+   halt() { # halt <phase> <reason>: Blocked row, self-mail with the evidence — the AGENT owns diagnosis and resume — LOOP HALTED, exit 1
+     advance "$1" Blocked
+     af mail send "${AF_ACTOR:-rapid-soldesign-engineer}" -s "LOOP HALTED: PR #$pr_num phase $1 — you own the resolution" -m "$2 Diagnose from $WORK/loop.log, fix the cause with your own judgment, set the ledger row for phase $1 back to Pending or Extracted, push, then relaunch the loop (action 2)."
+     status "$1" Blocked halted "-"; echo "LOOP HALTED phase=$1 reason=$2"; exit 1
+   }
+   alive() { tmux has-session -t "af-$1" 2>/dev/null; }
+   child_owner() { cat "$WT/.agentfactory/agents/$1/.runtime/dispatch_owner" 2>/dev/null; }
+   consume_mail() { af mail inbox --json 2>/dev/null | jq -r --arg a "$1" '.[] | select(.from==$a) | .id' | while read -r id; do af mail delete "$id" >/dev/null 2>&1; done; }
+   resync() { checkout_pr_head "${N:--}" "re-syncing the worktree to the PR head"; }
+   child_step() { af agents list --json 2>/dev/null | jq -r --arg a "$1" '.[] | select(.name==$a) | .step_id // empty'; }
+   run_child() { # run_child <agent> <phase>: dispatch with the PR URL, wait for the session to end, re-sync; 0=ended 1=could not run 3=stalled (no step advance for WAIT_MAX)
+     local CH="$1" N="$2" T0
+     if alive "$CH" && [ "$(child_owner "$CH")" != "$AF_ACTOR" ]; then   # the agent name is a singleton; wait for another dispatcher's run to end
+       status "$N" "$STATUS" "waiting-for-busy-$CH" "$CH"; T0=$(date +%s); while alive "$CH"; do sleep 30; [ $(( $(date +%s) - T0 )) -le "$WAIT_MAX" ] || return 1; done
+     fi
+     if ! alive "$CH"; then
+       resync; [ -z "$(git -C "$WT" status --porcelain -- ':!.agentfactory/')" ] || { git -C "$WT" status --short; halt "$N" "shared worktree is dirty before dispatching $CH."; }
+       cd "$ME"; af sling --agent "$CH" --reset "$pr_url" >> "$WORK/sling.log" 2>&1 || return 1
+       sleep 5; alive "$CH" || return 1
+       log "DISPATCHED $CH for phase $N at $(git -C "$WT" rev-parse --short "origin/$src_branch")"
+     fi
+     # The clock restarts whenever the child's formula step advances: a wall-clock cap took down a child still
+     # progressing at 3h, and its af down -> af up gap let the dispatcher --reset the instance away.
+     T0=$(date +%s); STEP=""
+     while alive "$CH"; do status "$N" "$STATUS" "waiting-for-$CH" "$CH"; sleep 30
+       S=$(child_step "$CH"); [ -z "$S" ] || [ "$S" = "$STEP" ] || { STEP="$S"; T0=$(date +%s); }
+       [ $(( $(date +%s) - T0 )) -le "$WAIT_MAX" ] || { cd "$ME"; af down "$CH" >/dev/null 2>&1 || true; consume_mail "$CH"; resync; return 3; }
+     done
+     consume_mail "$CH"; [ -f "$WT/.agentfactory/agents/$CH/.runtime/improvement_pending" ] || { cd "$ME"; af down "$CH" >/dev/null 2>&1 || true; }
+     resync; return 0
+   }
+   # ------------------------------------------------------------------ the loop -----------
+   log "LOOP START pr=#$pr_num branch=$src_branch outline=$plan_path"
+   while true; do
+     git -C "$WT" fetch -q origin "$src_branch"
+     ROW=$(ledger_row); [ -n "$ROW" ] || { status "-" - all-done "-"; af mail send "${AF_ACTOR:-rapid-soldesign-engineer}" -s "LOOP DONE: PR #$pr_num all phases closed" -m "Every ledger row on origin/$src_branch is Complete or Skipped and the phase loop has exited. Run the wake status check (action 3): it reads LOOP_DONE, and action 4 proves the ledger from origin before advancing to finalize."; echo "LOOP DONE"; exit 0; }
+     N=$(echo "$ROW" | awk -F'|' '{gsub(/ /,"",$2); print $2}'); STATUS=$(echo "$ROW" | awk -F'|' '{gsub(/ /,"",$6); print $6}')
+     [ "$STATUS" = Blocked ] && { status "$N" Blocked halted "-"; af mail send "${AF_ACTOR:-rapid-soldesign-engineer}" -s "LOOP HALTED: PR #$pr_num phase $N — you own the resolution" -m "The ledger row for phase $N is already Blocked (a prior run halted here). Diagnose from $WORK/loop.log, fix the cause with your own judgment, set the ledger row for phase $N back to Pending or Extracted, push, then relaunch the loop (action 2)."; echo "LOOP HALTED phase=$N reason=row is Blocked"; exit 1; }
+     EXTRACTED=no; git -C "$WT" cat-file -e "origin/$src_branch:$outline_dir/IMPLREADME_PHASE${N}.md" 2>/dev/null && EXTRACTED=yes
+     HIGHEST=$(git -C "$WT" ls-tree -r --name-only "origin/$src_branch" -- "$outline_dir" | grep -oE 'IMPLREADME_PHASE[0-9]+[A-Za-z]?\\.md$' | sed -E 's/IMPLREADME_PHASE(.*)\\.md/\\1/' | sort -V | tail -1)
+     if [ -n "$HIGHEST" ] && [ "$(printf '%s\\n' "$N" "$HIGHEST" | sort -V | tail -1)" != "$N" ] && { [ "$STATUS" = Pending ] || [ "$STATUS" = Extracted ]; }; then
+       halt "$N" "IMPLREADME_PHASE$HIGHEST.md exists on origin while phase $N is $STATUS; $IMPL would implement the wrong phase. Remove the premature IMPLREADME from the branch, push, re-sling."
+     fi
+     if [ "$STATUS" = Pending ] && [ "$EXTRACTED" = yes ]; then advance "$N" Extracted; continue; fi
+     if [ "$STATUS" = Extracted ] && [ "$EXTRACTED" = no ]; then advance "$N" Pending; continue; fi
+     if [ "$EXTRACTED" = no ]; then
+       # --- Extract IMPLREADME via the extraction agent ---
+       run_child "$EXTRACT" "$N"; RC=$?
+       [ "$RC" -eq 1 ] && halt "$N" "$EXTRACT could not be dispatched (af sling failed or the session never appeared; see $WORK/sling.log)."
+       [ "$RC" -eq 3 ] && halt "$N" "$EXTRACT made no step progress for ${WAIT_MAX}s on phase $N (stalled; its session was stopped, its .runtime kept)."
+       git -C "$WT" cat-file -e "origin/$src_branch:$outline_dir/IMPLREADME_PHASE${N}.md" 2>/dev/null || halt "$N" "ERROR: IMPLREADME_PHASE${N}.md was not created after extraction (the extractor found nothing pending; the outline and the ledger disagree)."
+       advance "$N" Extracted; continue
+     fi
+     # --- Implement via the implementation agent (Implemented = it landed; a relaunch then re-runs only the gate) ---
+     if [ "$STATUS" != Implemented ]; then
+       run_child "$IMPL" "$N"; RC=$?
+       [ "$RC" -eq 1 ] && halt "$N" "$IMPL could not be dispatched (af sling failed or the session never appeared; see $WORK/sling.log)."
+       [ "$RC" -eq 3 ] && halt "$N" "$IMPL made no step progress for ${WAIT_MAX}s on phase $N (stalled; its session was stopped, its .runtime kept)."
+       advance "$N" Implemented
+     fi
+     # --- Per-phase gate (default tier; necessary but NOT sufficient; CI is the authoritative surface at finalize) ---
+     status "$N" Implemented "gate" "-"
+     G=$(bash "$WORK/gate.sh" "$WT" "$WORK" "$WORK/gate-phase$N.log") || halt "$N" "ERROR: Build or tests failed after Phase $N. $G"
+     log "$G"; advance "$N" Complete
+     log "Phase $N: COMPLETE"
+   done
+   ```
+
+2. **Launch the loop ONCE, detached, guarded by its pid file (this is the RACE GUARD: a second live loop would race the first on every push):**
+   ```bash
+   if [ -f "$WORK/loop.pid" ] && kill -0 "$(cat "$WORK/loop.pid")" 2>/dev/null; then echo "loop already alive (pid $(cat "$WORK/loop.pid")); not relaunching"; else
+     [ -s "$WORK/phase_loop.sh" ] || { echo "phase_loop.sh missing; write it (action 1) first"; exit 1; }
+     bash -n "$WORK/phase_loop.sh" || { echo "phase_loop.sh does not parse; rewrite it verbatim from action 1"; exit 1; }
+     # action 3 greps the whole log, so a resolved halt left in it would read LOOP_HALTED forever
+     ! grep -qs '^LOOP HALTED' "$WORK/loop.log" || mv "$WORK/loop.log" "$WORK/loop.log.halted-$(date -u +%Y%m%dT%H%M%SZ)"
+     nohup setsid bash "$WORK/phase_loop.sh" "$ME" "$WT" >> "$WORK/loop.log" 2>&1 &
+     sleep 3; echo "loop launched pid=$(cat "$WORK/loop.pid" 2>/dev/null || echo unknown) log=$WORK/loop.log"
+   fi
+   ```
+   Then end your turn. The loop runs for hours; nothing you do speeds it up. The loop is alive from
+   this moment, so the one-line rule already governs THIS reply: it is the launch line alone -- no
+   "step closed", no summary of the phases or what the loop will do (the fidelity gate flags that
+   narrative as a deviation).
+
+3. **On EVERY wake, run exactly this and act only on its first line (watchdog nudge, NEW MAIL banner, re-prime, STEP_FIDELITY mail are all the same wake):**
+   ```bash
+   L="$WORK/loop.log"; PID=$(cat "$WORK/loop.pid" 2>/dev/null); ALIVE=no; [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null && ALIVE=yes
+   if grep -q '^LOOP DONE' "$L" 2>/dev/null; then echo "LOOP_DONE"
+   elif [ -f "$WORK/designed_red.pending" ]; then echo "AWAITING_RED_RULING $(cat "$WORK/designed_red.pending") PR #$pr_num -- the phase gate is red only on tests the plan requires red; nothing to fix or push; {{orchestrator}} or the operator must rule (A) accept them by name or (B) not"
+   elif grep -q '^LOOP HALTED' "$L" 2>/dev/null; then echo "LOOP_HALTED $(grep '^LOOP HALTED' "$L" | tail -1)"
+   elif [ "$ALIVE" = no ]; then echo "LOOP_DEAD"
+   else echo "HEARTBEAT $(date -u +%H:%M:%SZ) loop_pid=$PID $(cat "$WORK/loop.status" 2>/dev/null) origin=$(git -C "$WT" rev-parse --short "origin/$src_branch" 2>/dev/null)"; fi
+   ```
+   - `HEARTBEAT …` → end your turn. This line is the whole answer to a nudge or a banner. It is derived from the loop's pid, its status file, and origin; a stalled loop cannot fake it. Reply with the line exactly as printed and nothing else, even when the wake is a question ("are you doing your job?") or a STEP_FIDELITY mail. Added commentary, an extra `af prime`, or reading or deleting the fidelity mail each draws a new STEP_FIDELITY.
+   - `LOOP_DONE` → run action 4.
+   - `LOOP_HALTED …` → run action 5.
+   - `AWAITING_RED_RULING …` → reply with the line alone and end your turn (the request was mailed once). The exception is a wake that DELIVERS the ruling: read it and finish action 5's ruled-red resolution.
+   - `LOOP_DEAD` → run action 2 (it relaunches only when no loop is alive; the loop re-derives every phase from origin, so a relaunch never repeats finished work).
+
+4. **LOOP_DONE: prove it from origin, then advance the formula:**
+   ```bash
+   git -C "$WT" fetch -q origin "$src_branch"
+   OPEN=$(git -C "$WT" show "origin/$src_branch:$outline_dir/engineering-progress.md" | awk -F'|' 'NF>=10 && $2 ~ /^ [0-9]+[A-Za-z]? $/ { s=$6; gsub(/^ +| +$/,"",s); if (s!="Complete" && s!="Skipped") print $2 ":" s }' | xargs)
+   [ -z "$OPEN" ] || { echo "LOOP DONE but ledger rows are still open: $OPEN; relaunch the loop (action 2)"; exit 1; }
+   echo "ALL PHASES COMPLETE OR SKIPPED"; cd "$ME"; af done && af handoff
+   ```
+   The handoff starts finalize in a fresh session: its blocks need only `$WORK` and the step text, not the hours of wakes behind it.
+
+5. **LOOP_HALTED: you own the resolution — the loop wrote the Blocked row and mailed YOU the evidence.** Diagnose the cause from the halt reason and `$WORK/loop.log` (a gate halt names its failing tests and its `$WORK/gate-phase<N>.log`; grep that log, do not print it), fix it with your own judgment (the worktree, the branch, and the ledger are yours; a dirty tree is usually a child's unpushed work — commit, preserve, or remove as the content warrants, never discard it, leaving `.agentfactory/` alone), set the phase row, push, then relaunch the loop (action 2, which also rotates the halted log). Set the row to `Implemented` when the implementation landed and only the gate was red (the loop re-runs only the gate), `Extracted` to re-implement, `Pending` to re-extract: `Extracted` re-dispatches {{impl_name}} with `--reset`, which restarts its whole formula, so never use it for a phase whose implementation is on the branch. Do NOT `af done` — the step advances only on `LOOP_DONE`.
+   **Ruled red.** A gate halt whose every failing test is one $plan_path requires red is NOT a defect to fix, and you must not weaken the tests or hand-mark the row Complete. Record the ruling that accepts those tests BY NAME: the reply to load-and-plan's HEADS-UP mail, or any later ruling from {{orchestrator}} or the operator. If none has arrived, pass `pending` as the last argument: it asks ONCE, and action 3 then prints `AWAITING_RED_RULING`. A ruling of (B) means `rm "$WORK/designed_red.pending"`, then resolve the halt as any other red.
+   ```bash
+   bash "$WORK/rule_red.sh" "$WT" "$WORK" "<TestA TestB>" "<ruling mail id: its words, quoted>"   # or: ... "<TestA TestB>" pending
+   ```
+   Once it prints `RULED RED`, set the row to `Implemented`, push, and relaunch (action 2). The loop's gate then skips exactly those tests, and so do finalize's gates. The final CI still needs finalize's own ruling before COMPLETE.
+
+**Exit criteria:**
+- `$WORK/phase_loop.sh` written verbatim, parses (`bash -n`), launched exactly once per live pid
+- Every wake produced exactly one status line from action 3, and the reply was that line alone with no commentary; no child or fidelity mail was read or deleted by you; no dispatch was made by you
+- Every ledger row on origin/$src_branch is Complete or Skipped (operator start_phase); `af done` was run ONLY after action 4 proved it
+- On LOOP HALTED the step was NOT advanced; the Blocked row and the BLOCKED mail exist
+- The loop never commits or pushes from a tree it could not check out at origin/$src_branch (`checkout_pr_head` halts instead), and times a child out only after `WAIT_MAX` seconds with no step advance
+- A plan-required red passes a gate only through a recorded ruling that names each test (`$WORK/designed_red.tests`); a phase whose implementation landed resumes as `Implemented`, never by re-dispatch or a hand-set Complete
+- `af done` was followed by `af handoff` in the same turn
+- The loop self-mails the orchestrator on BOTH terminal states — LOOP DONE and a pre-existing-Blocked-row halt — mirroring halt(), so the finalize/resolution wake is not deferred to the next watchdog nudge
+"""
+
+[[steps]]
+id = "finalize"
+title = "Merge the default branch, push the completion summary, confirm CI on the final head, report"
+needs = ["execute-phases"]
+description = """
+**Entry criteria:** every ledger row is Complete or Skipped (execute-phases action 4 proved it).
+
+Every block starts with this PRELUDE (the same as execute-phases'; this step runs in a fresh session that never saw it):
+```bash
+ME="${AF_WORKTREE:-$AF_ROOT}/.agentfactory/agents/${AF_ACTOR}"; WT="${AF_WORKTREE:-$AF_ROOT}"; WORK="$ME/.work"; mkdir -p "$WORK/ci"; cd "$ME"
+[ -f "$WORK/formula-vars.env" ] && . "$WORK/formula-vars.env"
+```
+
+**Actions:**
+
+1. **Final merge of the default branch (orchestrator-owned), local gate, completion summary, ONE push:**
+   ```bash
+   git -C "$WT" fetch -q origin "$src_branch" {{default_branch}}; git -C "$WT" checkout -q -B "$orch_branch" "origin/$src_branch"
+   if ! git -C "$WT" merge "origin/{{default_branch}}" --no-edit; then git -C "$WT" status --short; echo "CONFLICTS: resolve each file SEMANTICALLY, then git -C $WT add -A && git -C $WT commit --no-edit, then re-run this block"; exit 1; fi
+   G=$(bash "$WORK/gate.sh" "$WT" "$WORK" "$WORK/gate-final.log") || { echo "$G"; echo "RED GATE after merge; do NOT push. If every failing test is one $plan_path requires red, record the ruling that names it (execute-phases 5: bash $WORK/rule_red.sh ...) and re-run this block; otherwise it is a semantic conflict: resolve reading both parents, fold the fix into the merge commit, re-run this block"; exit 1; }; echo "$G"
+   LEDGER_REL="$outline_dir/engineering-progress.md"; LEDGER="$WT/$LEDGER_REL"
+   PHASES=$(grep -cE '^\\| [0-9]+[A-Za-z]? \\|' "$LEDGER")
+   sed -i -E 's/^\\*\\*Status\\*\\*: .*/**Status**: COMPLETE (pending final CI)/' "$LEDGER"
+   grep -q '^## Completion Summary' "$LEDGER" || printf '\\n## Completion Summary\\n\\n**Completed**: %s\\n**Phases**: %s\\n**Execution**: one dispatched agent per extraction and per implementation; each phase gated on make build && make test; CI gated on the final head\\n' "$(date -u +%FT%TZ)" "$PHASES" >> "$LEDGER"
+   git -C "$WT" add "$LEDGER_REL"; git -C "$WT" reset -q HEAD -- .agentfactory/ 2>/dev/null || true
+   git -C "$WT" diff --cached --quiet || git -C "$WT" commit -q -m "chore(engineer): all $PHASES phases implemented on PR #$pr_num"
+   git -C "$WT" push origin HEAD:"$src_branch"
+   FINAL_HEAD=$(git -C "$WT" rev-parse "origin/$src_branch"); grep -q '^final_head=' "$WORK/formula-vars.env" && sed -i -E "s/^final_head=.*/final_head=\\"$FINAL_HEAD\\"/" "$WORK/formula-vars.env" || printf 'final_head="%s"\\n' "$FINAL_HEAD" >> "$WORK/formula-vars.env"
+   echo "FINAL HEAD $FINAL_HEAD pushed; nothing is pushed after this point"
+   ```
+
+2. **Write `$WORK/final_ci.sh` VERBATIM and launch it ONCE, detached (pid-guarded like the phase loop):**
+   ```bash
+   #!/bin/bash
+   # rapid-soldesign-engineer final CI watcher. Usage: final_ci.sh <agent-dir> <worktree>
+   ME="$1"; WT="$2"; WORK="$ME/.work"; cd "$ME" || exit 1; echo $$ > "$WORK/final_ci.pid"
+   . "$WORK/formula-vars.env"; HEAD="$final_head"; OUTF="$WORK/ci/phase-final.verdict"; STATE=""; RC=0
+   DEADLINE=$(( $(date +%s) + 300 ))
+   until [ -n "$(gh pr checks "$pr_num" 2>/dev/null)" ]; do [ "$(date +%s)" -ge "$DEADLINE" ] && { STATE=unregistered; break; }; sleep 15; done
+   if [ -z "$STATE" ]; then
+     timeout 1800 gh pr checks "$pr_num" --watch --fail-fast >/dev/null 2>&1; RC=$?
+     case "$RC" in 0) STATE=green ;; 124) STATE=timeout ;; *) STATE=red ;; esac
+     [ "$(gh pr view "$pr_num" --json headRefOid --jq .headRefOid)" = "$HEAD" ] || STATE=moved
+   fi
+   printf 'phase=final head=%s state=%s checks=[%s]\\n' "$HEAD" "$STATE" "$(gh pr checks "$pr_num" 2>/dev/null | awk '{print $2}' | sort | uniq -c | xargs)" > "$OUTF"
+   echo "FINAL CI $STATE"
+   ```
+   Launch:
+   ```bash
+   if [ -f "$WORK/final_ci.pid" ] && kill -0 "$(cat "$WORK/final_ci.pid")" 2>/dev/null; then echo "final CI watcher already alive"; else
+     rm -f "$WORK/ci/phase-final.verdict"; bash -n "$WORK/final_ci.sh" || { echo "final_ci.sh does not parse; rewrite it verbatim"; exit 1; }
+     nohup setsid bash "$WORK/final_ci.sh" "$ME" "$WT" >> "$WORK/final_ci.log" 2>&1 &
+     sleep 3; echo "final CI watcher launched pid=$(cat "$WORK/final_ci.pid" 2>/dev/null || echo unknown)"
+   fi
+   ```
+   Then end your turn. The watcher is alive from this moment, so the one-line rule already governs
+   THIS reply -- including every relaunch after a tech-lead fix (5c) or a `HEAD_ADVANCED`: the reply
+   is the launch line alone. The diagnosis and the fix belong in the fix commit's message, where a
+   reviewer reads them; a narrative reply here is flagged by the fidelity gate as a deviation.
+
+3. **On EVERY wake of this step, run exactly this and act only on its first line:**
+   ```bash
+   V="$WORK/ci/phase-final.verdict"; ATT_FILE="$WORK/ci/remediation.attempt"; RP="$WORK/ci/ruling.pending"
+   PID=$(cat "$WORK/final_ci.pid" 2>/dev/null); ALIVE=no; [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null && ALIVE=yes
+   if [ -f "$V" ] && [ "$ALIVE" = no ] && VHEAD=$(grep -oE 'head=[0-9a-f]+' "$V" | head -1 | cut -d= -f2) && LIVE_HEAD=$(gh pr view "$pr_num" --json headRefOid --jq .headRefOid 2>/dev/null) && [ -n "$VHEAD" ] && [ -n "$LIVE_HEAD" ] && [ "$VHEAD" != "$LIVE_HEAD" ]; then
+     grep -q '^final_head=' "$WORK/formula-vars.env" && sed -i -E "s/^final_head=.*/final_head=\\"$LIVE_HEAD\\"/" "$WORK/formula-vars.env" || printf 'final_head="%s"\\n' "$LIVE_HEAD" >> "$WORK/formula-vars.env"
+     rm -f "$V" "$WORK/final_ci.pid"; echo "HEAD_ADVANCED $VHEAD -> $LIVE_HEAD"
+   elif [ -f "$V" ] && grep -q 'state=green' "$V"; then echo "FINAL_GREEN"
+   elif [ -f "$V" ]; then echo "FINAL_RED $(cat "$V")"
+   elif [ "$ALIVE" = yes ]; then echo "HEARTBEAT $(date -u +%H:%M:%SZ) final_ci_pid=$PID head=${final_head:-<none>} attempt=$(cat "$ATT_FILE" 2>/dev/null || echo 0) checks=[$(gh pr checks "$pr_num" 2>/dev/null | awk '{print $2}' | sort | uniq -c | xargs)]"
+   elif [ -f "$WORK/ci/ruling.accepted" ]; then echo "RULING_ACCEPTED $(cat "$WORK/ci/ruling.accepted")"
+   elif [ -f "$RP" ] && LIVE_HEAD=$(gh pr view "$pr_num" --json headRefOid --jq .headRefOid 2>/dev/null) && [ -n "$LIVE_HEAD" ] && ! grep -q "head=$LIVE_HEAD " "$RP"; then
+     grep -q '^final_head=' "$WORK/formula-vars.env" && sed -i -E "s/^final_head=.*/final_head=\\"$LIVE_HEAD\\"/" "$WORK/formula-vars.env" || printf 'final_head="%s"\\n' "$LIVE_HEAD" >> "$WORK/formula-vars.env"
+     rm -f "$RP" "$RP.reminded"; echo "HEAD_ADVANCED ruling request voided -> $LIVE_HEAD"
+   elif [ -f "$RP" ] && grep -q ' decision=B' "$RP"; then echo "BLOCKED_BY_RULING PR #$pr_num: $(cat "$RP")"
+   elif [ -f "$RP" ]; then AGE=$(( ($(date +%s) - $(stat -c %Y "$RP")) / 60 ))
+     [ "$AGE" -lt 180 ] || [ -f "$RP.reminded" ] || { af mail send {{orchestrator}} -s "REMINDER: PR #$pr_num finalize awaits your ruling (${AGE}m)" -m "$(cat "$RP") -- rule (A) accept this red as the final CI state, or (B) keep it BLOCKED." >/dev/null && touch "$RP.reminded"; }
+     echo "AWAITING_RULING ${AGE}m PR #$pr_num: $(cat "$RP") -- nothing to fix or push; COMPLETE needs {{orchestrator}} or the operator to rule (A) accept this red as the final CI state or (B) keep it BLOCKED"
+   elif [ -f "$ATT_FILE" ]; then echo "REMEDIATION_IN_PROGRESS attempt=$(cat "$ATT_FILE")"
+   else echo "WATCHER_DEAD"; fi
+   ```
+   - `HEARTBEAT ...` -> end your turn. Reply with the line exactly as printed and nothing else. Every wake form is answered this way: a question-form nudge, a NEW MAIL banner, a re-prime, or a STEP_FIDELITY mail. Do not add commentary or an extra `af prime`, and do not read or delete the fidelity mail.
+   - `FINAL_GREEN` -> action 4. `FINAL_RED ...` -> action 5. `WATCHER_DEAD` -> action 2's launch block.
+   - `HEAD_ADVANCED <old> -> <new>` -> the PR head moved past the head this verdict was written for (an external fix landed during a BLOCKED wait, or a recycle interrupted a push before the watcher relaunched): `final_head` has already been re-pointed to the live head and the stale verdict discarded. Re-run action 2's launch block to re-verify CI on the NEW head, then end your turn. A moved head is NOT green and NOT red -- never act on a verdict for a superseded head.
+   - `REMEDIATION_IN_PROGRESS ...` -> a fix you started is not yet pushed and re-verified (e.g. this session was recycled mid-fix): resume action 5 at its diagnose-and-fix part (b). Do NOT re-run the bound check or re-count the attempt -- no red verdict is present, so action 5's block (a) will not increment -- finish the fix, push (c), and relaunch the watcher (action 2). This line is an instruction to ACT, never a reply on its own: if (b) shows there is no compliant fix, run 5d, which turns it into `AWAITING_RULING`.
+   - `AWAITING_RULING ...` / `BLOCKED_BY_RULING ...` -> 5d already proved that the plan requires the red and that no compliant fix exists. Reply with the line alone and end your turn; it names the red, the reason, and the decision needed, and the block mails the single 3h reminder itself. The exception is a wake that DELIVERS the ruling (a mail from {{orchestrator}} or the operator deciding A or B): read it and run 5e.
+   - `RULING_ACCEPTED ...` -> action 4.
+
+4. **FINAL_GREEN or RULING_ACCEPTED: comment on the PR, mark it ready if this run opened it, mail COMPLETE, `af done`. Push NOTHING after this point:**
+   A ruled red is reported AS red, naming the check, the reason, and the ruling. Claiming "all checks green" over a red check would be a false statement on the PR.
+   ```bash
+   ACC="$WORK/ci/ruling.accepted"
+   if [ -f "$ACC" ]; then
+     grep -q "head=$final_head " "$ACC" || { echo "ruling.accepted covers another head: $(cat "$ACC") -- rm it and relaunch the watcher (action 2)"; exit 1; }
+     RED=$(grep -oE 'failing=[^ ]+' "$ACC" | cut -d= -f2); WHY=$(sed -E 's/.* reason=(.*) ruling=.*/\\1/' "$ACC"); WHO=$(sed -E 's/.* ruling=//' "$ACC")
+     CI_LINE="CI on $final_head: every check green except $RED, which the plan requires red ($WHY); accepted as this PR's final CI state by ruling: $WHO"; CI_SUBJ="CI green except plan-required $RED (ruled)"
+   else CI_LINE="Mergeability gated on CI: all checks green on $final_head"; CI_SUBJ="CI green"; fi
+   LEDGER_REL="$outline_dir/engineering-progress.md"; LEDGER="$WT/$LEDGER_REL"
+   PHASES=$(grep -cE '^\\| [0-9]+[A-Za-z]? \\|' "$LEDGER")
+   FOLLOW=$(grep -E '^\\| [0-9]+[A-Za-z]? \\|' "$LEDGER" | awk -F'|' '$6 ~ /Skipped/ { gsub(/ /,"",$2); gsub(/ /,"",$6); print "phase " $2 " (" $6 ")" }' | paste -sd ';' -)
+   gh pr comment "$pr_num" --body "## rapid-soldesign-engineer: all phases implemented
+   - Outline: $plan_path
+   - Phases completed: $PHASES (skipped follow-ups: ${FOLLOW:-none})
+   - Each phase extracted by {{extract_name}} and implemented by {{impl_name}}, gated on make build && make test
+   - $CI_LINE
+
+   See $LEDGER_REL on this branch for the full execution timeline."
+   [ "${created_pr:-no}" != yes ] || gh pr ready "$pr_num" || true
+   af mail send {{orchestrator}} -s "COMPLETE: All $PHASES phases implemented; $CI_SUBJ" -m "Solution design engineering workflow complete. PR: $pr_url . Phases: $PHASES (skipped follow-ups: ${FOLLOW:-none}). Verification: $CI_LINE. $LEDGER_REL has the full execution timeline. PR ready for review."
+   rm -f "$WORK/ci/remediation.attempt"
+   cd "$ME"; af done
+   ```
+
+5. **FINAL_RED: YOU are the tech lead -- personally resolve the red CI in the worktree, bounded; never COMPLETE on red:**
+   You are the senior-most engineer on this PR and you own this outcome. Do NOT dispatch {{impl_name}} to fix a red final CI -- it is a checklist phased implementer on a lesser model, built to follow IMPLREADMEs, not to triage one-off CI failures. Use your own higher-capability model, project-wide context, and editing tools to find and fix the cause. (Your own tools only -- never the Claude Code "Agent" tool, never a nested `claude`.)
+   a. **Bound the loop and pull the failing logs for triage.** A red verdict present here means this is a NEW attempt -- count it and clear the verdict; on a mid-fix resume (`REMEDIATION_IN_PROGRESS`) the verdict is already gone, so the attempt is NOT re-counted:
+   ```bash
+   ATT_FILE="$WORK/ci/remediation.attempt"; V="$WORK/ci/phase-final.verdict"; MAX_FIX=3
+   ATT=$(cat "$ATT_FILE" 2>/dev/null || echo 0)
+   FAILING=$(gh pr checks "$pr_num" 2>/dev/null | grep -iE 'fail|error' | tr '\\n' ';')
+   if [ -f "$V" ]; then
+     if [ "$ATT" -ge "$MAX_FIX" ]; then
+       af mail send {{orchestrator}} -s "BLOCKED: CI still RED after $MAX_FIX tech-lead fixes on PR #$pr_num" -m "$MAX_FIX orchestrator-authored fixes did not green CI on $final_head; NOT declaring COMPLETE. $(cat "$V") Failing: $FAILING This exceeds what I can resolve in-band; manual triage: fix on $src_branch, then re-sling rapid-soldesign-engineer with $pr_url"
+       exit 1
+     fi
+     ATT=$((ATT+1)); echo "$ATT" > "$ATT_FILE"; rm -f "$V" "$WORK/final_ci.pid"
+   fi
+   git -C "$WT" fetch -q origin "$src_branch"; git -C "$WT" checkout -q -B "$orch_branch" "origin/$src_branch"
+   echo "=== attempt $ATT/$MAX_FIX -- failing checks ==="; gh pr checks "$pr_num" 2>/dev/null | grep -iE 'fail|error'
+   for JOB in $(gh pr checks "$pr_num" 2>/dev/null | grep -iE 'fail|error' | grep -oE 'job/[0-9]+' | cut -d/ -f2); do
+     JLOG="$WORK/ci/job-$JOB.log"; gh api --allow-escape-sequences "repos/{owner}/{repo}/actions/jobs/$JOB/logs" > "$JLOG" 2>/dev/null
+     [ -s "$JLOG" ] || gh run view --job "$JOB" --log > "$JLOG" 2>/dev/null
+     [ -s "$JLOG" ] || echo "WARNING: job $JOB log is EMPTY -- an empty digest is NOT evidence of no failure; open the job URL above"
+     echo "=== job $JOB digest ($(wc -l < "$JLOG") lines saved to $JLOG) ==="
+     grep -oE -- '--- FAIL: [A-Za-z0-9_]+' "$JLOG" | sort | uniq -c | sort -rn | head -40
+     grep -A3 'panic: test timed out' "$JLOG"; grep -E 'Z FAIL[[:space:]]|##[[]error[]]' "$JLOG" | head -8
+     grep -m1 -A8 -- '--- FAIL' "$JLOG"
+   done
+   ```
+   Logs are pulled PER FAILING JOB through the API because the watcher's `--fail-fast` verdict lands
+   while sibling jobs still run -- `gh run view --log-failed` then prints nothing -- and one job's
+   tail of a combined log hides every other job's failures. `--allow-escape-sequences` is required: a
+   job log carrying ANSI color codes is otherwise refused and written as an EMPTY file, and the
+   `2>/dev/null` hides why. The digest is the triage surface: grep
+   `$WORK/ci/job-<id>.log` for specifics instead of printing whole logs into context.
+   b. **Diagnose and fix it yourself.** Read the digest above; reproduce locally with the tier CI runs -- a CI-only integration or lint failure will NOT reproduce under the default `make test`, so run `make test-integration` (or the specific lint/vet target CI uses). If that tier refuses an agent session (a CI-only guard), never circumvent the guard: re-run the failing tests by name (`go test -run '<names>'`), reproduce any remaining mechanism in isolation, and leave the tier itself to CI. A `panic: test timed out` with no `--- FAIL`, whose running tests are seconds old, is a package budget overrun, not a hang: compare the package's CI duration on {{default_branch}} before touching any test. If the failing test PASSES under every local tier, the cause is an environment difference the local box masks (a tool present in dev but absent in CI -- e.g. `codex` on PATH -- or a scrubbed test env (`env -i`, an explicit `cmd.Env`) dropping a variable CI's toolchain needs -- e.g. setup-python's `LD_LIBRARY_PATH`, without which python3 exits 127 -- not a test tier); a local green proves nothing, so make the test deterministic (stub that environment seam; never weaken the assertion) and verify by reproducing the CI environment (e.g. a PATH lacking that tool, or a PATH-first shim that fails exactly as CI does unless the condition holds). Edit the CAUSE in `$WT` with your own tools, guided by the source of truth ($plan_path plus the IMPLREADME_PHASE*.md on $src_branch). Do NOT weaken or delete a failing test to force green -- fix the cause, or correct a test only if the intended behavior legitimately changed. Keep every scratch file, built test binary and `TMPDIR` under `$WORK`: a path outside the worktree trips WORKTREE_CONTAINMENT, and /tmp may be mounted noexec. **A killed or timed-out job is a resource defect to fix, not a red to rule on.** `signal: killed` with no `--- FAIL` (the runner's memory limit) or a timeout means a process outgrew the runner: measure the failing package's peak RSS or duration under the CI tier's env. When that memory or time is spent by code this PR adds or changes, it is this PR's bug -- above all when it grows with an input that has no ceiling (agents, history, records), whatever size the test's fixture is -- so bound it in the product. A plan that sizes a test's fixture does not require the product to outgrow the runner: raising the runner, shrinking the fixture, or asking for a ruling hides the defect, and 5d refuses it. **No compliant fix?** If every failing check is red because $plan_path or an IMPLREADME REQUIRES it red (load-and-plan listed such lines in `$WORK/designed_red.txt`), or every possible fix contradicts the plan, then there is nothing to fix. Reproduce it once to prove the cause, and do not push, excuse, weaken, or spend further attempts: run block d. Block (c) refuses an empty commit, so without (d) this state never reaches the BLOCKED bound and stalls as REMEDIATION_IN_PROGRESS.
+   c. **Gate, commit, push, and relaunch the watcher to re-verify** (run this only once your fix is green locally):
+   ```bash
+   G=$(bash "$WORK/gate.sh" "$WT" "$WORK" "$WORK/gate-fix.log") || { echo "$G"; echo "LOCAL GATE STILL RED -- keep fixing in $WT; do NOT push, do NOT re-run block (a); resume at (b)"; exit 1; }; echo "$G"
+   git -C "$WT" add -A; git -C "$WT" reset -q HEAD -- .agentfactory/ 2>/dev/null || true
+   git -C "$WT" diff --cached --quiet && { echo "NOTHING STAGED -- you have not edited a fix yet; return to (b) and change the cause before committing"; exit 1; }
+   git -C "$WT" commit -q -m "fix(engineer): resolve red final CI on PR #$pr_num (tech-lead remediation $ATT/$MAX_FIX)"
+   git -C "$WT" push origin HEAD:"$src_branch"
+   FINAL_HEAD=$(git -C "$WT" rev-parse "origin/$src_branch"); grep -q '^final_head=' "$WORK/formula-vars.env" && sed -i -E "s/^final_head=.*/final_head=\\"$FINAL_HEAD\\"/" "$WORK/formula-vars.env" || printf 'final_head="%s"\\n' "$FINAL_HEAD" >> "$WORK/formula-vars.env"
+   echo "TECH-LEAD FIX $ATT/$MAX_FIX pushed; head now $FINAL_HEAD -- now re-run action 2's launch block to re-verify CI, then end your turn."
+   ```
+   d. **No compliant fix: record the plan-required red and ask ONCE for the ruling** (set REASON to your evidence: the plan decision that requires this red, and why each possible fix contradicts it; set PRIOR to a ruling mail that ALREADY accepts exactly this red, such as the reply to load-and-plan's HEADS-UP, as `id: its words`, or to `none`. A prior ruling is not asked for again; run 5e with it at once. When a failing job was killed or timed out, set RESOURCE_EVIDENCE to the same tests' peak RSS or duration measured on {{default_branch}}, over the runner's limit there too; without it the red is this PR's resource defect and belongs in 5b):
+   ```bash
+   REASON="<the plan decision that requires this red, and why each possible fix contradicts it>"; PRIOR="<ruling mail id: its words, or none>"
+   RESOURCE_EVIDENCE="<only for a killed or timed-out job: the same tests' peak RSS or duration on {{default_branch}}>"
+   case "$REASON" in ""|"<"*) echo "set REASON to your evidence first"; exit 1 ;; esac
+   case "$PRIOR" in ""|"<"*) echo "set PRIOR to the prior ruling (id: its words) or none"; exit 1 ;; esac
+   if find "$WORK/ci" -name 'job-*.log' -newer "$WORK/ci/remediation.attempt" 2>/dev/null | xargs -r grep -lsE 'signal: killed|out of memory|OOMKilled|panic: test timed out' | grep -q .; then
+     case "$RESOURCE_EVIDENCE" in ""|"<"*|none) echo "A failing job was killed or timed out: memory or time this PR's code spends is this PR's bug, never a plan-required red. Return to 5b and bound it in the product; only if the same tests overrun on {{default_branch}} too, set RESOURCE_EVIDENCE to that measurement"; exit 1 ;; esac
+   fi
+   LIVE=$(gh pr view "$pr_num" --json headRefOid --jq .headRefOid)
+   FAILSET=$(gh pr checks "$pr_num" 2>/dev/null | awk -F'\\t' 'tolower($2) ~ /fail|error/ {print $1}' | sort | paste -sd, -)
+   [ -n "$FAILSET" ] || { echo "no failing check on the live PR -- relaunch the watcher (action 2)"; exit 1; }
+   grep -qs "head=$LIVE failing=$FAILSET " "$WORK/ci/ruling.pending" && { echo "AWAITING_RULING already recorded and asked for $LIVE ($FAILSET) -- end your turn"; exit 0; }
+   printf 'since=%s head=%s failing=%s reason=%s\\n' "$(date -u +%FT%TZ)" "$LIVE" "$FAILSET" "$REASON" > "$WORK/ci/ruling.pending"
+   [ "$PRIOR" = none ] || { echo "PRIOR RULING covers $LIVE ($FAILSET): $PRIOR -- run 5e now with RULING_REF set to it; nothing was mailed"; exit 0; }
+   af mail send {{orchestrator}} -s "RULING NEEDED: PR #$pr_num final CI is red only where the plan requires red" -m "Head $LIVE. Failing: $FAILSET; every other check passes. No compliant fix: $REASON. Nothing was pushed and the formula stays open. Rule (A) accept this red as the PR's final CI state (I post a completion comment that names it, mail COMPLETE, and close the formula) or (B) keep it BLOCKED for manual handling."
+   echo "AWAITING_RULING recorded for $LIVE ($FAILSET) -- reply with this line and end your turn"
+   ```
+   e. **The ruling arrives: record it exactly as given** (DECISION=A accepts the red; DECISION=B keeps it BLOCKED; RULING_REF quotes the ruling mail's id and its words):
+   ```bash
+   DECISION="<A or B>"; RULING_REF="<ruling mail id: its decision, quoted>"
+   case "$DECISION" in A|B) ;; *) echo "DECISION must be A or B, taken from the ruling mail"; exit 1 ;; esac
+   case "$RULING_REF" in ""|"<"*) echo "set RULING_REF from the ruling mail first"; exit 1 ;; esac
+   P="$WORK/ci/ruling.pending"; [ -f "$P" ] || { echo "no ruling is pending"; exit 1; }
+   LIVE=$(gh pr view "$pr_num" --json headRefOid --jq .headRefOid)
+   FAILSET=$(gh pr checks "$pr_num" 2>/dev/null | awk -F'\\t' 'tolower($2) ~ /fail|error/ {print $1}' | sort | paste -sd, -)
+   grep -q "head=$LIVE failing=$FAILSET " "$P" || { echo "head or failing set changed since the ruling was asked: $(cat "$P") vs head=$LIVE failing=$FAILSET -- the ruling does not cover this state; rm $P and relaunch the watcher (action 2)"; exit 1; }
+   if [ "$DECISION" = A ]; then
+     printf '%s ruling=%s\\n' "$(cat "$P")" "$RULING_REF" > "$WORK/ci/ruling.accepted"; rm -f "$P" "$P.reminded"
+     grep -q '^final_head=' "$WORK/formula-vars.env" && sed -i -E "s/^final_head=.*/final_head=\\"$LIVE\\"/" "$WORK/formula-vars.env" || printf 'final_head="%s"\\n' "$LIVE" >> "$WORK/formula-vars.env"
+     echo "RULING_ACCEPTED recorded -- run action 4 now"
+   else
+     printf '%s decision=B ruling=%s\\n' "$(cat "$P")" "$RULING_REF" > "$P.tmp" && mv "$P.tmp" "$P"
+     af mail send {{orchestrator}} -s "BLOCKED by ruling: PR #$pr_num" -m "$(cat "$P")"; echo "BLOCKED_BY_RULING recorded -- end your turn"
+   fi
+   ```
+
+**Exit criteria:**
+- Default branch merged; `make build && make test` GREEN on the merged result through `$WORK/gate.sh` (red only on tests a recorded ruling names counts as green there, never in CI); completion summary committed and pushed in ONE push (idempotent — the summary is appended at most once); `final_head` recorded
+- `$WORK/final_ci.sh` written verbatim and launched once, and relaunched after each tech-lead fix; every wake produced exactly one status line from action 3
+- CI verdict recorded in `$WORK/ci/phase-final.verdict` for exactly `$final_head` (a moved head, zero registered checks, or a timeout is NOT green)
+- A verdict whose recorded head no longer matches the live PR head is treated as STALE on every wake (action 3 `HEAD_ADVANCED`): `final_head` is re-pointed to the live head, the stale verdict discarded, and CI re-verified against the new head BEFORE any FINAL_GREEN/FINAL_RED decision -- COMPLETE is never declared, and no remediation attempt is counted, off a verdict for a superseded head
+- Red final CI is never terminal on its own: as the senior-most engineer on this PR, the orchestrator PERSONALLY diagnoses and fixes the cause in the worktree, gates, commits, pushes, and re-verifies -- bounded to MAX_FIX=3 tech-lead attempts before escalating BLOCKED; {{impl_name}} is NOT dispatched for this triage; COMPLETE is never declared while CI is red, except a ruled red (next bullet)
+- A job killed or timed out by memory or time this PR's own code spends is fixed in the product (5b), never ruled on: 5d refuses it unless the same tests overrun on {{default_branch}} too
+- A red with no compliant fix (the plan requires it) is recorded ONCE by 5d (`$WORK/ci/ruling.pending`: head, failing set, reason) with ONE ruling request (none when PRIOR names a ruling that already accepts it) and at most one 3h reminder. Nothing is pushed or weakened while it waits. Every wake shows `AWAITING_RULING`, never a bare `REMEDIATION_IN_PROGRESS`. A ruling counts only for the exact head and failing set it was asked for (5e); a moved head voids it and CI is re-verified
+- On green, or on RULING_ACCEPTED: PR comment posted (a ruled red is named as red, with its reason and ruling, never "all checks green"), a PR this run opened is marked ready, COMPLETE mailed to {{orchestrator}}, the remediation counter cleared, `af done` run; otherwise (bound spent, or ruling B) BLOCKED mailed, no `af done`, no further push
+"""

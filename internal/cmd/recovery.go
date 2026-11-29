@@ -239,7 +239,7 @@ func runRecoveryReset(cmd *cobra.Command, args []string) error {
 }
 
 // recoveryLogRotateLines is the K6 size guard. It is a var, not a const, for the reason
-// telemetry's rotation caps are (store.go:28-37): a rotation contract that can only be exercised
+// telemetry's rotateAtBytes is: a rotation contract that can only be exercised
 // by writing ten thousand lines is a contract nobody tests.
 var recoveryLogRotateLines = 10000
 
@@ -318,6 +318,7 @@ type recoveryLogEntry struct {
 	Outcome      string  `json:"outcome"`
 
 	DroppedIntegrations []string `json:"dropped_integrations,omitempty"`
+	ClearHistoryError   string   `json:"clear_history_error,omitempty"`
 }
 
 const recoveryLogVersion = 1
@@ -568,7 +569,7 @@ func saveRecoveryState(root, agent string, st recoveryState) error {
 
 // The alarm vocabulary. Together with agent names — which config.ValidateAgentName has already
 // constrained to [a-zA-Z][a-zA-Z0-9_-]* — these fixed labels are the ENTIRE set of strings that can
-// reach an operator's pane from this path (security.md:57). Nothing read off disk is ever echoed.
+// reach an operator's terminal from this path (security.md:57). Nothing read off disk is ever echoed.
 const (
 	alarmClassHalt    = "HALT"
 	alarmClassDark    = "DARK"
@@ -590,15 +591,13 @@ const (
 // WDOG is last DESPITE being the condition that invalidates the freshness of the three above it —
 // a HALT latch clears only under `af recovery reset` and the channel stamps clear only inside a
 // watchdog tick, so a dead watchdog freezes every other class and then loses to it. That is a
-// deliberate trade for the pane's one token, which has room for the agent-scoped class an operator
-// can act on; `af statusline status` and `af up` name every raised alarm including this one, and
-// the pane still carries the +N that says there is more. The residual is real: a factory with any
-// standing HALT shows its dead watchdog only as part of that count.
+// deliberate trade: the agent-scoped classes an operator can act on are listed first, and
+// `af statusline status` still names every raised alarm, including this one.
 //
 // WINDOW is agent-scoped and an operator can act on it, so it ranks ahead of WDOG; a launch the
 // operator accepted with --accept-window, or a foreign-class profile the gate never refuses, leaves
-// nothing to act on, so its WINDOW ranks after WDOG and a standing one never demotes a dead watchdog
-// to the +N count. STARTUP is agent-scoped too, so it also ranks ahead of WDOG.
+// nothing to act on, so its WINDOW ranks after WDOG and a standing one is never listed ahead of a
+// dead watchdog. STARTUP is agent-scoped too, so it also ranks ahead of WDOG.
 var alarmClassRank = map[string]int{
 	alarmClassHalt:    0,
 	alarmClassDark:    1,
@@ -617,9 +616,9 @@ func alarmRank(a recoveryAlarm) int {
 	return alarmClassRank[a.class]
 }
 
-// maxBreakerBytes bounds what the alarm will read. This scan runs on the statusline's render tick,
-// so an unbounded ReadFile here is an unbounded read in the pane's hot path; a breaker this schema
-// wrote is ~1KB.
+// maxBreakerBytes bounds what the alarm will read. The recovery directory is agent-writable, so an
+// unbounded ReadFile here is an unbounded read on every alerts block; a breaker this schema wrote is
+// ~1KB.
 const maxBreakerBytes = 64 << 10
 
 // watchdogHeartbeatStaleAfter is when a heartbeat stops meaning "alive". Three ticks, so a single
@@ -639,15 +638,14 @@ type recoveryAlarm struct {
 	above  bool          // WINDOW only: the session reports more than the declaration, which no harness upgrade ends
 }
 
-// recoveryAlarms is the ONE read of the alarm's durable sources; the pane token, `af statusline
-// status` and `af up` are three renderings of its result, not three scans. It is read per tick with
-// no cache (scale.md S-4a): the roster bounds it, and a cache is a way for an alarm to be stale.
+// recoveryAlarms is the ONE read of the alarm's durable sources; `af statusline status` and `af up`
+// are two renderings of its result, not two scans. It is read on every call with no cache (scale.md
+// S-4a): the roster bounds it, and a cache is a way for an alarm to be stale.
 //
 // The returned error is the scan's own failure, NOT an alarm: an unreadable state directory means
 // the alarm cannot see whether anything is wrong, which is worse than seeing nothing wrong and must
-// not read the same. The pane discards it — the render's silence contract wins there
-// (security.md:87) — and the loud surfaces name it, which is the only reason returning it is worth
-// the second return value. An ABSENT directory is not a failure: a factory that has never recovered
+// not read the same. The loud surfaces name it, which is the only reason returning it is worth the
+// second return value. An ABSENT directory is not a failure: a factory that has never recovered
 // an agent has nothing to scan.
 func recoveryAlarms(root string, now time.Time) ([]recoveryAlarm, error) {
 	var raised []recoveryAlarm
@@ -663,8 +661,8 @@ func recoveryAlarms(root string, now time.Time) ([]recoveryAlarm, error) {
 			}
 			agent := strings.TrimSuffix(e.Name(), ".json")
 			// A file whose name is not a roster-shaped agent name is not evidence about an agent.
-			// Dropping it is what makes "only roster names reach the pane" mechanical rather than
-			// a property of who can write to the directory.
+			// Dropping it is what makes "only roster names reach the operator" mechanical rather
+			// than a property of who can write to the directory.
 			if config.ValidateAgentName(agent) != nil {
 				continue
 			}
@@ -675,16 +673,16 @@ func recoveryAlarms(root string, now time.Time) ([]recoveryAlarm, error) {
 			// Two ways a directory entry can be something other than a breaker this factory wrote,
 			// both fail-closed to the same answer. Info() is an LSTAT: a symlink reports the LINK's
 			// size, so a size check alone would wave through evil.json -> /dev/zero and hand
-			// loadRecoveryState an unbounded read on the pane's render tick — the exact hazard the
-			// cap exists to prevent. saveRecoveryState writes regular files through
-			// fsutil.WriteFileAtomic; nothing else belongs here.
+			// loadRecoveryState an unbounded read — the exact hazard the cap exists to prevent.
+			// saveRecoveryState writes regular files through fsutil.WriteFileAtomic; nothing else
+			// belongs here.
 			//
 			// This is the ONE place the alarm knowingly disagrees with the other consumers of the
 			// same file: loadRecoveryState neither caps the size nor checks the mode, so
 			// `af agents list --json` would follow the symlink and decode the 100KB breaker.
 			// Accepted rather than reconciled — pushing either check down would change what three
-			// shipped JSON contracts answer, to fix a file nothing in this schema writes. The pane
-			// erring toward "something is wrong with this agent" is the safe direction for an alarm.
+			// shipped JSON contracts answer, to fix a file nothing in this schema writes. Erring
+			// toward "something is wrong with this agent" is the safe direction for an alarm.
 			if !info.Mode().IsRegular() || info.Size() > maxBreakerBytes {
 				raised = append(raised, recoveryAlarm{class: alarmClassHalt, agent: agent, reason: haltReasonCorrupt})
 				continue
@@ -701,8 +699,8 @@ func recoveryAlarms(root string, now time.Time) ([]recoveryAlarm, error) {
 	raised = append(raised, windowAlarms(root, now)...)
 	raised = append(raised, startupAlarms(root)...)
 
-	// By severity first, then by name. The pane shows raised[0] and nothing else, so this sort is
-	// what decides which of several conditions an operator is told about — not a tidiness pass.
+	// By severity first, then by name. The alerts block lists in this order, so this sort decides
+	// which of several conditions an operator reads first — not a tidiness pass.
 	sort.Slice(raised, func(i, j int) bool {
 		if ri, rj := alarmRank(raised[i]), alarmRank(raised[j]); ri != rj {
 			return ri < rj
@@ -714,11 +712,11 @@ func recoveryAlarms(root string, now time.Time) ([]recoveryAlarm, error) {
 
 // agentAlarm reduces one breaker to at most one alarm. An agent that is both halted and dark gets
 // the halt: two lines about one agent buys an operator nothing the first line did not already earn
-// them, and the leading class is what the pane has room for.
+// them.
 //
 // A breaker that cannot be decoded reads HALTED, because loadRecoveryState says so — the same
 // answer `af agents list --json` and the dispatch gate already publish. Inventing a gentler one
-// here would make the pane disagree with the JSON contracts about the same file. saveRecoveryState
+// here would make the alarm disagree with the JSON contracts about the same file. saveRecoveryState
 // writes through fsutil.WriteFileAtomic, so this is genuinely corrupt bytes rather than a torn read.
 func agentAlarm(agent string, st recoveryState) (recoveryAlarm, bool) {
 	switch {
@@ -734,8 +732,8 @@ func agentAlarm(agent string, st recoveryState) (recoveryAlarm, bool) {
 
 // haltReasonLabel maps a halt cause to the operator-facing text. Unlike recoveryReason,
 // which echoes an unrecognised trigger it was handed in-process, this one refuses to: its input
-// comes off disk, where anything at all can be written, and the pane is the last place a
-// free-text string should be able to reach. An unrecognised cause reads UNCLASSIFIED for
+// comes off disk, where anything at all can be written, and an operator's terminal is the last
+// place a free-text string should be able to reach. An unrecognised cause reads UNCLASSIFIED for
 // triggerUnknown's reason — visibly unclassified beats plausibly wrong.
 func haltReasonLabel(reason string) string {
 	switch reason {
@@ -761,47 +759,10 @@ func watchdogQuietFor(root string, now time.Time) (time.Duration, bool) {
 	return quiet, true
 }
 
-// recoveryAlarmNote is the pane's whole alarm: one compact token at the head of line 1, or nothing.
-// It has room for the leading condition and a count, so multiple alarms collapse (⚠ HALT×2 +1) and
-// `af statusline status` is where the rest of the story lives.
-//
-// The result is capped and stripped by the renderer's own routine (statusline.SanitizeToken) rather
-// than by a second copy of those rules here, so a token this builds can never be wider than an
-// element the renderer would have capped.
-func recoveryAlarmNote(root string, now time.Time) string {
-	raised, _ := recoveryAlarms(root, now) // a scan that failed is the loud surfaces' story, not the pane's
-	if len(raised) == 0 {
-		return ""
-	}
-
-	head := raised[0]
-	leading := 0
-	for _, a := range raised {
-		if a.class == head.class {
-			leading++
-		}
-	}
-
-	tok := "⚠ " + head.class
-	switch {
-	case head.class == alarmClassWdog:
-		tok += " quiet " + formatQuietFor(head.quiet)
-	case leading > 1:
-		tok += fmt.Sprintf("×%d", leading)
-	default:
-		tok += " " + head.agent
-	}
-	if rest := len(raised) - leading; rest > 0 {
-		tok += fmt.Sprintf(" +%d", rest)
-	}
-	return statusline.SanitizeToken(tok)
-}
-
 // formatQuietFor renders a silence in the coarsest unit that still tells an operator what to do —
-// minutes, then hours, then days. Seconds would strobe the pane on every render tick, which is the
-// same reason the elapsed element drops them (ux.md C2.1); and a watchdog that died before lunch
-// reads "14h", not the "840m" an operator has to divide in their head at the moment they are least
-// inclined to.
+// minutes, then hours, then days. Seconds change no decision, which is the same reason the elapsed
+// element drops them (ux.md C2.1); and a watchdog that died before lunch reads "14h", not the
+// "840m" an operator has to divide in their head at the moment they are least inclined to.
 func formatQuietFor(d time.Duration) string {
 	switch {
 	case d >= 24*time.Hour:
@@ -814,11 +775,11 @@ func formatQuietFor(d time.Duration) string {
 }
 
 // describe is one alarm as a loud line: which agent, which class, on what documented cause, and the
-// act that ends it. The pane says HALT worker; this says what to do about it.
+// act that ends it.
 //
-// Unlike the pane token this does NOT travel statusline.SanitizeToken — a 64-rune cap would cut
-// these lines mid-sentence. It is safe without one only because every field it interpolates was
-// closed upstream: agent survived config.ValidateAgentName, reason came out of haltReasonLabel's
+// It is not run through the statusline renderer's sanitize — that 64-rune cap would cut these lines
+// mid-sentence. It is safe without one only because every field it interpolates was closed
+// upstream: agent survived config.ValidateAgentName, reason came out of haltReasonLabel's
 // switch, class is a constant, quiet is a duration. detail is the one field carrying values read
 // off disk, and it is safe to print only because the reader that fills it (windowAlarms) bounds each
 // value: agents pass config.ValidateAgentName, profiles and model ids are %q-quoted and capped, the
@@ -1241,6 +1202,7 @@ func appendRecycleRecord(opts RespawnOptions, respawnErr error, now time.Time) (
 		Outcome:      outcome,
 
 		DroppedIntegrations: opts.DroppedIntegrations,
+		ClearHistoryError:   opts.ClearHistoryError,
 	}
 	// Loud but never fatal, the writeTeardownRefusedArtifact posture (authority.go:249-256) with
 	// containment.go:402's mandatory stderr: an unlogged recycle is bad, a recycle that ABORTED

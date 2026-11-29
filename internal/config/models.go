@@ -200,12 +200,13 @@ var afIdentityKeys = map[string]bool{
 func IsAFIdentityKey(key string) bool { return afIdentityKeys[key] }
 
 // afLaunchKeys are the keys af's launch line exports on its own authority: git identity, the trailer
-// hook and its co-author, the build host and the effort level. They stay out of afIdentityKeys because a
-// profile may legally name them; only an integration is denied them. GIT_CONFIG_PARAMETERS joins them
-// because its command-scope git config outranks af's GIT_CONFIG_COUNT entries and would re-point
-// core.hooksPath, and ANTHROPIC_API_KEY because an integration exporting even "" would wipe the ambient
-// key a default-profile agent authenticates with. Must stay a superset of session.managerOwnedVars (the
-// two packages cannot share a literal across the ADR-004 boundary).
+// hook and its co-author, the build host, the effort level and the renderer pin. They stay out of
+// afIdentityKeys because a profile may legally name them; only an integration is denied them.
+// GIT_CONFIG_PARAMETERS joins them because its command-scope git config outranks af's
+// GIT_CONFIG_COUNT entries and would re-point core.hooksPath, and ANTHROPIC_API_KEY because an
+// integration exporting even "" would wipe the ambient key a default-profile agent authenticates
+// with. Must stay a superset of session.managerOwnedVars (the two packages cannot share a literal
+// across the ADR-004 boundary).
 var afLaunchKeys = map[string]bool{
 	"GIT_AUTHOR_NAME":     true,
 	"GIT_AUTHOR_EMAIL":    true,
@@ -221,6 +222,9 @@ var afLaunchKeys = map[string]bool{
 	"AF_BUILD_USER":       true,
 	"AF_HOST_MOUNT":       true,
 	EnvEffortLevel:        true,
+
+	"CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN": true,
+	"CLAUDE_CODE_SESSION_KIND":             true,
 
 	"GIT_CONFIG_PARAMETERS": true,
 	envAPIKey:               true,

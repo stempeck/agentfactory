@@ -6,7 +6,7 @@ web-lane-local by design.
 
 They are no longer the only Usage fixtures in the repository. The shared cross-module corpus at
 `internal/telemetry/testdata/telemetry-dto/` now carries `usage-ok.json` alongside its nine
-`status-*.json` and three `report-*.json` goldens, and the naming convention was extended to the
+`status-*.json` and five `report-*.json` goldens, and the naming convention was extended to the
 usage family to admit it.
 
 ## Why they live here and not in the shared corpus
@@ -51,6 +51,8 @@ This note exists so the partial coverage is visible rather than mistaken for the
 | `usage-ok.json` | a healthy query — both halves `ok`, token rows present, `truncated:false` |
 | `usage-not-installed.json` | the leaf no request can produce: nothing configured, both halves `not_installed`, `rows: []`, a cause in the operator's terms |
 | `usage-query-failed.json` | the **half-broken** shape: tokens failed while metrics succeeded, proving the two halves are reported independently and neither short-circuits the other |
+
+The fourth file, `not-installed-nullable-paths.txt`, is not a Usage fixture: it lists the paths where `NotInstalledReport()`'s wire form may carry `null` (#780 RL-103), one dot path per line with `[]` for any index. This package's not-installed test and the console's `web/internal/server` not-installed route test both read it.
 
 ## Rules a change here must keep
 
