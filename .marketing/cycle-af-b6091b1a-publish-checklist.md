@@ -18,13 +18,18 @@ LinkedIn is **SKIP** by your call on #144 ("APPROVE + MEDIUM (no LinkedIn)"). Th
 
 ### 1. Medium (long-form)
 - **Reference copy:** `.marketing/cycle-af-b6091b1a-medium.md` (on `main`).
-- **Paste vehicle:** `.marketing/cycle-af-b6091b1a-paste.html` (on `main`), READY. It carries the approved
-  copy and both figures, so it needs no URL refresh. Medium ignores pasted markdown, so paste from the
-  **HTML vehicle**, never the `.md`.
+- **Paste vehicle:** `.marketing/cycle-af-b6091b1a-paste.html`, READY and **refreshed at Phase 5**. It
+  carries the approved copy unchanged, and both figures now load from their live URLs on the `v0.6.0` tag
+  instead of from files beside it, so the copied body carries `https` images Medium can fetch. The refresh is
+  on the cycle branch (commit `682f2902`), not yet on `main`, so the copy in your checkout of `main` is
+  the old one. Medium ignores pasted markdown, so paste from the **HTML vehicle**, never the `.md`.
 
 Mechanics:
-1. In your checkout, run `git pull` on `main`, then open `.marketing/cycle-af-b6091b1a-paste.html` in a
-   browser → **Select-All → Copy → paste over the Medium story BODY**.
+1. Download the refreshed vehicle and open it in a browser:
+   ```
+   curl -fsSL https://raw.githubusercontent.com/stempeck/agentfactory/682f29021d98308c51020be3590853396e5d8bfa/.marketing/cycle-af-b6091b1a-paste.html -o ~/Downloads/af-medium-paste.html && open ~/Downloads/af-medium-paste.html
+   ```
+   Then **Select-All → Copy → paste over the Medium story BODY**.
 2. **Title:** `I hand my agent factory a reviewed plan. It hands me back a pull request.` (two alternates
    are in the draft's trailing comment if you prefer one).
 3. **Subtitle** (small-T field, also Google's meta description): *"Two new autonomous agents for Claude Code
