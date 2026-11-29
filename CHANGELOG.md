@@ -3,6 +3,70 @@
 Notable changes to agentfactory. The project began 2026-05-01; snapshot tags `V001`–`V012`
 mark pre-release checkpoints. `v0.1.0` is the first formal release.
 
+## Unreleased
+
+Two new agents take a reviewed plan to a pull request, phase by phase; every formula step reports
+what it cost; agent panes keep their history; and the web console restarts stopped work. (#143)
+
+### A reviewed plan becomes a pull request
+
+- New agent **`rapid-soldesign-engineer`**: `af sling --agent rapid-soldesign-engineer "<plan PR URL>"`
+  (or the issue that pull request closes, or a plan file path, which opens a draft pull request)
+  runs the plan's phases in order. For each phase a fresh `design-phase-impl` agent writes the spec
+  and a fresh `fable-implement` agent implements it, and the phase must pass
+  `make build && make test` before the next one starts. Progress is committed to the pull request as
+  `engineering-progress.md`, so an interrupted run resumes at the first unfinished phase. The run
+  finishes on green CI, fixing a red final build itself within an attempt limit, and mails whoever
+  dispatched it `COMPLETE` or `BLOCKED`. `--var start_phase=<N>` starts at a later phase and
+  `--var impl_name=<agent>` picks the implementer. (#143)
+- New agent **`design-phase-impl`**: one dispatch writes the next pending phase of a reviewed
+  `implementation_plan_outline.md` as `IMPLREADME_PHASE{N}.md`, re-reading every file the phase
+  touches so the spec matches the code earlier phases left. It is the second half of
+  `design-plan-impl`. (#143)
+- This repository's `dispatch.json` adds a `feature-workflow` that runs `rapid-soldesign-plan`,
+  `rapid-soldesign-engineer`, `fable-review` and `fable-increment` in turn; new factories are seeded
+  with it, inert until you add your repository. (#143)
+
+### See what every step costs
+
+- `af telemetry report` shows each formula step's timing, tokens and list-price dollars, with totals
+  by agent, model and run, from local records. A step's figures cover its own session, its
+  sub-agents, the nested sessions it started and the graders that judged it. Filter with `--agent`,
+  `--instance`, `--model`, `--step`, `--since` and `--until`; `--json --instance <id> --requests`
+  lists every request in a run. The web console's Telemetry section shows the same figures with the
+  same filters and breakdowns. (#143)
+- Step and cost records are kept 13 months, within 250 MiB per agent. Dollars are list-price
+  equivalents at the providers' published rates; a request through a gateway shows `no rate`.
+  Figures start with steps closed after the upgrade, while recording is on. (#143)
+
+### Agent panes you can read, and stopped work you can restart
+
+- Agent panes keep their history: scroll back with the mouse wheel when attached (`q` returns to the
+  live view), or in the web console's session snapshot. Each pane's statusline starts with that
+  agent's name, and factory alarms moved off the pane to `af statusline status`. (#143)
+- On the web console Floor, a stopped agent with an open formula step shows that step and an
+  **Up** button that starts just that agent, which continues from that step. `af agents list --json`
+  names each agent's open step (`open_step_id`, `open_step_title`). An upgrade replaces a running
+  console with the new build at the same address. (#143)
+
+### Also in this release (#143)
+
+- Pins: the LiteLLM gateway moves to 1.111.0 and GitHub CLI to 2.106.0, which clears their known
+  advisories; OpenObserve stays on v1.1.2 with re-reviewed exceptions. The gateway no longer reads
+  database settings from your shell or downloads a remote price list. ADR-030 records when a pin
+  moves and where to. (#143)
+- In the repository the `advisory-decay` job's filing steps name, any red audit of the default
+  branch now files its healing issues (a merge, the schedule, or `gh workflow run test.yml`), so you
+  can start a heal on demand instead of waiting for the daily run. (#143)
+- Sturdier formulas and skills: `fable-increment` can finish when every remaining review thread is
+  deferred; `fable-review` also checks open pull requests that touch the same files; `mergepatrol`
+  stops filing duplicate items for one conflict; `design-v7`, `lineage` and the rapid formulas handle
+  shared worktrees, stale checkouts and the newer `gh`; `github-issue` writes smaller issues with
+  measurable key results; `perfeval-agent` and `improve-agent` rank steps by their real cost. (#143)
+- Upgrade: from your project root run `af install --agents`, then `af up`. This installs the two new
+  agents and moves the pinned tools; it also turns telemetry recording on unless you pass
+  `--no-telemetry`. (#143)
+
 ## v0.5.0 — 2026-11-14
 
 Agents run on the context window they really get, af's own alarms reach you, advisory findings

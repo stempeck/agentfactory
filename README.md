@@ -121,6 +121,9 @@ make install    # installs af to ~/.local/bin
 
 Verify: `af --version`
 
+Each release since v0.4.0 also attaches prebuilt `af` and `webui` binaries for linux amd64 and
+arm64, with `SHA256SUMS`, on the [releases page](https://github.com/stempeck/agentfactory/releases).
+
 #### Using Docker
 
 ```bash
@@ -201,6 +204,32 @@ The manager can sling agents or delegate to agents via mail:
 af mail send supervisor -s "Fix auth bug" -m "The login handler in login.go is not checking token expiry."
 ```
 
+### 4. Hand the factory a reviewed plan, get back a pull request
+
+`rapid-soldesign-plan` turns a GitHub issue into a design and a phased implementation plan on a pull
+request. Review the plan, then let the factory build it:
+
+```bash
+af sling --agent rapid-soldesign-plan "<issue URL>"         # design + phased plan on a pull request
+# after you review the plan, build every phase:
+af sling --agent rapid-soldesign-engineer "<plan PR URL>"
+# or one phase at a time, with you in between:
+af sling --agent design-phase-impl "<plan PR URL>"          # write the next phase's spec
+af sling --agent fable-implement "<plan PR URL>"            # implement that phase
+```
+
+`rapid-soldesign-engineer` runs the phases in order. For each one, a fresh `design-phase-impl` agent
+writes the phase spec and a fresh `fable-implement` agent implements it, and the phase has to pass
+`make build && make test` before the next one starts. Progress is committed to the pull request, so an
+interrupted run picks up at the first unfinished phase. It finishes on green CI, fixing a red build
+itself within a limit, and mails whoever dispatched it `COMPLETE` or `BLOCKED`; you review and merge.
+`--var start_phase=<N>` starts at a later phase, and `--var impl_name=<agent>` picks a different
+implementer. It needs an authenticated `gh`, a repository where `make build` and `make test` work, and
+CI that runs on pull requests.
+
+`design-phase-impl` writes one phase per dispatch: it finds the next pending phase itself and re-reads
+every file that phase touches, so the spec matches the code as earlier phases left it.
+
 ## Creating Custom Agents from Skills (the REAL value)
 
 This is the core workflow: turn a SKILL.md into an autonomous agent.
@@ -263,12 +292,12 @@ See `USING_AGENTFACTORY.md` for preconditions, data-safety, and `--no-build` not
 
 ## Included Formulas
 
-Twenty-six formulas ship with the factory (see [docs/formulas.md](docs/formulas.md) for the format):
+Twenty-eight formulas ship with the factory (see [docs/formulas.md](docs/formulas.md) for the format):
 
 | Family | Formulas | Purpose |
 |---------|----------|---------|
-| Implementation | `rapid-implement`, `rapid-increment`, `fable-implement`, `fable-increment` | Structured feature implementation with quality gates |
-| Design | `design`, `design-v3`, `design-v7`, `design-plan-impl`, `rapid-soldesign`, `rapid-soldesign-plan`, `web-design`, `multi-agent` | Design exploration with constraint verification; `rapid-soldesign` delivers a solution design that ends at the design PR (no implementation plan); `multi-agent` coordinates persistent analysts for deep architecture questions |
+| Implementation | `rapid-implement`, `rapid-increment`, `fable-implement`, `fable-increment`, `rapid-soldesign-engineer` | Structured feature implementation with quality gates; `rapid-soldesign-engineer` builds a reviewed phased plan, phase by phase, into a pull request |
+| Design | `design`, `design-v3`, `design-v7`, `design-plan-impl`, `design-phase-impl`, `rapid-soldesign`, `rapid-soldesign-plan`, `web-design`, `multi-agent` | Design exploration with constraint verification; `rapid-soldesign` delivers a solution design that ends at the design PR (no implementation plan); `design-phase-impl` writes the next phase of a reviewed plan as a spec an implementer can follow; `multi-agent` coordinates persistent analysts for deep architecture questions |
 | Review | `mergepatrol`, `ultra-review`, `fable-review`, `fable-secure` | PR review, merge workflow, deep multi-pass review, and security-program review |
 | Root cause | `rootcause-all`, `investigate` | Failure investigation and verified root-cause analysis |
 | Multi-provider | `gpt-fable-review`, `gpt-rootcause-all` | Review and root-cause variants that run on OpenAI models via the gateway (see `af config models`) |
@@ -301,8 +330,10 @@ live skyline where every running agent is a lit sign showing its honest status, 
 context-fill bar and recovery badges so an exhausted or self-recovering agent is visibly distinct
 from a healthy one), slinging tasks, dispatch status, browser **formula authoring**, agent detail
 with operator mail, design prototypes, settings, and a **Telemetry** view (per-step timing plus
-token and cost usage; see [Observability](#observability)). It is a separate Go module under `web/`
-and is **not** required to run `af`.
+token and cost usage; see [Observability](#observability)). A stopped agent that still has an open
+formula step shows that step on its Floor card with an **Up** button that starts just that agent, which
+continues from that step, and an agent's session snapshot scrolls back through its earlier output. It is
+a separate Go module under `web/` and is **not** required to run `af`.
 
 **Build and install (best-effort):**
 
@@ -358,14 +389,15 @@ the port; the socket stays loopback whether you reach it via the `--web` bridge 
 ## Observability
 
 Long-running agents are expensive and opaque — you can't improve what you can't measure.
-agentfactory records **per-step latency and token usage** for every agent and formula
-instance. It is **off by default**; switch it on factory-wide when you want the numbers:
+agentfactory records **per-step timing, tokens and list-price dollars** for every agent and formula
+instance. Recording is off in a new factory, and `af install --agents` turns it on (add
+`--no-telemetry` to keep it off); switch it yourself whenever you like:
 
 ```bash
 af telemetry on                     # start recording (takes effect at the next session launch)
 af telemetry status                 # gate state, config, and export posture
-af telemetry report                 # per-step latency table for every agent
-af telemetry report --agent NAME    # or scope to one agent / --instance ID
+af telemetry report                 # per-step timing, tokens and list-price dollars, with totals by agent, model and run
+af telemetry report --agent NAME    # or scope to one agent / --instance ID / --model / --step / --since / --until
 af telemetry usage                  # token usage and session metrics from the backend
 af telemetry band                   # judge each closed step against its learned medians (--json for the band used)
 af telemetry compare                # did a change help? a verdict over two arms of runs
@@ -374,8 +406,9 @@ af tokenomics status                # token-economics policy surface: names ever
 ```
 
 `report` reads local records; `usage` queries the backend (it always exits 0 — branch on
-`.state`). Both accept `--json` for machine-readable output. Nothing is recorded unless you
-turn telemetry on.
+`.state`). Both accept `--json` for machine-readable output. A step's cost covers its own
+session, its sub-agents, the nested sessions it started and the graders that judged it; dollars
+are list-price equivalents at the providers' published rates, not your bill.
 
 Beyond measuring cost, agentfactory can **bound and prove** it. Sub-agent admission control
 refuses a child launch that would oversubscribe a declared backend pool *before it starts*;
@@ -386,10 +419,10 @@ is **off by default** and **structurally inert on any profile that declares no b
 (so it can never refuse a launch on a cloud profile). See
 [USING_TOKENOMICS.md](USING_TOKENOMICS.md) for the full model.
 
-The optional [web console](#web-console-optional) surfaces the same data in a **Telemetry** view:
-per-step timing (Duration), per-run token usage, and session metrics — with a banner that reports
-any backend degradation as data rather than hiding it (when a backend can't attribute tokens to a
-single step, the console says so instead of inventing a number).
+The optional [web console](#web-console-optional) surfaces the same figures in a **Telemetry** view:
+each step's timing, tokens and list-price dollars, filtered by agent, run, model, step or time range
+and broken down by agent, model, run and step, plus session metrics — with a banner that reports
+any backend degradation as data rather than hiding it.
 
 ## Key directories
 
@@ -442,7 +475,7 @@ af done                                                   # complete and advance
 
 ```bash
 af telemetry on|off|status                    # toggle/inspect run measurement (off by default)
-af telemetry report [--agent N|--instance I]  # per-step latency table (local records)
+af telemetry report [--agent N|--instance I]  # per-step timing, tokens and list-price dollars (local records)
 af telemetry usage [--json]                   # token usage + session metrics (backend)
 af telemetry band [--json]                    # judge each closed step against its learned medians
 af telemetry compare [--json]                 # did a change help? verdict over two arms (only verb that claims a win)
@@ -484,7 +517,6 @@ ChatGPT subscription instead of an API key, install with `--litellm-auth=codex-s
 
 ## Roadmap
 
-- **Prebuilt release binaries** (GoReleaser) so `af` installs without a Go toolchain
 - **Richer shipped formula library** — more turnkey specialist agents out of the box
 - **Web console growth** — deeper agent detail and richer per-screen views
 
