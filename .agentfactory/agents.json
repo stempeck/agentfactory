@@ -6,6 +6,12 @@
       "directive": "Run af prime to load formula context.",
       "formula": "design"
     },
+    "design-phase-impl": {
+      "type": "autonomous",
+      "description": "## Overview\nExtract the NEXT pending phase from a reviewed implementation_plan_outline.",
+      "directive": "Run af prime to load formula context.",
+      "formula": "design-phase-impl"
+    },
     "design-plan-impl": {
       "type": "autonomous",
       "description": "## Overview\nConvert design skill output into an executable implementation plan outline —\nMode A ONLY.",
@@ -136,6 +142,12 @@
       "description": "## Overview\nAutonomous multi-agent rapid design refinement from a GitHub issue URI, delivered as a design PR.",
       "directive": "Run af prime to load formula context.",
       "formula": "rapid-soldesign"
+    },
+    "rapid-soldesign-engineer": {
+      "type": "autonomous",
+      "description": "Autonomous phase-by-phase execution of a reviewed implementation plan outline, each phase run by a dispatched factory agent.",
+      "directive": "Run af prime to load formula context.",
+      "formula": "rapid-soldesign-engineer"
     },
     "rapid-soldesign-plan": {
       "type": "autonomous",
