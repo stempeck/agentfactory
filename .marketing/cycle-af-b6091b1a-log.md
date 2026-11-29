@@ -155,3 +155,42 @@ The Operator Decision form is untouched (`Decision: ______`).
   "APPROVE + MEDIUM (no LinkedIn)". Recorded in the story file's Operator Decision: `Decision: APPROVE`, with
   channels set to Medium only. LinkedIn is SKIP by operator decision. Notify issue #144 to be closed with a
   short ack.
+
+## Step 10 — Phase 3 Tier A refresh
+
+Commit `4150eca0` on `af/marketing-cycle-2380b5`:
+- **S1:** README formula count "Twenty-six" → "Twenty-eight". `rapid-soldesign-engineer` was added to the
+  Implementation row and `design-phase-impl` to the Design row. There is a new Usage §4 "Hand the factory a
+  reviewed plan, get back a pull request". Every command and flag in it was checked:
+  - `af sling --agent/--var` comes from `af sling --help`, and `--var` reaches specialist dispatch through
+    `buildSpecialistCLIVars` (sling.go:378).
+  - The `start_phase` / `impl_name` inputs are in rapid-soldesign-engineer.formula.toml:82–98.
+  - `rapid-soldesign-plan` takes an issue URI (inputs.issue_uri).
+  - `fable-implement` picks the newest `IMPLREADME_PHASE{N}.md` on a plan PR (fable-implement.formula.toml:129–141).
+  - `COMPLETE` / `BLOCKED` are mailed to `{{orchestrator}}`, which `sling.go:807` resolves to the caller
+    identity.
+  - The CI fix is bounded by finalize's attempt cap (formula :93–94).
+- **S2:** CHANGELOG `## Unreleased` section for #143. Release naming is deferred to the deliver gate.
+- **S3:** `af telemetry report` is now described as per-step timing, tokens and list-price dollars, with
+  totals by agent, model and run (README :396, :478), matching `af telemetry --help`.
+- **S4:** The console Telemetry view gets the same figures, filters and breakdowns (USING_TELEMETRY.md:153–163;
+  app.js:2579/2656/2756).
+- **S5:** "Recording is off in a new factory, and `af install --agents` turns it on (add `--no-telemetry` to
+  keep it off)" (install.go:984–996). "Nothing is recorded unless…" was removed.
+- **S6:** The Roadmap bullet for prebuilt binaries was removed. An Installation line now says each release
+  since v0.4.0 attaches `af` + `webui` for linux amd64/arm64 with `SHA256SUMS`. This was verified by
+  `gh release view v0.4.0/v0.5.0 --json assets` and `tar -tzf` of the v0.5.0 amd64 tarball, which lists
+  `af`, `webui`, `CHANGELOG.md` and `LICENSE`.
+- Web Console paragraph: a stopped agent with an open step shows it and an **Up** button. This is verified
+  by app.js:3161–3186 and by `exec/runner.go:332` (`af up <name>`). Session snapshot scrollback is verified
+  by readmodel/capture.go:95 (`capture-pane -S -N`) and tmux.go:251 (history-limit 50000). Console
+  in-place upgrade at the same address is verified by rendezvous.go:4–6.
+Commit `29c32b56`: this cycle's `.marketing/` records (committed mode).
+
+Issues filed: none. The only gap found is that this repo has no `feature-workflow` / `soldesign-plan` /
+`soldesign-engineer` labels for the chain its own `dispatch.json` wires. Creating them arms the pipeline on
+this public repo, so that is an operator decision, raised on the deliver PR, not filed or done here.
+
+Release decision for deliver-tier-a (noted, not executed): #143 is a meaningful boundary (two new agents,
+exact per-step cost, console restart of stopped work). Propose **v0.6.0**, with `## Unreleased` renamed to
+`## v0.6.0 — <date>` on this branch before merge if the operator agrees. Tag only after merge, on a green main.
