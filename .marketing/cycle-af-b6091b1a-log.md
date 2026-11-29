@@ -194,3 +194,74 @@ this public repo, so that is an operator decision, raised on the deliver PR, not
 Release decision for deliver-tier-a (noted, not executed): #143 is a meaningful boundary (two new agents,
 exact per-step cost, console restart of stopped work). Propose **v0.6.0**, with `## Unreleased` renamed to
 `## v0.6.0 — <date>` on this branch before merge if the operator agrees. Tag only after merge, on a green main.
+
+## GATE-3
+
+Scope: `git diff origin/main...HEAD -- README.md CHANGELOG.md`, the public surface. The `.marketing/` records in
+the same diff cite their own evidence inline. Every backticked token and URL was extracted mechanically
+(`grep -oE '\`[^\`]+\`'`, `grep -oE 'https?://…'`) and checked one by one.
+
+1. **Commands, flags or subcommands asserted without proof this session — NONE.**
+   - **Agent names** `af sling --agent rapid-soldesign-plan|rapid-soldesign-engineer|design-phase-impl|fable-implement`:
+     each is in `.agentfactory/agents.json` with a matching `formula`, and each formula is in
+     `internal/cmd/install_formulas/`.
+   - **`--var start_phase=<N>`, `--var impl_name=<agent>`:** `af sling --help` lists `--var stringArray`, and
+     `sling.go:378` passes `slingVars` into specialist dispatch. The inputs are at
+     rapid-soldesign-engineer.formula.toml:82–98.
+   - **`af telemetry report` flags** `--agent --instance --model --step --since --until --json --requests`:
+     all appear in the HEAD binary's `af telemetry --help` (built from `760ee7d4`).
+   - **Agent list and statusline:**
+     - `af agents list --json` and its `open_step_id` / `open_step_title` fields: `af agents list --help`
+       ("names the agent's open formula step in open_step_id and open_step_title") and agents.go:87–88.
+     - `af statusline status`: `af statusline --help`.
+     - Alarms off the pane: statusline.go:320.
+     - The agent name leads line 1: statusline/render.go:87–92.
+   - **Install and lifecycle:**
+     - `af install --agents` and `--no-telemetry`: `af install --help` and install.go:103–104, 984–996.
+     - `af up`: root `Available Commands`.
+   - **`gh workflow run test.yml`:** `.github/workflows/test.yml:49` has `workflow_dispatch:`, and the job
+     comment at :30–34 names "an operator's `gh workflow run test.yml`".
+   - **Build gate:** `make build && make test` is the phase gate in the formula description.
+   - **`q` returns to the live view:** USING_AGENTFACTORY.md:858.
+   - **Agent-written files** `engineering-progress.md`, `implementation_plan_outline.md` and
+     `IMPLREADME_PHASE{N}.md`: in the rapid-soldesign-engineer and design-phase-impl formula descriptions.
+   - **Mails and dispatch chain:**
+     - `COMPLETE` / `BLOCKED` mails: formula :650 and :664/:731 (`af mail send {{orchestrator}} -s "COMPLETE…"`
+       and `-s "BLOCKED…"`). `{{orchestrator}}` is the caller identity (`sling.go:807`).
+     - The `feature-workflow` chain: `.agentfactory/dispatch.json` `.workflows[0]` together with the mappings.
+       It is seeded inert because `sanitizeSeed` clears `repos` and `crons` and keeps `workflows`
+       (seed_configs.go:159–195).
+   - **Web console:**
+     - Up: app.js:3161–3186 and `exec/runner.go:332` (`up <name>`).
+     - Snapshot scrollback: `readmodel/capture.go:95` (`capture-pane -S -N`) and `tmux.go:251` (history-limit 50000).
+     - In-place upgrade at the same address: `rendezvous.go:4–6` ("stops the old server and binds the address
+       the old one published") and `webui-relaunch.sh` (called by `make install`, Makefile:44/54).
+   - **Gateway env:** no database settings or remote price list, from `quickstart.sh:2643/2652` (`env -u DATABASE_URL …`,
+     `LITELLM_LOCAL_MODEL_COST_MAP=True`).
+   - **Formula and skill fixes, each seen in the #143 diff:**
+     - fable-increment: DEFERRED threads finish (`+each remaining thread is DEFERRED…`).
+     - fable-review: sibling-PR sweep (formula :768).
+     - mergepatrol: dedupe (:182, :229).
+     - lineage: `git fetch … HEAD..origin/HEAD` stale-base check.
+     - fable-implement / rapid-implement: `gh pr diff --allow-escape-sequences` for the newer gh.
+     - github-issue skill: "objective and measurable key results".
+     - perfeval-agent: "Rank the steps by what they cost".
+2. **Counts asserted without a recount — NONE.**
+   - "Twenty-eight formulas": `ls internal/cmd/install_formulas/*.formula.toml | wc -l` = 28 (recounted at GATE 3).
+   - "13 months", "250 MiB": `internal/telemetry/store.go` `recordRetentionMonths = 13` and
+     `recordRetentionGuardBytes = 250 << 20`.
+   - LiteLLM **1.111.0**: `py/litellm-requirements.in:4`. gh **2.106.0**: `quickstart.sh:87` `GH_VERSION`.
+     OpenObserve **v1.1.2**: `quickstart.sh:75`, and its three exceptions were re-reviewed with recheck
+     2026-12-27 (`.github/advisory-exceptions.json`).
+   - "since v0.4.0 … linux amd64 and arm64 … `SHA256SUMS`": `gh release view v0.4.0` and `v0.5.0 --json assets`.
+     `tar -tzf` on the v0.5.0 amd64 tarball → `af`, `webui`, `CHANGELOG.md`, `LICENSE`.
+   - ADR-030: `docs/architecture/adrs/ADR-030-pins-move-to-the-lowest-advisory-free-version-and-hold-while-they-meet-the-bar.md` exists.
+3. **URLs not fetched or constructed from a verified pattern — NONE.** The diff adds exactly one URL,
+   `https://github.com/stempeck/agentfactory/releases`. It is the same URL as README.md:10's Release badge link
+   (existing, rendering). The repo and its releases were fetched live via `gh release view v0.5.0`.
+4. **Unshipped promises outside the Roadmap — NONE.** `grep -iE 'coming soon|will ship|planned|future|soon'`
+   over the added lines → no match. Everything described is merged on `main` (`760ee7d4`). `## Unreleased`
+   means merged but not yet tagged, which is the deliver gate's decision. The only Roadmap change removes a
+   bullet for a feature that shipped.
+
+GATE-3 VERDICT: PASS
