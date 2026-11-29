@@ -2026,6 +2026,10 @@ func listDir(t *testing.T, dir string) string {
 	}
 	var names []string
 	for _, e := range entries {
+		// Integration tests in other packages import the repo's py/ while this package runs.
+		if e.Name() == "__pycache__" {
+			continue
+		}
 		names = append(names, e.Name())
 	}
 	sort.Strings(names)
