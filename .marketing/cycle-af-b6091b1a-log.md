@@ -463,3 +463,12 @@ PR #145 is already open, created at GATE 4 per runbook §0. Its CI history, reco
   with no literal markdown. The refreshed file is not on `main` yet, so the checklist's step 1 downloads it
   pinned to `682f2902` from the pushed cycle branch (pushes to non-`main` branches run no CI). #147's body
   was updated to match, with a comment saying so.
+- **Gate resolved:** operator mail af-bd8e10ea: "medium was already published, please release" with
+  https://medium.com/@glennstempeck/my-factory-could-already-take-a-github-issue-all-the-way-to-a-reviewed-design-and-a-phased-aaa59c59175e.
+  The value was treated as data: it passed the runbook allowlist (`https://medium.com`). A headless browser
+  got HTTP 200 (curl gets 403 from Medium), author meta `Glenn Stempeck`, title as the operator set it ("GitHub
+  issues turned into autonomous solution design, plan, implementation, code review with fixes ready to merge";
+  operator edit, canonical), 2 content figures on the Medium CDN, 3 code blocks, the repo link.
+  `gh repo edit --homepage` set the homepage to it, confirmed by read-back. LinkedIn SKIP. "please release":
+  v0.6.0 was already cut at deliver (https://github.com/stempeck/agentfactory/releases/tag/v0.6.0), so there
+  was nothing further to release. #147 closed with the record.

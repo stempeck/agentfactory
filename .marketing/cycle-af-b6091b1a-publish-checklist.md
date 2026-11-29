@@ -54,9 +54,12 @@ af-91fe0795 article. If the host isn't allowlisted, I refuse and flag it instead
 
 ## Form — record each published URL (or SKIP)
 
-- **Medium URL:**
+- **Medium URL:** https://medium.com/@glennstempeck/my-factory-could-already-take-a-github-issue-all-the-way-to-a-reviewed-design-and-a-phased-aaa59c59175e   (operator mail af-bd8e10ea, 2026-11-29: "medium was already published"; checked live in headless Chromium: HTTP 200, author Glenn Stempeck)
 - **LinkedIn URL:** SKIP   (operator chose "Medium only" on #144)
-- **Notes:**
+- **Notes:** You published under your own title, "GitHub issues turned into autonomous solution design, plan,
+  implementation, code review with fixes ready to merge". Your edits are canonical. The URL host
+  `https://medium.com` passed the runbook allowlist, and the repo homepage now points at the article
+  (it was the af-91fe0795 article). v0.6.0 was already released at deliver.
 
 Once the Medium URL is recorded (or SKIP), I verify the published page with a fetch and a screenshot
 (Phase 6), update the homepage, delete the regenerable paste vehicle from the tree, and update the
