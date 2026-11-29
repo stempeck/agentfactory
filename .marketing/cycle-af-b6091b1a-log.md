@@ -405,3 +405,24 @@ Deviations (justified):
    public social copy does not apply to it.
 
 SELF-VERIFY VERDICT: PASS
+
+## Step 17 — Deliver (in progress)
+
+PR #145 is already open, created at GATE 4 per runbook §0. Its CI history, recorded honestly:
+- Run 46305348554 (`11aeff51`) and run 46306771184 (`d894fbb4`) were **cancelled** by the workflow concurrency
+  rule. My own log-commit pushes superseded them. Learning recorded: stop pushing to the deliver PR once CI is
+  running.
+- Run 46305377763 (`32f3ae37`) **failed** `integration`: `panic: test timed out after 6m0s` in `internal/cmd`
+  (360.017s; the test running was `TestWorktreeLifecycle_GitTrackedSkillsMerge` at 0s). On `main`'s passing
+  push run 46301550658, the same package took 294.113s of the 360s budget, so this is runner variance on a
+  borderline budget. Every other job passed. The Step-15 note that `unit` and `integration` were "pending" was
+  a snapshot taken before this result.
+- Run 46307188185 (`a8f3509a`, the current head), attempt 1, **failed** `integration` on
+  `TestDownAgent_CleansUpWorktree`: "af down solver: exit status 1 / killing session: no tmux server running".
+  This is a tmux-server flake of the kind already on record. The package took 277.682s, so it was not a
+  timeout. Every other job passed.
+- The diff is docs and `.marketing/` only. No integration test reads README.md, CHANGELOG.md or `.marketing/`
+  (the grep matches only `testdata/dispatch_README.md`). `unit`, which carries the doc-statement tests, passed
+  on every run.
+- Action: `gh run rerun 46307188185 --failed` → attempt 2. A merge is requested only on green. If it stays red,
+  the PR says "not ready, here's why" and the flake is routed. It is never "your call" while red.
