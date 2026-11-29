@@ -406,7 +406,7 @@ Deviations (justified):
 
 SELF-VERIFY VERDICT: PASS
 
-## Step 17 — Deliver (in progress)
+## Step 17 — Deliver
 
 PR #145 is already open, created at GATE 4 per runbook §0. Its CI history, recorded honestly:
 - Run 46305348554 (`11aeff51`) and run 46306771184 (`d894fbb4`) were **cancelled** by the workflow concurrency
@@ -426,3 +426,17 @@ PR #145 is already open, created at GATE 4 per runbook §0. Its CI history, reco
   on every run.
 - Action: `gh run rerun 46307188185 --failed` → attempt 2. A merge is requested only on green. If it stays red,
   the PR says "not ready, here's why" and the flake is routed. It is never "your call" while red.
+- Attempt 2 of run 46307188185 passed every job on `a8f3509a`. The deliver comment
+  (https://github.com/stempeck/agentfactory/pull/145#issuecomment-7262373550) asked `A` (cut v0.6.0,
+  recommended) / `B` and `LABELS` / `NO-LABELS`; manager mailed the same.
+- **Merged:** the operator merged #145 at 2026-11-29T21:44:12Z as `47a1df5e`, then mailed "merged, please ship
+  the release" — release decision **YES (v0.6.0)**. The merge tree `afe6f020` equals the PR-head tree that
+  passed CI, so the tag was cut at once without waiting for main CI.
+- **CHANGELOG heading:** the operator merged before the `## Unreleased` → `## v0.6.0 — 2026-11-29` rename that
+  option `A` described. The release was not held for another merge round-trip; the tagged tree keeps
+  `## Unreleased`, the notes say so, and the rename goes in the Phase-7 close-out PR.
+- **Released:** https://github.com/stempeck/agentfactory/releases/tag/v0.6.0, tag → `47a1df5e`, Latest, with
+  `agentfactory_v0.6.0_linux_{amd64,arm64}.tar.gz` + `SHA256SUMS` (Go 1.27.4 = CI pin, `CGO_ENABLED=0`,
+  `-trimpath`, deterministic tar). Verified: `gh release download` + `sha256sum -c` OK for both, `af` and
+  `webui` mode 0755 in the archive, the downloaded arm64 `af --version` prints `af version v0.6.0`.
+- **Labels:** no `LABELS` reply, so none were created.
