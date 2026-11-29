@@ -440,3 +440,17 @@ PR #145 is already open, created at GATE 4 per runbook §0. Its CI history, reco
   `-trimpath`, deterministic tar). Verified: `gh release download` + `sha256sum -c` OK for both, `af` and
   `webui` mode 0755 in the archive, the downloaded arm64 `af --version` prints `af version v0.6.0`.
 - **Labels:** no `LABELS` reply, so none were created.
+
+## Step 18 — Phase 5: Publish support (HOLD)
+
+- **Pieces:** Medium only; LinkedIn SKIP (operator, #144).
+- **Paste vehicle:** `cycle-af-b6091b1a-paste.html` unchanged. It is byte-identical to `main`, carries the
+  approved READY copy, and has no not-yet-live URL to refresh (its only link is the repo). Both figures
+  (`-diagram.png`, `-screen-sling.png`) and the vehicle return HTTP 200 from raw.githubusercontent.com on
+  `main` and `v0.6.0`. No literal markdown outside `<pre>`. Figure positions checked against the `<h2>`s.
+- **Checklist:** `cycle-af-b6091b1a-publish-checklist.md`: title, subtitle (small-T), the runbook's 5 topics,
+  pre-publish checks, fallback figure URLs, URL form. Notify issue:
+  https://github.com/stempeck/agentfactory/issues/147.
+- **Homepage:** currently the af-91fe0795 article. It changes only after the recorded URL passes the
+  `https://medium.com` allowlist check.
+- HOLD until the operator records the Medium URL (or SKIP) on #147.
