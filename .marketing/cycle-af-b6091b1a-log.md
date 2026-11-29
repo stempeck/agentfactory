@@ -509,3 +509,21 @@ vehicle render copy, release-download check) and the paste vehicle `cycle-af-b60
 from the working tree.
 
 PHASE-6 VERDICT: PASS
+
+## PHASE-7 — Ledger, report, state
+
+- **Ledger:** `announced-ledger.md` gets 3 rows (Medium flagship, the Tier A refresh on PR #145, the v0.6.0
+  release), a cycle note (LinkedIn SKIP per #144; operator's title, topics, no subtitle), and a new
+  "Untold backlog (updated cycle af-b6091b1a)" section with the top 3. The af-4073aec6 backlog is demoted
+  to "Prior backlog".
+- **Report:** `cycle-af-b6091b1a-report.md`: shipped / published / skipped and why / operator-click items /
+  voice calibration (his title and topics; decisions arriving by web-console mail) / process notes / top 3 /
+  recrawl ≈2026-12-13. It corrects a claim carried from the af-91fe0795 report: `visibility-health.yml`
+  checks topics, description, release and badges, not the homepage (no `homepage` in either workflow).
+- **CHANGELOG:** `## Unreleased` → `## v0.6.0 — 2026-11-29`, as the deliver comment, the release notes and
+  the ledger promise. No test, workflow, script or Makefile reads CHANGELOG.md.
+- **Standing Assets:** `cycle-af-b6091b1a-screen-sling.png` declared (a live-embedded Medium figure, same
+  pattern as af-91fe0795). The manifest gate prints "MANIFEST: all files accounted for".
+- **Persist (committed mode, Tier A already merged):** the cycle commits are rebased onto `origin/main`
+  (`a8f3509a` tree == `47a1df5e` tree) and pushed to `marketing/cycle-af-b6091b1a-state`, with a PR opened
+  at once.
