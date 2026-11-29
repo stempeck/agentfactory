@@ -454,3 +454,12 @@ PR #145 is already open, created at GATE 4 per runbook §0. Its CI history, reco
 - **Homepage:** currently the af-91fe0795 article. It changes only after the recorded URL passes the
   `https://medium.com` allowlist check.
 - HOLD until the operator records the Medium URL (or SKIP) on #147.
+- **Correction (fidelity gate, 21:54Z):** I first left the vehicle unchanged because it had no not-yet-live link.
+  That skipped action 1's refresh: the figures had become live URLs when #145 merged, and the vehicle still
+  loaded them by relative `src`. Both `src` now point at
+  `https://raw.githubusercontent.com/stempeck/agentfactory/v0.6.0/.marketing/…` (commit `682f2902`), and the
+  copy is unchanged (word-diff: only the two `src` and the header comment). Rendered headless from a lone copy
+  with no figures beside it: both images loaded from the live URLs (HTTP 200, 2800×1478 and 2560×1644),
+  with no literal markdown. The refreshed file is not on `main` yet, so the checklist's step 1 downloads it
+  pinned to `682f2902` from the pushed cycle branch (pushes to non-`main` branches run no CI). #147's body
+  was updated to match, with a comment saying so.
