@@ -265,3 +265,41 @@ the same diff cite their own evidence inline. Every backticked token and URL was
    bullet for a feature that shipped.
 
 GATE-3 VERDICT: PASS
+
+## Step 12 — Phase 4 Tier B drafts
+
+- **Voice recalibrated first.** I reread the runbook §1 voice law and the 2026-09-22 and 2026-11-01
+  calibrations, `cycle-1-linkedin.md` (the top block, his hook), `cycle-af-a6b105d1-medium.md` (his reconciled
+  PR #129 text) and `cycle-af-91fe0795-medium.md` (the last live Medium piece).
+- **Long-form:** `.marketing/cycle-af-b6091b1a-medium.md`, with a DRAFT header and an Operator Decision form.
+  - Title: "I hand my agent factory a reviewed plan. It hands me back a pull request." It claims no number.
+  - Subtitle: carries "autonomous agents", "Claude Code" and "multi-agent orchestration".
+  - Body: failure-mode hook (a reviewed plan was where the factory stopped) → what shipped → what the
+    operator can DO (commands, console, `feature-workflow`) → repo link → question + "Happy to help" +
+    "Learn it, Live it, Share it!".
+  - There is no limitations set piece (Voice calibration 2026-11-01) and no claimed run result.
+  - One fact was corrected while drafting: rapid-soldesign-plan's cross-review is one-way (the analyst
+    reviews the design and the designer incorporates it), per the formula Workflow step 4. The draft no
+    longer says "cross-review each other".
+  - `fable-implement` "on the same pull request" is verified at fable-implement.formula.toml:114–117 and
+    :1197–1198 (MODE=pr pushes back to the PR's branch).
+- **Short-form (LinkedIn): SKIP by operator decision**, from #144 "APPROVE + MEDIUM (no LinkedIn)". No draft
+  was written, so there is no `cycle-af-b6091b1a-linkedin.md`.
+- **Figures (both captured, no bare placeholders):**
+  - `cycle-af-b6091b1a-diagram.png`: the plan-to-PR pipeline as HTML boxes, rendered with the bundled
+    Chromium through `/usr/lib/node_modules/playwright`. Every label comes from the formulas. The render was
+    checked for label collisions: the first render had dead space and wrapped commands, which were fixed and
+    re-rendered.
+  - `cycle-af-b6091b1a-screen-sling.png`: the live console (127.0.0.1:34643), Sling screen,
+    rapid-soldesign-engineer selected, showing the prefilled `extract_name=design-phase-impl` and
+    `impl_name=fable-implement`. Nothing was submitted.
+  - Considered and dropped:
+    - a real Floor "Up" capture. No stopped agent had an open step at capture time, so a real one could not
+      be shown, and it was not staged.
+    - a Telemetry-view capture. It was cluttered, and cost is a supporting beat only (#125).
+- **Paste vehicle:** `.marketing/cycle-af-b6091b1a-paste.html`. It is semantic `h2`/`strong`/`a`/`pre`/`code`,
+  with images by relative src.
+  - Verified headless: both images load (naturalWidth 2800 and 2560), there are four `h2`, and no literal
+    markdown appears outside `pre`.
+  - The only non-code-looking match was the shell comment `# review the plan` inside a code block.
+  - The repo link is stable, so there is no not-yet-live URL to placeholder.
