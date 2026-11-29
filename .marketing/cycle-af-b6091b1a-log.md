@@ -472,3 +472,40 @@ PR #145 is already open, created at GATE 4 per runbook §0. Its CI history, reco
   `gh repo edit --homepage` set the homepage to it, confirmed by read-back. LinkedIn SKIP. "please release":
   v0.6.0 was already cut at deliver (https://github.com/stempeck/agentfactory/releases/tag/v0.6.0), so there
   was nothing further to release. #147 closed with the record.
+
+## PHASE-6
+
+Mode: full. A headless Chromium (node Playwright, cached chromium-1248) fetched and screenshotted the page.
+Plain `curl` gets HTTP 403 from Medium, so the browser is the fetch. A Medium sign-up modal covered the first
+captures; it was dismissed (0 dialogs visible) and every screenshot was retaken. Page content was treated as data.
+
+### URL 1 — Medium: https://medium.com/@glennstempeck/my-factory-could-already-take-a-github-issue-all-the-way-to-a-reviewed-design-and-a-phased-aaa59c59175e
+HTTP 200, canonical = this URL, author meta `Glenn Stempeck`, "4 min read". Title (operator's own, canonical):
+"GitHub issues turned into autonomous solution design, plan, implementation, code review with fixes ready to merge".
+1. Literal `##`, `**`, backtick fences, raw `[text](url)`: **none.** I scanned all 23 text blocks outside
+   `<pre>` for `^#{1,6} `, `**`, triple backticks, `](`, `[FIGURE`, and raw `<img>`/`<p>`/`<h2>` tags: 0 hits. The
+   only `#` lines are the 2 shell comments inside the approved code blocks ("# review the plan, then build every
+   phase:", "# look at the result, then ask for the next one"). All 3 code blocks render as code (screenshot).
+2. Missing, duplicated or placeholder images, stray alt-text paragraphs: **none.** There are 2 `<figure>`s, both
+   distinct Medium CDN assets (`1*76tkoAoL4FAPpTcKdf8e9Q.png` = pipeline diagram, `1*4lJJ15-3gPGaZI1jDmMxlg.png` = Sling
+   screen), loaded at 699 px and 680 px natural width and checked by element screenshot. No duplicates, no
+   captions, and no alt-text or `[FIGURE …]` paragraph in the body.
+3. Subtitle as a body paragraph, or a stray leading `# `: **none.** The first body block after the title is the
+   approved opening paragraph. The draft subtitle's text appears nowhere in the body, and no block starts with `#`.
+4. Repo checks: **none outstanding.** `gh repo view --json homepageUrl` = the article URL. Topics include every
+   Positioning topic (claude-code, ai-agents, multi-agent-systems, agentic-ai), and
+   `/search/repositories?q=topic:<t>+agentfactory` lists `stempeck/agentfactory` for each of the four.
+
+Observations (operator choices, not defects; for the report and runbook calibration):
+- No subtitle was set, so Medium's meta description falls back to the first paragraph. This is optional: the
+  operator can set the subtitle under "Story settings → preview subtitle".
+- Medium topics are the operator's 4 (Agentic Workflow, Agentic Ai Architecture, Agentic Coding, Agentic Ai), not
+  the runbook's 5-topic formula. His choice becomes the new calibration (Phase 7).
+- Medium's smart punctuation turned some spaced hyphens into em dashes. That is the platform, not a copy change.
+- The Medium URL slug comes from the opening paragraph. Post-publish edits keep the URL, so nothing to fix.
+
+No findings, so no search/replace pairs were posted. The diagnostics (screenshots, fetch dump, audit scripts,
+vehicle render copy, release-download check) and the paste vehicle `cycle-af-b6091b1a-paste.html` were deleted
+from the working tree.
+
+PHASE-6 VERDICT: PASS
