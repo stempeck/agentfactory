@@ -349,3 +349,13 @@ cycle artifacts).
   new blocker, and it is stated on the PR at deliver.
 
 SELF-REVIEW VERDICT: PASS
+
+## Step 15 — Tests and build
+
+- `make test` on `af/marketing-cycle-2380b5` → exit 0, 23 packages `ok`, no `FAIL`. The doc-statement tests
+  that read the manuals and README pass with the new text.
+- `go build ./...` → clean.
+- The `web/` module is untouched by this diff, and CI's `web-unit` passed.
+- PR #145 CI at this point: `web-unit`, `toml-conformance`, `supply-chain-lint`, `regen` and `advisory-decay` are
+  **pass**. `unit` and `integration` are pending. `license/cla` is pending, the standing state; see SELF-REVIEW.
+  The merge request at deliver waits for `unit` and `integration` to go green.
