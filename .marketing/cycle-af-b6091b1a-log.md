@@ -316,3 +316,8 @@ GATE-3 VERDICT: PASS
 - **HOLDING.** `af done --phase-complete --gate af-1b234ebd` is not run until the operator's keyword is
   recorded in the draft's form. The keyword comes from a PR #145 comment, inline review or review, or an
   issue #146 comment, by `stempeck`. Agents share that login, so content and context are checked too.
+- **RESOLVED 2026-11-29T20:28:20Z:** PR #145 review 6104650394 by `stempeck` (OWNER), body "READY". Recorded in
+  `cycle-af-b6091b1a-medium.md` as `Decision: READY`. There were no edits, so the paste vehicle already
+  matches. LinkedIn stays SKIP (#144). Notify issue #146 closed with an ack.
+- Seen while holding: the CLAassistant comment on #145 reports the commit author `agentfactory` as "not a
+  GitHub user" (license/cla pending). This is carried to deliver-tier-a as a merge-readiness item.

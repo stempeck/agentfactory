@@ -80,7 +80,11 @@ Learn it, Live it, Share it!
      - "Two new agents: hand the factory a plan, get a pull request" -->
 
 ## Operator Decision
-- Decision: ______
+- Decision: READY
   (READY to approve for publishing; EDITED — you changed the text, I re-check mechanics only;
    SKIP to drop this piece this cycle.)
-- Notes: ______
+- Notes: Approved as written. No edits, so `cycle-af-b6091b1a-paste.html` already matches the approved copy.
+- Source: PR #145 review 6104650394 by `stempeck` (author_association OWNER, state COMMENTED, body "READY"),
+  2026-11-29T20:28:20Z, on head `32f3ae37`. Agents share the `stempeck` login. This was accepted as the
+  operator because no agent was tasked to review #145, `manager` was idle with no relay, and the body is a
+  lone keyword in the operator's register.
