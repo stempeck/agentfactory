@@ -27,9 +27,9 @@
 //     interface, nested struct or pointer to any of those is still refused. #668 adds generation
 //     figures and a formula content digest under the same rule: a digest is a hash, not the
 //     document, and a token count is a number, so neither widens what the boundary admits.
-//   - Rotation never discards records the export cursor has not passed. Where a hard ceiling
-//     forces a discard, the count is computed before the rename and persisted, because a hole
-//     in the data that nothing reports is worse than a hole that does.
+//   - Rotation never deletes a record. Records leave only by retention — thirteen months by age,
+//     or the per-agent size guard — and every deletion is counted and persisted before the file
+//     goes, because a hole in the data that nothing reports is worse than a hole that does.
 //   - Trace and span identifiers are pure functions of the formula instance and step. Export
 //     retries after a failure, and without stable identifiers each retry would create
 //     duplicate spans in the backend rather than replacing the originals.

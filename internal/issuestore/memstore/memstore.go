@@ -401,5 +401,15 @@ func (s *Store) SetStatus(id string, status issuestore.Status) error {
 	return nil
 }
 
+// SetClock replaces the source of CreatedAt and UpdatedAt stamps.
+//
+// Test-only, so that a test whose outcome depends on creation order supplies the
+// times itself instead of relying on the host's clock to advance between calls.
+func (s *Store) SetClock(now func() time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.now = now
+}
+
 // Compile-time check: *Store satisfies issuestore.Store.
 var _ issuestore.Store = (*Store)(nil)

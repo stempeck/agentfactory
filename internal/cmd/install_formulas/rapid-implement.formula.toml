@@ -98,8 +98,11 @@ branch **MODE**, which governs branch-setup, your push target, and PR handling l
   PR_NUM=$(printf '%s' "<bead-input>" | grep -oE '/pull/[0-9]+' | grep -oE '[0-9]+' | head -1)
   SRC_BRANCH=$(gh pr view "$PR_NUM" --json headRefName --jq '.headRefName')
   gh pr view "$PR_NUM" --json title,body --jq '.title, .body'   # requirements
-  gh pr diff "$PR_NUM"                                          # spec doc carried by the PR
+  mkdir -p todos/rapid
+  gh pr diff "$PR_NUM" --allow-escape-sequences > todos/rapid/pr.diff   # spec doc carried by the PR
+  [ -s todos/rapid/pr.diff ] || echo "WARNING: todos/rapid/pr.diff is EMPTY -- gh printed why above; an empty diff is NOT evidence of no spec"
   ```
+  Read `todos/rapid/pr.diff` (the PR's carried spec) with your Read tool, not `cat`, which would print its raw bytes.
 - **GitHub issue link** (contains `/issues/`, e.g. `https://github.com/org/repo/issues/123`) ->
   **MODE=issue**. Fetch via `gh issue view <number> --repo <org/repo>` and extract requirements.
 - **Problem file path** (e.g., `IMPLREADME.md`, `bugs/issue-123.md`) -> **MODE=issue**. Read it completely.

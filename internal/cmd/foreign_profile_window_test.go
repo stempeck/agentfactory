@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"os"
 	"strings"
 	"testing"
@@ -38,8 +39,8 @@ func TestForeignProfileWindowUnchanged(t *testing.T) {
 			t.Fatalf("LoadStartupConfig: %v", err)
 		}
 		r := stepContextReading(fx.root, fx.workDir, fx.agent, startupCfg.Recovery, now)
-		return stepAdmission(fx.root, fx.workDir, fx.agent, "offpath", "s-1", r,
-			startupCfg.Tokenomics, startupCfg.Recovery.ContextThresholdPct).window
+		return stepAdmission(context.Background(), fx.root, fx.workDir, fx.agent, "offpath", "s-1", r,
+			startupCfg.Tokenomics, startupCfg.Recovery.ContextThresholdPct, nil).window
 	}
 	expect := func(t *testing.T, got tokenomics.Window, tokens int64, source string) {
 		t.Helper()

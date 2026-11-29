@@ -107,7 +107,6 @@ func runDoneCore(ctx context.Context, cwd string, phaseComplete bool, gate strin
 			defer drainTelemetryBounded(factoryRoot, agentName)
 		}
 	}
-
 	actor := os.Getenv("AF_ACTOR")
 	store, err := newIssueStore(cwd, actor)
 	if err != nil {
@@ -208,7 +207,30 @@ func runDoneCore(ctx context.Context, cwd string, phaseComplete bool, gate strin
 	// same seq as the first — and step_seq has exactly one derivation (telemetryStepSpan reads it
 	// back from what af prime wrote), so it is carried rather than derived a second time.
 	closeStepSeq := 0
+	// #780 K8: the digest this close derives, handed to its own admission below so
+	// the closer never waits on the marker it announced. nil when the gate is off, when the close
+	// learned nothing, or when another close of the formula is still live — then the
+	// admission reads through loadDigestFresh like every other decision.
+	var closeDigest *tokenomics.Digest
 	if vt := verbTelemetryFrom(ctx); vt.enabled {
+		// #780 K8: the close announces itself BEFORE its stamp, so a decision of this formula that
+		// starts after the stamp waits for the digest write below instead of reading past it
+		// (DD:353, RL-84). Creating it waits on nothing. Removed right after the digest write, and
+		// deferred here too, so an early return or a panic between the two still removes it;
+		// the second removal is a no-op. A panic before the digest write returned did not save, so
+		// the formula is flagged stale BEFORE the entry goes and the panic is re-raised;
+		// the writer's own guard has already flagged a panic under its lock.
+		closeMarker := announceDigestClose(factoryRoot, telemetryFormulaName(closed.Formula))
+		digestWriteReturned := false
+		defer func() {
+			if !digestWriteReturned {
+				if r := recover(); r != nil {
+					abandonDigestClose(factoryRoot, telemetryFormulaName(closed.Formula), closeMarker)
+					panic(r)
+				}
+			}
+			closeMarker.remove()
+		}()
 		ev := telemetryRecordFor(ctx, factoryRoot, cwd, vt.agent, instanceID, "")
 		ev.Event = telemetry.EventStepEnd
 		ev.Formula = telemetryFormulaName(closed.Formula)
@@ -235,11 +257,19 @@ func runDoneCore(ctx context.Context, cwd string, phaseComplete bool, gate strin
 		// would record what the NEXT step should get on the record for the one that just finished.
 		ev.EffortLevel = launchEffortLevel()
 		ev.GateFlags = gateFlagsInWindow(ctx, store, vt.agent, span.startTS, ev.TS)
+		// #780 K6: the close owes its step a cost settle under this rule, so a session that began
+		// under an older binary is covered from its first close here.
+		ev.CostRule = telemetry.CostRule
+		ev.TranscriptDir = stepEndTranscriptDir(cwd, ev.SessionID)
+		ev.Endpoint = costEndpointFromEnv()
 		appendTelemetryRecord(factoryRoot, ev)
 		// #668 K6: the record just written is a sample the learned-data cache is built from, so the
-		// cache is refreshed here, after the append and inside the same gate. Nothing reads it yet —
-		// this phase makes the flywheel turn, a later one puts a decision on the far end of it.
-		updateLearnedDigest(factoryRoot, ev)
+		// cache is refreshed here, after the append and inside the same gate. #780 K8 put the
+		// decisions on the far end of it: every admission, launch, band and compare reads it through
+		// loadDigestFresh, and this close's marker holds them off until this write is done.
+		closeDigest = updateLearnedDigest(factoryRoot, ev, closeMarker)
+		digestWriteReturned = true
+		closeDigest = closeMarker.handOff(closeDigest)
 	}
 
 	// 4. Gate handling
@@ -282,8 +312,8 @@ func runDoneCore(ctx context.Context, cwd string, phaseComplete bool, gate strin
 		if nextErr == nil && len(nextResult.Steps) > 0 {
 			nextStepLabel = stepLabelOf(nextResult.Steps[0])
 		}
-		adm := stepAdmission(factoryRoot, cwd, agentName, telemetryFormulaName(closed.Formula),
-			nextStepLabel, closeReading, tokCfg, ctxThresholdPct)
+		adm := stepAdmission(ctx, factoryRoot, cwd, agentName, telemetryFormulaName(closed.Formula),
+			nextStepLabel, closeReading, tokCfg, ctxThresholdPct, closeDigest)
 
 		// #678 K6. Asked from the plan the admission above already resolved, so the efficiency reason
 		// and the capacity verdict describe one digest read.
@@ -305,6 +335,13 @@ func runDoneCore(ctx context.Context, cwd string, phaseComplete bool, gate strin
 				ev.Objective = telemetry.ObjectiveEfficiency
 				attachStepOccupancy(ev, closeReading, factoryRoot, boundaryNow)
 			})
+		}
+
+		// #780 K6: after the step_end is on disk, so the settle cannot run inside the closed step's
+		// window, and before the handoff, which may never return. The final branch has no such slot:
+		// its teardown removes the session, and its scopes are not final yet.
+		if vt := verbTelemetryFrom(ctx); vt.enabled {
+			settleAgentCost(ctx, factoryRoot, vt.agent, time.Now().UTC(), costDoneSettleSlice)
 		}
 
 		// #622 C5: the cooperative step boundary. LAST statement on this branch, because a
@@ -723,6 +760,7 @@ func sendWorkDoneAndCleanup(ctx context.Context, store issuestore.Store, cwd, fa
 		// the formula's own branch-setup step rebases, so the commit this run's work should be
 		// diffed against is not knowable when the run starts.
 		ev.BaseCommit = baseCommit(cwd)
+		ev.CostRule = telemetry.CostRule
 		appendTelemetryRecord(factoryRoot, ev)
 	}
 
@@ -842,8 +880,8 @@ func sendWorkDoneAndCleanup(ctx context.Context, store issuestore.Store, cwd, fa
 			// turns unknown into an observation, so occupancy alone decides this cell exactly as it
 			// did before #668 — until a phase that keys appetite on improvement sessions arrives,
 			// at which point this site is already asking rather than waiting to be found again.
-			adm := stepAdmission(factoryRoot, cwd, improvementAgent, telemetryFormulaName(formulaName),
-				"", reading, cfg.Tokenomics, cfg.Recovery.ContextThresholdPct)
+			adm := stepAdmission(ctx, factoryRoot, cwd, improvementAgent, telemetryFormulaName(formulaName),
+				"", reading, cfg.Tokenomics, cfg.Recovery.ContextThresholdPct, nil)
 
 			// #678 K6 on this leg too, and ASSEMBLED rather than passed as a constant for the same
 			// reason the admission above it is. Today it answers false by construction — the step key
@@ -1148,6 +1186,23 @@ func triggerHandoffRespawn(cwd, factoryRoot string) {
 			fmt.Fprintf(os.Stderr, "  subprocess stderr: %s\n", strings.TrimSpace(stderr.String()))
 		}
 	}
+}
+
+// stepEndTranscriptDir stamps the closing session's project directory from the marker af prime
+// persisted. The marker is agent-writable and persistedTranscriptPath follows symlinks, so the file
+// and its directory are re-checked without following them before the RL-55 directory check.
+func stepEndTranscriptDir(cwd, sessionID string) string {
+	p := persistedTranscriptPath(cwd, sessionID)
+	if p == "" {
+		return ""
+	}
+	if fi, err := os.Lstat(p); err != nil || !fi.Mode().IsRegular() {
+		return ""
+	}
+	if fi, err := os.Lstat(filepath.Dir(p)); err != nil || !fi.IsDir() {
+		return ""
+	}
+	return costTranscriptDir(p, sessionID)
 }
 
 // cleanupRuntimeArtifacts removes stale formula runtime files after completion.

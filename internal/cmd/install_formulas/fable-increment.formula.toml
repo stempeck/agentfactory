@@ -352,10 +352,9 @@ origin/{{default_branch}}).
 holds nothing but your own commits. The moment a merge from the default branch lands
 on it — which a reviewer thread can explicitly demand, and which the operator may
 perform for you — that range also contains every commit the merge inherited, and the
-steps that read it start reporting other people's work as yours. On PR 655 the range
-went from 35 files to 1469, of which 1434 were inherited; the blind-review patch grew
-to 18.7 MB, and a clause reading "this PR adds no new CLI flags" looked VIOLATED
-because the default branch had added one.
+steps that read it start reporting other people's work as yours: the range grows from your
+handful of files to the merge's thousands, the blind-review patch to megabytes, and a clause
+reading "this PR adds no new CLI flags" looks VIOLATED because the default branch added one.
 
 So whenever a later step needs YOUR changes, first ask whether the range contains a
 merge, and if it does, use the three-part change set instead of the bare range:
@@ -365,7 +364,7 @@ B=$(cat todos/fable-increment/baseline_sha.txt)
 X=':(top,exclude).agentfactory/agents/*/todos/'
 # Merges made ON this branch, oldest first (empty ⇒ the bare range IS your change set).
 # --first-parent is load-bearing: without it rev-list also returns the merged branch's own
-# internal merges — 44 on PR 655, against the 1 merge actually made on the branch.
+# internal merges, not only the merge actually made on the branch.
 git rev-list --merges --first-parent --reverse $B..HEAD
 ```
 With no merges, `git diff $B...HEAD -- "$X"` is your change set, unchanged from before.
@@ -699,8 +698,8 @@ receive **verified ground truth** — `unresolved_threads.md` pasted into every 
 `intake.md`, `claims.md`, `consumers.md` and `contract_points.md` in one fenced bundle file
 whose absolute path every prompt names — and none is handed a presupposed hypothesis.
 Pasting all five into four prompts re-emits them four times from your window and seeds each
-investigator's window with them before it reads any code; PR 711 lost six Phase-3 sessions to
-that before a split with file-backed inputs completed. Build the bundle without reading it:
+investigator's window with them before it reads any code, which can recycle Phase 3 session
+after session. Build the bundle without reading it:
 ```bash
 T=todos/fable-increment
 mkdir -p "$T/scratch"
@@ -982,7 +981,10 @@ test -f $D/test_fail_output.txt && grep -qiE "fail|error" $D/test_fail_output.tx
 Then manually confirm each failure matches its entry in `red_predictions.md`.
 (Edge case: if EVERY thread was VERIFIED (ALREADY-ADDRESSED), all pinning tests are
 protective and PASS — record that explicitly in red_predictions.md and treat this gate
-as passed on that evidence; the artifact records the null result.)
+as passed on that evidence; the artifact records the null result. The same holds when
+each remaining thread is DEFERRED with no code change by a decision closed at GATE 4: a
+DEFERRED thread has nothing to pin, so name it and its decision in red_predictions.md.
+Never write a failing test or a "fail" line just to satisfy the grep.)
 
 **If FAIL**: Go back to phase-5-pinning-tests-red. Do NOT proceed.
 **If PASS**: Close this step and continue."""
@@ -1175,7 +1177,7 @@ decisions, or rationale.
 # diff from the agent dir, blinding the reviewer. Exclude ONLY the gitignored agent scratch,
 # never a tracked project todos/ (which would hide real committed changes from the reviewer).
 git diff $(cat todos/fable-increment/baseline_sha.txt)...HEAD -- ':(top,exclude).agentfactory/agents/*/todos/' > todos/fable-increment/fix_diff.patch
-test -s todos/fable-increment/fix_diff.patch || echo "ERROR: empty diff (acceptable ONLY if every thread was ALREADY-ADDRESSED)"
+test -s todos/fable-increment/fix_diff.patch || echo "ERROR: empty diff (acceptable ONLY if every thread is ALREADY-ADDRESSED or DEFERRED with no code change by a decision closed at GATE 4)"
 ```
 
 **1b. Scope the review to YOUR changes — run this block EVERY time.** It applies the
@@ -1186,9 +1188,9 @@ else. With one, skipping it hands the reviewer the whole inherited history to sc
 B=$(cat todos/fable-increment/baseline_sha.txt); X=':(top,exclude).agentfactory/agents/*/todos/'
 S=todos/fable-increment/scratch; mkdir -p $S/blind; rm -f $S/blind/part*.patch
 # --first-parent is LOAD-BEARING. A plain `--merges $B..HEAD` also walks into the merged
-# branch and returns ITS internal merges: on PR 655 that was 44 commits, and taking the
-# oldest picked one of the default branch's own, partitioning 2945 files as "mine".
-# --first-parent walks only commits made ON this branch, so it returned exactly 1: the merge.
+# branch and returns ITS internal merges, and taking the oldest picks one of the default
+# branch's own, partitioning thousands of inherited files as "mine".
+# --first-parent walks only commits made ON this branch, so it returns only the merges you made.
 git rev-list --merges --first-parent --reverse $B..HEAD > todos/fable-increment/merges_in_range.txt
 if [ -s todos/fable-increment/merges_in_range.txt ]; then
   PREV=$B; i=0
@@ -1217,7 +1219,7 @@ inherited commits are out of its scope.
 
 **Pasting has a hard ceiling — respect it instead of discovering it.** A single response
 cannot carry an unbounded paste: a ~274 KB prompt (36 KB of threads plus a 193 KB diff)
-exceeded the response output-token limit on PR 655 and killed the turn mid-write, and
+exceeded the response output-token limit and killed the turn mid-write, and
 `SendMessage` silently TRUNCATES chunks over ~13 KB, so chunked delivery of a large diff
 costs ~25 round trips and still loses content. Decide BEFORE you spawn:
 ```bash
@@ -1258,8 +1260,8 @@ Scoring: 8+/10 = APPROVED, 5-7/10 = NEEDS_ITERATION, <5/10 = REJECTED."
 In the prompt, replace `todos/fable-increment/` with its absolute path (`realpath
 todos/fable-increment`, called <AGENT_TODOS> below) so the review does not land in the worktree
 root. Append these two clauses VERBATIM with the same substitution — they carry no
-investigation context. PR 711's reviewer tripped WORKTREE_CONTAINMENT twice, copying the repo
-to $HOME/.cache for mutants and running `cd /tmp` for a tmux probe.
+investigation context. A reviewer without them copies the repo to $HOME/.cache for mutants or
+runs `cd /tmp` for a tmux probe, and each trips WORKTREE_CONTAINMENT.
 
 "WORKSPACE: Stay inside this worktree. Every scratch file, log, copy, mutant and tmux socket
 goes under <AGENT_TODOS>/scratch/. Never write, redirect, copy or cd to /tmp, $HOME/.cache,
@@ -1319,14 +1321,17 @@ mv todos/fable-increment/blind_review.md todos/fable-increment/blind_review_atte
   phase-6-implement-green, re-run GATES 6-7, re-run phase-8 with the new diff, return here.
 
   **Early exit — an externally blocked cap does not improve by iterating.** Before spending
-  the next cycle, check whether this review and the previous one attribute the sub-8 score to
-  the SAME item, and whether a decision already records that item as refused by something
-  outside your control (a pre-commit hook, a permission, an operator-only action). On PR 655
-  all three reviews capped the score on T2 and T10, which the scaffold hook forbade the agent
-  from touching — D47 and D48 record two refused attempts — so iterations 2 and 3 each cost a
-  full phase-6→8 cycle and a blind review, and neither could move the score. If BOTH hold:
+  the next cycle, check whether a decision records the item this review caps the score on as
+  refused by something outside your control (a pre-commit hook, a permission, a DO-NOT-CHANGE
+  item, an operator-only action), and whether ONE of these also holds:
+  - the previous review capped the score on the SAME item; or
+  - this is the first review, and that decision was already CLOSED at GATE 4, so the item was
+    DEFERRED as out of reach before any reviewer saw the diff. A decision you write in answer
+    to this review does not count here.
+  A phase-6→8 cycle cannot touch such an item, so the next review can only re-derive the same
+  cap at the cost of a full cycle and a blind reviewer. If both parts hold:
   ```bash
-  grep -nEi 'refused|denied|blocked by|operator-only' todos/fable-increment/decisions.md
+  grep -nEi 'refused|denied|blocked by|operator-only|DO-NOT-CHANGE' todos/fable-increment/decisions.md
   ```
   escalate NOW with the same ESCALATION.md and mail as the >= 3 branch below, naming the
   blocked item and the exact operator action that would unblock it, and STOP. Do not bump the
@@ -1383,9 +1388,9 @@ line-by-line audit, not a gestalt assessment.
 
 A clause about what THIS PR changes is judged against YOUR changes, not against the bare
 `$B...HEAD` range (the OWN-CHANGES RULE from branch-setup). After a merge the two differ,
-and the difference produces false VIOLATED verdicts: on PR 655 the clause "this PR adds no
-new CLI flags, subcommands or env vars" looked violated because the default branch had added
-`--litellm-auth` and two env vars. State the scoping rule once at the top of clause_audit.md
+and the difference produces false VIOLATED verdicts: a clause such as "this PR adds no new CLI
+flags, subcommands or env vars" looks violated because the default branch added one. State the
+scoping rule once at the top of clause_audit.md
 so a reader can tell a real violation from an inherited one.
 
 | Source | Clause (full text) | Where implemented / protected | Verdict |
@@ -1424,7 +1429,7 @@ git diff --name-only $(cat todos/fable-increment/baseline_sha.txt)...HEAD -- ':(
 ```
 **Partition first if the range contains a merge** (the OWN-CHANGES RULE from branch-setup).
 Auditing the bare range after a merge makes you justify, file by file, work the merge
-inherited and you never wrote — 1434 such files on PR 655, against 35 of your own:
+inherited and you never wrote, often hundreds of files against a handful of your own:
 ```bash
 B=$(cat todos/fable-increment/baseline_sha.txt); X=':(top,exclude).agentfactory/agents/*/todos/'
 S=todos/fable-increment/scratch; mkdir -p $S   # never /tmp — that trips WORKTREE_CONTAINMENT
@@ -1864,20 +1869,40 @@ body AS the finished completion notes. Use the template below with every placeho
 delivered sha, the blind-review score, the design contract path and deviation count, the
 addressed/deferred thread counts, EVERY out-of-scope item from out_of_scope.md, and the PR state
 as found. prepare-for-review posts this body unchanged to the bead and the Supervisor, so compose
-it once, here.
+it once, here. Pick each `<a | b>` branch from evidence.md's gate record and delivery.md. A gate
+closed with `af done --skip` did NOT pass: name it, say how it closed, and give its score.
+
+The digest is the only record that survives action 5's `rm -rf`, so a `scratch/` path in it is dead
+by prepare-for-review. Every item the run routed to "the completion mail" goes INTO the digest's
+`For the human` line. That covers each thread left unresolved and why (DEFERRED reason, a resolve
+that failed twice, a comment that arrived after load-context) and each design-contract deviation.
+It also covers the full text of any draft under todos/ that such an item hands the human, such as
+a paste-ready PR-body replacement. List the candidates first:
 ```bash
-af memory add --type outcome --formula fable-increment -s "completion digest {{pr_uri}}" -m "Implemented via fable-increment (fixed checklist, all 11 gates) for {{pr_uri}}.
+D=todos/fable-increment
+grep -n -i -E 'completion (mail|notes)|for the human|left unresolved' $D/decisions.md $D/delivery.md $D/thread_dispositions.md $D/contract_points.md
+```
+No match means `For the human: none`. The quoted heredoc below keeps backticks and `$` in the
+pasted text literal; inside a plain double-quoted `-m` they would run as commands.
+```bash
+af memory add --type outcome --formula fable-increment -s "completion digest {{pr_uri}}" -m "$(cat <<'DIGEST'
+Ran fable-increment (fixed checklist, all 11 phases) for {{pr_uri}}.
+Gates: <all 11 passed | each gate that did NOT pass, how it closed, and its score>.
 Claims verified against the PR head (Phase 1). Consumer sweep complete (Phase 2).
 Investigation consensus achieved, scope-quarantined (Phase 3). Decisions on record with
-flip conditions (Phase 4). Test-first proven (GATE 5). Suite green vs baseline, failures
-classified, sideways check: MATCH (GATE 7). Blind review: <X>/10 (GATE 8). Clause audit +
+flip conditions (Phase 4). GATE 5: <test-first proven | null result recorded (every thread ALREADY-ADDRESSED or DEFERRED)>.
+Suite green vs baseline, failures classified, sideways check: MATCH (GATE 7).
+Blind review: <X>/10 (GATE 8 <passed | NOT passed>). Clause audit +
 thread dispositions + reverse scope audit clean (GATE 9). Evidence tagged (GATE 10).
-Delivery: pushed <sha> to the PR branch (fast-forward, no new PR).
+Delivery: <pushed <sha> to the PR branch (fast-forward, no new PR) | nothing pushed: HEAD = PR head <sha>>.
 Design contract: <path | none>; deviations documented: <N | none>.
 Threads: <X> addressed and resolved (each with a note of 20 words or less), <Y> deferred
 (left unresolved for the human).
 Out-of-scope observations (NOT implemented): <Z> — list each one.
-PR state preserved: <Draft | Ready for review> as found."
+For the human: <each item the grep above surfaced, with the full text of any draft it hands the human | none>.
+PR state preserved: <Draft | Ready for review> as found.
+DIGEST
+)"
 af memory list --formula fable-increment --all-rows | grep -F "completion digest {{pr_uri}}" | grep -w active
 ```
 The second command must print the digest's row. If it prints nothing, record the digest again;
@@ -1904,7 +1929,7 @@ Should be empty. If not:
 
 **3. Check stash:**
 ```bash
-git stash list
+git stash list | wc -l   # a count, not the list: the shared stack runs to hundreds of other sessions' entries
 ```
 The stack is SHARED across worktrees and concurrent sessions — a bare `git stash drop`/`git
 stash pop` targets `stash@{0}`, which is almost always ANOTHER session's parked work. Drop ONLY
@@ -1927,20 +1952,28 @@ git push -u origin $(git branch --show-current)
 ```
 
 **5. Remove the skill artifacts — only now, after actions 0 and 3 have read them:**
+A git worktree made under scratch/ (for a merged-tree or mutation run) is registered in the
+shared `.git`. Deleting only its directory leaves a stale entry in every session's `git worktree list`.
 ```bash
+if [ -d todos/fable-increment ]; then
+  T=$(realpath todos/fable-increment)
+  git worktree list --porcelain | sed -n 's/^worktree //p' | grep -F -- "$T/" |
+    while read -r W; do git worktree remove --force "$W"; done
+fi
 rm -rf todos/fable-increment/
 ```
 
 **6. Verify nothing left behind:**
 ```bash
 git status                  # Clean
-git stash list              # Shared stack: other sessions' entries stay; action 3 proved none is yours
+git stash list | wc -l      # Shared stack: other sessions' entries stay; action 3 proved none is yours
 git log origin/<pr-head-branch>..HEAD   # Should be empty if delivery pushed everything
 git diff origin/<pr-head-branch>...HEAD # Should be empty if delivery pushed everything
 ```
 
-**Exit criteria:** Completion digest recorded in memory as the filled notes template (action 0 printed its row), branch pushed,
-workspace clean, no cruft (todos/fable-increment removed)."""
+**Exit criteria:** Completion digest recorded in memory as the filled notes template (action 0 printed its row), its
+`For the human` line carrying every item action 0's grep surfaced with any draft's full text inline, branch pushed,
+workspace clean, no cruft (todos/fable-increment removed, no git worktree still registered under it)."""
 
 [[steps]]
 id = "prepare-for-review"
@@ -1953,8 +1986,8 @@ Record completion on the assignment.
 its author — you only delivered commits and thread resolutions.
 
 **1. Find the assignment bead.** Dispatch creates it in the same instant as the formula epic
-(label `assignment`, no assignee), so the agent-scoped `af bead list` never shows it. On PR 752
-the notes went to the epic instead. Match it by the epic's creation time:
+(label `assignment`, no assignee), so the agent-scoped `af bead list` never shows it, and
+notes written to the epic instead never reach the assignment. Match it by the epic's creation time:
 ```bash
 EPIC=$(cat .runtime/hooked_formula)
 AT=$(af bead show "$EPIC" --json | jq -r .created_at)

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -208,7 +209,7 @@ func TestEffortExperiment(t *testing.T) {
 			gateOn(t, fx.root)
 			armAdvisoryPolicy(t, fx.root, advisoryMarginPct, advisoryMinRuns, map[string]string{"effort": "off"})
 
-			got := withEffortLevel(fx.root, fx.workDir, declared, "", "")
+			got := withEffortLevel(context.Background(), fx.root, fx.workDir, declared, "", "")
 			if !slices.Equal(got, unattested) {
 				t.Errorf("the arm is off and the launch env became %v, want the profile's %v unchanged "+
 					"beside an empty attestation; an operator who turned tokenomics off would lose the level "+
@@ -222,7 +223,7 @@ func TestEffortExperiment(t *testing.T) {
 			armAdvisoryPolicy(t, fx.root, advisoryMarginPct, advisoryMinRuns, map[string]string{"effort": "on"})
 
 			var found bool
-			for _, kv := range withEffortLevel(fx.root, fx.workDir, declared, "", "") {
+			for _, kv := range withEffortLevel(context.Background(), fx.root, fx.workDir, declared, "", "") {
 				if kv.Key == config.EnvEffortLevel && kv.Value == "low" {
 					found = true
 				}
@@ -245,7 +246,7 @@ func TestEffortExperiment(t *testing.T) {
 				t.Fatalf("close the tokenomics gate: %v", err)
 			}
 
-			if got := withEffortLevel(fx.root, fx.workDir, declared, "", ""); !slices.Equal(got, unattested) {
+			if got := withEffortLevel(context.Background(), fx.root, fx.workDir, declared, "", ""); !slices.Equal(got, unattested) {
 				t.Errorf("af tokenomics is off at the gate and the launch env became %v, want the "+
 					"profile's %v unchanged beside an empty attestation", got, unattested)
 			}

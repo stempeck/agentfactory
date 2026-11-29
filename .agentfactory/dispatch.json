@@ -14,6 +14,27 @@
     },
     {
       "labels": [
+        "soldesign-plan"
+      ],
+      "source": "issue",
+      "agent": "rapid-soldesign-plan"
+    },
+    {
+      "labels": [
+        "soldesign-engineer"
+      ],
+      "source": "issue",
+      "agent": "rapid-soldesign-engineer"
+    },
+    {
+      "labels": [
+        "soldesign-engineer"
+      ],
+      "source": "pr",
+      "agent": "rapid-soldesign-engineer"
+    },
+    {
+      "labels": [
         "pr-review"
       ],
       "source": "issue",
@@ -45,6 +66,15 @@
   "retry_after_seconds": 1800,
   "remove_trigger_after_dispatch": true,
   "workflows": [
+    {
+      "label": "feature-workflow",
+      "phases": [
+        "soldesign-plan",
+        "soldesign-engineer",
+        "pr-review",
+        "pr-iterate"
+      ]
+    },
     {
       "label": "advisory-heal",
       "phases": [

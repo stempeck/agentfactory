@@ -51,6 +51,11 @@ session is running, an honest status (a running session with no active formula i
 with. Intended for scripting and machine consumption — the field set is a
 versioned contract pinned by TestAgentsList_JSON_SchemaSnapshot.
 
+Each element also names the agent's open formula step in open_step_id and
+open_step_title, whether or not that step is ready; a row whose own store read
+failed has step_state "error" and empty step keys, which is different from the
+whole-list {"state":"error"} envelope below.
+
 Like 'af step current --json', this command always exits 0; infrastructure
 failures are encoded as {"state":"error","error":"..."} so callers branch on the
 output shape rather than the exit code.`,
@@ -71,17 +76,19 @@ func init() {
 // omitempty (a non-gate row emits one fewer key), so consumers must check
 // gate_id != "" as well as is_gate == true.
 type agentListItem struct {
-	Name      string            `json:"name"`
-	Type      string            `json:"type"`
-	Formula   string            `json:"formula"`
-	Running   bool              `json:"running"`
-	Status    string            `json:"status"`
-	StepID    string            `json:"step_id"`
-	StepTitle string            `json:"step_title"`
-	StepState string            `json:"step_state"`
-	IsGate    bool              `json:"is_gate,omitempty"`
-	GateID    string            `json:"gate_id"`
-	Inputs    map[string]string `json:"inputs"`
+	Name          string            `json:"name"`
+	Type          string            `json:"type"`
+	Formula       string            `json:"formula"`
+	Running       bool              `json:"running"`
+	Status        string            `json:"status"`
+	StepID        string            `json:"step_id"`
+	StepTitle     string            `json:"step_title"`
+	StepState     string            `json:"step_state"`
+	OpenStepID    string            `json:"open_step_id"`
+	OpenStepTitle string            `json:"open_step_title"`
+	IsGate        bool              `json:"is_gate,omitempty"`
+	GateID        string            `json:"gate_id"`
+	Inputs        map[string]string `json:"inputs"`
 	// ForeignRoot is true when a live session's baked AF_ROOT resolves to a factory
 	// DIFFERENT from the querying factory (K9b, #519). Like gate_id it deliberately
 	// OMITS omitempty so the key set stays stable for jq/snapshot consumers.
@@ -271,24 +278,35 @@ func sessionForeignRoot(tmux cmdTmux, sessionName, root string) bool {
 	return !config.SameResolvedRoot(envRoot, root)
 }
 
-// populateAgentStep fills item's formula/step/inputs fields from the agent's
-// active formula-instance bead in the shared store. It is read-only and
-// best-effort: any store hiccup leaves item at its "no_formula" default rather
-// than failing the whole listing.
+// populateAgentStep fills item's formula, step and inputs from the agent's open
+// formula instance. One agent's failed store read never fails the listing; it marks
+// that row step_state "error", because "no_formula" would tell the reader nothing is
+// open when the truth is unknown.
 func populateAgentStep(ctx context.Context, store issuestore.Store, name string, item *agentListItem) {
 	instances, err := store.List(ctx, issuestore.Filter{
 		Labels:   []string{"formula-instance"},
 		Assignee: name,
 	})
-	if err != nil || len(instances) == 0 {
+	if err != nil {
+		item.StepState = "error"
 		return
 	}
-	// Most-recent active instance wins (an agent may have stale completed
-	// instances; the loader already excludes terminal ones by default).
+	if len(instances) == 0 {
+		return
+	}
+	sort.SliceStable(instances, func(i, j int) bool { return instances[i].CreatedAt.After(instances[j].CreatedAt) })
+
 	inst := instances[0]
-	for _, c := range instances[1:] {
-		if c.CreatedAt.After(inst.CreatedAt) {
-			inst = c
+	var own []issuestore.Issue
+	for _, c := range instances {
+		steps, err := store.List(ctx, issuestore.Filter{Parent: c.ID, Assignee: name})
+		if err != nil {
+			item.StepState = "error"
+			return
+		}
+		if len(steps) > 0 {
+			inst, own = c, steps
+			break
 		}
 	}
 
@@ -304,22 +322,21 @@ func populateAgentStep(ctx context.Context, store issuestore.Store, name string,
 
 	result, err := store.Ready(ctx, issuestore.Filter{MoleculeID: inst.ID, IncludeAllAgents: true})
 	if err != nil {
+		item.StepState = "error"
 		return
 	}
-
 	if len(result.Steps) == 0 {
-		// No ready step. Distinguish "blocked" (open children remain) from
-		// "all_complete" (everything done).
-		open, lerr := store.List(ctx, issuestore.Filter{
-			Parent:           inst.ID,
-			Statuses:         []issuestore.Status{issuestore.StatusOpen},
-			IncludeAllAgents: true,
-		})
-		if lerr == nil && len(open) > 0 {
+		open, err := store.List(ctx, issuestore.Filter{Parent: inst.ID, IncludeAllAgents: true})
+		if err != nil {
+			item.StepState = "error"
+			return
+		}
+		if len(open) > 0 {
 			item.StepState = "blocked"
 		} else {
 			item.StepState = "all_complete"
 		}
+		setOpenStep(item, own, "")
 		return
 	}
 
@@ -336,6 +353,34 @@ func populateAgentStep(ctx context.Context, store issuestore.Store, name string,
 	}
 	item.IsGate = isGateStep(ctx, store, step.ID, desc)
 	item.GateID = firstOpenBlocker(ctx, store, step.ID)
+	setOpenStep(item, own, step.ID)
+}
+
+func setOpenStep(item *agentListItem, own []issuestore.Issue, readyID string) {
+	if len(own) == 0 {
+		return
+	}
+	s := earliestCreated(own)
+	for _, o := range own {
+		if o.ID == readyID {
+			s = o
+			break
+		}
+	}
+	item.OpenStepID, item.OpenStepTitle = s.ID, s.Title
+}
+
+// earliestCreated orders by creation time, then id, here rather than trusting list
+// order: the in-memory store lists by id string and the production store by a text
+// timestamp.
+func earliestCreated(steps []issuestore.Issue) issuestore.Issue {
+	first := steps[0]
+	for _, s := range steps[1:] {
+		if s.CreatedAt.Before(first.CreatedAt) || (s.CreatedAt.Equal(first.CreatedAt) && s.ID < first.ID) {
+			first = s
+		}
+	}
+	return first
 }
 
 // readResolvedVars returns the inputs map to surface for a formula instance. It

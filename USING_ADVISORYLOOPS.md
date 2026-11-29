@@ -7,8 +7,10 @@ engine the loop runs on.
 
 ## Advisory healing loop
 
-In the repository the `advisory-decay` job's filing steps name in their `if:`, a red daily
-`advisory-decay` run heals itself. When a scheduled run of that job fails, its last two steps run.
+In the repository the `advisory-decay` job's filing steps name in their `if:`, a red `advisory-decay`
+run of the default branch (`main`) heals itself, whatever started it: a merge, the daily schedule or
+an operator's `gh workflow run test.yml`. When such a run fails, its last two steps run; a pull
+request, tag or branch run files nothing.
 `.github/install-gh.sh` installs the `gh` release `quickstart.sh` pins (`GH_VERSION`, checked
 against its `GH_SHA256_*` sum) into the runner's temporary directory, because the self-hosted
 runners carry no `gh`. `.github/advisory-issue.sh` then reads the audit's finding record and files
@@ -21,10 +23,16 @@ The labels are `agentic` and `advisory-heal`, and the issue is locked as soon as
 only collaborators can add to what the healing agents read. The classes are `unexcused`, `expired`,
 `node-behind` and `excused-fixable`. An open `advisory-heal` issue for the same pin is never filed
 twice: the run prints that it is already open and moves on, naming any finding of that pin the open
-issue does not mark, which is filed once that issue closes. The body names the findings, every file
-and test row a move of the pin has to change, what fixes it, the other pins of the same run (each
-with its own issue; a move this pin forces on one of them is kept and listed in the pull request)
-and the definition of done, which includes `make test` passing on the branch.
+issue does not mark, which is filed once that issue closes. Runs of `main` run one at a time, and the
+filer reads the open issues from the repository rather than from search, so a run that starts right
+after another sees what that one filed. A run files only while the commit it audited is still the
+head of `main`: a re-run of an older run, or a run that a later merge has passed, files nothing, and
+its job summary says that its commit is no longer the head and to start a run of the head with
+`gh workflow run test.yml` unless one is already queued. Each issue's `## Run` line names the run and
+the commit it audited. The body names the findings, every file and test row a move of the pin has to
+change, what fixes it, the other pins of the same run (each with its own issue; a move this pin
+forces on one of them is kept and listed in the pull request) and the definition of done, which
+includes `make test` passing on the branch.
 
 The loop uses five labels, all of which must exist on that repository:
 
@@ -91,33 +99,43 @@ on its own, and no healing formula does.
 than the 300-second interval to see every phase); `.runtime/dispatch.log` in the factory root holds
 every dispatch cycle's output, its `hold` and `drop` lines included; the `WORKFLOW_COMPLETE` mail
 marks the end of a pipeline; the `advisory-decay` run's job summary has one line counting the issues
-the run filed, found already open and failed to file, and says when the filing step stopped early;
+the run filed, found already open and failed to file, and says when the filing step stopped early
+or the run's commit was no longer the head;
 and `gh issue list --label advisory-heal --state all` lists every issue the loop has filed, open or
 closed.
 
 **Stalls.** A pipeline that stalls mails `WORKFLOW_STALL: <workflow>` to `notify_on_complete` once
 per new stall reason, and `af dispatch status --json` shows that reason as `stall` on its entry. A
 heal whose pull request was closed without merging before `WORKFLOW_COMPLETE` stalls; to retry it,
-close the issue, and the next scheduled run files a fresh one. A pull request closed after
+close the issue and run `gh workflow run test.yml`, which audits the head of `main` and files a fresh
+one at once (the next merge or scheduled run would too). A pull request closed after
 `WORKFLOW_COMPLETE` is not seen again, because the dispatcher no longer watches the completed issue;
-closing its issue is what makes the next scheduled run file a fresh one.
+closing its issue is what lets the next red run of `main` file a fresh one, so close it and run
+`gh workflow run test.yml`.
 
-**When no fix is published.** If no fixed version above the pin is published, or the package is
-`litellm` (whose pin moves only on a session-shaped probe, ADR-024), the issue asks instead for
-an exception entry in `.github/advisory-exceptions.json` for exactly that `package@version`: a
-reason, evidence citing the issue, `reviewed` set to today and `recheck_by` at most 30 days later.
-For an `expired` `litellm` entry the agent renews it and keeps its `fix_available`; for an
-`excused-fixable` `litellm` entry it adds the `fix_available` acknowledgement. Each of these pull
-requests starts `Operator acceptance required:`. When an expired key's entries excuse an advisory whose
-fix is published, the key gets one `expired` issue that names that fix: for `litellm` one pull request
-renews the expired entries and adds the acknowledgement, with the same acceptance line; for any
-other package the pin moves.
+**Holding or moving a pin.** Every issue states the pin rule (ADR-030): a pin holds, with reviewed
+exceptions whose evidence shows the advisory cannot affect agentfactory, while it meets the security
+bar; an advisory no exception can cover, or another pin's requirement, moves it to the lowest version
+that has no known advisory against it and is compatible with every other pin, and the exceptions that
+have stopped applying are removed. A standalone tool, which agentfactory installs and runs as a
+program in its own right rather than resolving it with other pins (Node.js, Go, pip, Claude Code or
+Codex, for example), moves instead to its newest release with no known advisory. When a fix is published, the issue offers both paths: hold the pin
+with an exception entry in `.github/advisory-exceptions.json` for exactly that `package@version` and
+`fix_available` set to the lowest published fix, or move the pin by the rule and delete the old
+version's entries. When no fix is published, it offers only the exception entry. An entry has a
+reason, evidence citing the issue that shows the advisory cannot affect agentfactory, `reviewed` set
+to today and `recheck_by` at most 30 days later. A pull request that adds or renews an entry, or adds
+`fix_available`, starts `Operator acceptance required:`. When an expired key's entries excuse an
+advisory whose fix is published, the key gets one `expired` issue that names that fix. A
+`node-behind` finding has no exception path; the pin moves.
 
 **Rehearsal.** `gh workflow run test.yml -f advisory_dry_run=true`
 runs the job with `advisory_dry_run` set: the install step installs `gh`, and the filing step prints
 every issue it would file and files none. It needs no labels, but it works only while the audit is
 red, because both steps run only after the audit step fails. Check the result by the run's id and
-its step log, not by an empty issue list. A manual run without `advisory_dry_run` never files.
+its step log, not by an empty issue list. A rehearsal runs in its own concurrency group, so it never
+displaces a pending run that files; add `--ref <branch>` to rehearse on a branch. Without
+`advisory_dry_run`, `gh workflow run test.yml` is a real run of `main` and files.
 
 **Enabling the loop, in order.**
 
@@ -126,8 +144,9 @@ its step log, not by an empty issue list. A manual run without `advisory_dry_run
 2. Confirm that `af dispatch status --json` reports `"dispatcher_running": true`; if it does not, run
    `af dispatch start`.
 3. Rehearse with the dry run above while the audit is still red.
-4. Watch the first scheduled run (05:17 UTC) file its issues; a re-run of an older
-   scheduled run uses that run's old commit and cannot file. Follow each issue through the phases
+4. Run `gh workflow run test.yml` (or wait for the next merge or the 05:17 UTC schedule) and watch
+   the run file its issues; re-running an older run audits that run's old commit and files nothing
+   once `main` has moved past it. Follow each issue through the phases
    (`af dispatch status --json`, `.runtime/dispatch.log`) until `WORKFLOW_COMPLETE` arrives. Then
    check that the pull request's first body line begins with `Resolves <owner>/<repo>#N`,
    that its `advisory-decay` check (select it by name) is green or red only for other pins that have

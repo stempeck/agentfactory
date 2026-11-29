@@ -266,7 +266,7 @@ func TestGenJob_Progress_DeltaReads(t *testing.T) {
 func TestGenJob_ReAdopt_LivePidRunning_DeadPidStale(t *testing.T) {
 	// A: live pid (self) ⇒ Status running, fresh Start refused (adopted).
 	rootA := t.TempDir()
-	if err := writeState(statePath(rootA), State{PID: os.Getpid(), Phase: PhaseInstall, StartedAt: time.Now()}); err != nil {
+	if err := writeState(StatePath(rootA), State{PID: os.Getpid(), Phase: PhaseInstall, StartedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	jA := New(rootA, WithSpawn(func(Phase) *osexec.Cmd { return osexec.Command("true") }))
@@ -280,7 +280,7 @@ func TestGenJob_ReAdopt_LivePidRunning_DeadPidStale(t *testing.T) {
 
 	// B: dead pid ⇒ Status not-running, phase reported aborted/failed (stale marker).
 	rootB := t.TempDir()
-	if err := writeState(statePath(rootB), State{PID: deadPID(t), Phase: PhaseInstall, StartedAt: time.Now()}); err != nil {
+	if err := writeState(StatePath(rootB), State{PID: deadPID(t), Phase: PhaseInstall, StartedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	jB := New(rootB)
@@ -297,10 +297,10 @@ func TestGenJob_ReAdopt_LivePidRunning_DeadPidStale(t *testing.T) {
 func TestGenJob_StateMarker_AtomicRoundTrip(t *testing.T) {
 	root := t.TempDir()
 	want := State{PID: 4321, Phase: PhaseDone, StartedAt: time.Now().Truncate(time.Second), ExitCode: 0}
-	if err := writeState(statePath(root), want); err != nil {
+	if err := writeState(StatePath(root), want); err != nil {
 		t.Fatalf("writeState: %v", err)
 	}
-	got, err := readState(statePath(root))
+	got, err := readState(StatePath(root))
 	if err != nil {
 		t.Fatalf("readState: %v", err)
 	}
@@ -308,7 +308,7 @@ func TestGenJob_StateMarker_AtomicRoundTrip(t *testing.T) {
 		t.Fatalf("round-trip mismatch: got %+v want %+v", got, want)
 	}
 	// No temp file left behind (rename is atomic, not a lingering .tmp).
-	if _, err := os.Stat(statePath(root) + ".tmp"); !os.IsNotExist(err) {
+	if _, err := os.Stat(StatePath(root) + ".tmp"); !os.IsNotExist(err) {
 		t.Fatalf("atomic write must not leave a .tmp file behind")
 	}
 }

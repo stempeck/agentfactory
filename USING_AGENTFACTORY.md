@@ -376,7 +376,7 @@ Then: `af install researcher && af up researcher`
 | `Stop` | Each response | `quality-gate.sh` — haiku grades against 7 generic principles, mails verdict on failure. **Off by default** — `af quality on` (or `echo on > "$(af root)/.agentfactory/.quality-gate"`) to enable. |
 | `Stop` | Each response | `fidelity-gate.sh` — haiku grades against the *current formula step's* title + description and mails a `STEP_FIDELITY` verdict on failure. Fires only while a formula is active (`.runtime/hooked_formula`). **On by default** — `af fidelity off` to disable (an operator action, refused inside an af-managed agent session); `af fidelity off --agent <name>` records a per-agent override that `af fidelity status` lists. See [Fidelity gate not running](#fidelity-gate-not-running). |
 
-**Re-provision after upgrading the binary.** After `make install`, run `af up` (or `af install --init`) so each agent's `settings.json` is rewritten to match the new binary. A session started on stale settings — an interactive `/clear` or `--resume` in a worktree whose agent has not been relaunched — gets its SessionStart context as plain text instead of the hook's structured output.
+**Re-provision after upgrading the binary.** After `make install`, run `af up` (or `af install --init`) so each agent's `settings.json` is rewritten to match the new binary. A session started on stale settings — an interactive `/clear` or `--resume` in a worktree whose agent has not been relaunched — gets its SessionStart context as plain text instead of the hook's structured output. `make install`, `af up` and `af install --init` do not converge pinned tools such as gh; `./quickstart.sh`, `af install --agents` and `af plugin install` do.
 
 ### Step descriptions and the per-string cap
 
@@ -810,7 +810,7 @@ Each repository is its own independent factory. Agents in `~/src/myproject/.agen
 
 Deep guides for the factory's measurement, model, and token-economics subsystems, plugin repositories and integrations live beside this one:
 
-- [USING_TELEMETRY.md](USING_TELEMETRY.md) — run measurement: the telemetry backend, its dashboards, and the session statusline
+- [USING_TELEMETRY.md](USING_TELEMETRY.md) — run measurement: the telemetry backend, its dashboards, and the session statusline; and the cost figures `af telemetry report` reads from local records — tokens, time and dollars per step, run, agent and model
 - [USING_RECOVERY.md](USING_RECOVERY.md) — the watchdog, context-exhaustion recovery, and the step-context ladder
 - [USING_MEMORY.md](USING_MEMORY.md) — the per-agent memory vault: what survives teardown, export/import, host mounts
 - [USING_MODELS.md](USING_MODELS.md) — model profiles and classes (`.agentfactory/models.json`)
@@ -851,17 +851,17 @@ The continuous-improvement hook is AND-gated and OFF by default. If a finished a
 
 Agent working directory is `<project>/.agentfactory/agents/<agent-name>/`. The role template injects the factory root and working directory as absolute paths.
 
-### Mouse wheel scrolls Claude, and I can't select text by dragging
+### Mouse wheel scrolls the pane history, and I can't select text by dragging
 
-This is expected. Agent sessions are started with tmux `mouse on` so the
-wheel scrolls **Claude's own conversation view** (its scrollback) instead of being
-translated into arrow keys by the outer terminal. The trade-off is that `mouse on`
-captures click-drag, so a normal drag no longer makes a native terminal text
-selection. **To select/copy text the usual way, hold `Shift` while you click and
-drag** — this bypasses tmux's mouse handling and gives you your terminal's native
-selection. (If you ever attach and the wheel does *not* scroll Claude, check the
-session: `tmux show-options -t af-<agent> -v mouse` should report `on`; `af up`
-also prints a `warning:` to stderr if the option failed to apply.)
+This is expected. Agent sessions keep their earlier output as tmux pane history, and they are
+started with tmux `mouse on`, so the wheel scrolls that history in tmux copy-mode instead of being
+translated into arrow keys by the outer terminal. Scroll back down to the bottom, or press `q`, to
+return to the live view. The trade-off is that `mouse on` captures click-drag, so a normal drag no
+longer makes a native terminal text selection. **To select/copy text the usual way, hold `Shift`
+while you click and drag** — this bypasses tmux's mouse handling and gives you your terminal's
+native selection. (If you ever attach and the wheel does *not* scroll, check the session:
+`tmux show-options -t af-<agent> -v mouse` should report `on`; `af up` also prints a `warning:` to
+stderr if the option failed to apply.)
 
 ### Which endpoint/model/telemetry is this agent running with?
 

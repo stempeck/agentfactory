@@ -39,21 +39,23 @@ type Liveness interface {
 // encoding/json discards a key this struct does not declare SILENTLY and without error — which is
 // how the occupancy fields below went unread through all of Phase 4A (#596 review finding H-4).
 //
-// KNOWN UNMAPPED: af-core also emits foreign_root (K9b, #519). It is deliberately still unmapped
-// here — out of Phase 4B's scope — and is recorded so the next reader cannot mistake this mirror
-// for complete.
+// KNOWN UNMAPPED: af-core also emits foreign_root, window_declared and window_applied, which nothing
+// in the console reads. mirror_parity_test.go lists them, so a key af-core adds fails that test
+// until it is mirrored or listed.
 type agentListItem struct {
-	Name      string            `json:"name"`
-	Type      string            `json:"type"`
-	Formula   string            `json:"formula"`
-	Running   bool              `json:"running"`
-	Status    string            `json:"status"`
-	StepID    string            `json:"step_id"`
-	StepTitle string            `json:"step_title"`
-	StepState string            `json:"step_state"`
-	IsGate    bool              `json:"is_gate,omitempty"`
-	GateID    string            `json:"gate_id"`
-	Inputs    map[string]string `json:"inputs"`
+	Name          string            `json:"name"`
+	Type          string            `json:"type"`
+	Formula       string            `json:"formula"`
+	Running       bool              `json:"running"`
+	Status        string            `json:"status"`
+	StepID        string            `json:"step_id"`
+	StepTitle     string            `json:"step_title"`
+	StepState     string            `json:"step_state"`
+	OpenStepID    string            `json:"open_step_id"`
+	OpenStepTitle string            `json:"open_step_title"`
+	IsGate        bool              `json:"is_gate,omitempty"`
+	GateID        string            `json:"gate_id"`
+	Inputs        map[string]string `json:"inputs"`
 
 	// Occupancy and recovery visibility (#596 K10-web, additive — mirrors the af-core contract).
 	// All three copy af-core's no-omitempty policy: a missing key would read as "nothing to worry
@@ -85,15 +87,17 @@ type AgentView struct {
 	// Sling form resolves via config.Service.AgentFormula (#455). Do NOT unify these fields.
 	Formula string `json:"formula"`
 
-	Running     bool              `json:"running"`
-	Status      string            `json:"status"`
-	StepID      string            `json:"step_id"`
-	StepTitle   string            `json:"step_title"`
-	StepState   string            `json:"step_state"`
-	IsGate      bool              `json:"is_gate"`
-	GateID      string            `json:"gate_id"`
-	Inputs      map[string]string `json:"inputs"`
-	AssembledAt time.Time         `json:"assembled_at"`
+	Running       bool              `json:"running"`
+	Status        string            `json:"status"`
+	StepID        string            `json:"step_id"`
+	StepTitle     string            `json:"step_title"`
+	StepState     string            `json:"step_state"`
+	OpenStepID    string            `json:"open_step_id"`
+	OpenStepTitle string            `json:"open_step_title"`
+	IsGate        bool              `json:"is_gate"`
+	GateID        string            `json:"gate_id"`
+	Inputs        map[string]string `json:"inputs"`
+	AssembledAt   time.Time         `json:"assembled_at"`
 
 	// Occupancy and recovery, passed through from af-core UNCHANGED (#596 K10-web). They are
 	// deliberately NOT folded into Status: the honesty enum keeps its three Phase-0 inputs, so a
@@ -173,18 +177,20 @@ func (rm *ReadModel) Assemble(ctx context.Context) ([]AgentView, error) {
 			status = "stopped"
 		}
 		views = append(views, AgentView{
-			Name:        it.Name,
-			Type:        it.Type,
-			Formula:     it.Formula,
-			Running:     running,
-			Status:      status,
-			StepID:      it.StepID,
-			StepTitle:   it.StepTitle,
-			StepState:   it.StepState,
-			IsGate:      it.IsGate || it.GateID != "",
-			GateID:      it.GateID,
-			Inputs:      it.Inputs,
-			AssembledAt: stamp,
+			Name:          it.Name,
+			Type:          it.Type,
+			Formula:       it.Formula,
+			Running:       running,
+			Status:        status,
+			StepID:        it.StepID,
+			StepTitle:     it.StepTitle,
+			StepState:     it.StepState,
+			OpenStepID:    it.OpenStepID,
+			OpenStepTitle: it.OpenStepTitle,
+			IsGate:        it.IsGate || it.GateID != "",
+			GateID:        it.GateID,
+			Inputs:        it.Inputs,
+			AssembledAt:   stamp,
 
 			ContextPct:   it.ContextPct,
 			ContextState: it.ContextState,

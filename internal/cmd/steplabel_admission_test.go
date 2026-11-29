@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stempeck/agentfactory/internal/config"
@@ -52,7 +53,7 @@ func TestLearnedAppetiteJoinsAcrossInstancesByLabel(t *testing.T) {
 	// The next run asks admission what THIS formula-step has historically cost, by its stable label.
 	// The marginal appetite is the one the additive decision reads; the two prior runs recorded a
 	// start and a peak, so it is known and rests on both runs.
-	learned := learnedFor(root, formula, stepLabel, model)
+	learned := learnedFor(context.Background(), root, formula, stepLabel, model)
 	if !learned.found {
 		t.Fatalf("no learned aggregate for %s/%s at all — the digest lookup missed the key the two "+
 			"runs were filed under", formula, stepLabel)

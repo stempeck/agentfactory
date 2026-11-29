@@ -4,6 +4,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -89,7 +90,7 @@ func TestTurnInterventionsNamesLaunchedLevel(t *testing.T) {
 	model, _ := resolveRecordModel(fx.root, fx.workDir, fx.agent, "")
 	seedEfficiency(t, fx.root, "offpath", nextStep, model, reducibleAggregate())
 
-	env := withEffortLevel(fx.root, fx.workDir, launchEnv(""), nextStep, "offpath")
+	env := withEffortLevel(context.Background(), fx.root, fx.workDir, launchEnv(""), nextStep, "offpath")
 	level := modelEnvValue(env, config.EnvEffortLevel)
 	if level == "" || level == "low" {
 		t.Fatalf("the launch exported level %q; the test needs a reduced level distinct from the decoy", level)

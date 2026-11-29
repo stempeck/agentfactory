@@ -180,7 +180,7 @@ git fetch origin && git rev-list --left-right --count HEAD...origin/{{default_br
 **3. Ensure clean working state:**
 ```bash
 git status                  # Should show "working tree clean"
-git stash list              # Should be empty
+git stash list --format='%gd %gs' | grep "design-v7-{{issue}}-"   # no line: no stash entry of yours; the stack is shared, never list or touch the rest
 ```
 
 If dirty state from previous work:
@@ -411,6 +411,11 @@ they need from the real files.
 Re-typed pastes are paid as output tokens. Build the file with `sed -n 'A,Bp' <file> >> "$OUTPUT_DIR/codebase-snapshot.md"`,
 `<tool> --help >> ...`, `find ... >> ...` and heredocs, and label each pasted code block with its
 TRUE `file:Lstart-Lend` in a header line above it (the snapshot's own line numbers are not the source's).
+A pasted region that itself holds a line starting with three backticks (formula step text, Markdown)
+goes inside a four-backtick fence: inside a three-backtick one, its first inner fence closes the block
+and the rest of the file renders as code. Keep a heredoc to a few lines of your own prose under a
+quoted delimiter that cannot occur in them: a heredoc ends at the first line equal to its delimiter,
+and the shell runs whatever follows as commands.
 Runtime data that lives only at the factory root (`.agentfactory/telemetry/`, `models.json`,
 `agents.json`) is read by ABSOLUTE path — never `cd` outside your worktree, the containment check flags it.
 
@@ -420,7 +425,7 @@ snapshot the sub-agents will read, and that context carries into every later ste
 region to the snapshot with `sed -n`/`awk` FIRST, then read the snapshot section once when you need
 to understand it; grep for the symbol to find the range, do not print the range to find the symbol.
 
-**Count first, then list.** Never pipe a grep whose output becomes a snapshot fact — a claim that no test holds a literal, the list of files holding a pin — through `head -N`. Print the match count, then the whole list (or write the list to a fragment file and read that). A truncated list makes a present match look like a verified absence; it did so on issue 743 and again on issue 751, and only the fidelity verifiers caught it.
+**Count first, then list.** Never pipe a grep whose output becomes a snapshot fact — a claim that no test holds a literal, the list of files holding a pin — through `head -N`. Print the match count, then the whole list (or write the list to a fragment file and read that). A truncated list makes a present match look like a verified absence.
 
 1. **Package tree**: Run `find . -type f -name "*.go" -not -path "*/vendor/*" | head -200` from the codebase root. Paste the full output.
 
@@ -1370,9 +1375,22 @@ requirement. Return to `phase-2-parallel-analysis` and add coverage.
 
 **Gate 3.0b — Fidelity Gate:**
 
-**3. Read `$OUTPUT_DIR/verification-report.md`** completely. Files above ~30 KB are persisted to
-disk instead of shown when `cat` whole — read them in line-range chunks (`sed -n '1,160p'`, `'161,320p'`, …)
-so the content actually enters your context.
+**3. Read `$OUTPUT_DIR/verification-report.md`** through the filter below. It prints the report whole
+except the claim rows this gate has nothing to do with: a row whose Classification cell is exactly
+VERIFIED and whose Correction cell is empty carries no correction, qualifier or ruling, and such rows
+are most of the report. A VERIFIED row with a filled Correction cell is a qualifier the synthesis must
+keep, and is printed. Output above ~30 KB is persisted to disk instead of shown, so read the filtered
+text in line-range chunks (the trailing `sed -n '1,160p'`, then `'161,320p'`, …) until the closing
+count line appears, so the content actually enters your context:
+```bash
+OUTPUT_DIR="${AF_WORKTREE:-$(git rev-parse --show-toplevel)}/.designs/{{issue}}"
+awk -F'|' '{ plain = 0
+  for (i = 2; i < NF; i++) { c = $i; gsub(/[ *]/, "", c)
+    if (c == "VERIFIED") { d = $(i + 1); gsub(/[ *]/, "", d); plain = (i + 1 < NF && d == ""); break } }
+  if (plain) { n++; next }
+  print }
+  END { print "(" n + 0 " plain VERIFIED rows not shown; grep the report for a claim to see its row)" }' "$OUTPUT_DIR/verification-report.md" | sed -n '1,160p'
+```
 
 For every claim marked INACCURATE:
 1. Note the correction provided by the verifier.
@@ -1425,7 +1443,7 @@ completely in Phase 2 while Verifier B ran counts here — do not read it again:
 6. Each dimension file (api.md, data.md, ux.md, scale.md, security.md, integration.md)
 7. `$OUTPUT_DIR/synthesis-checklist.md` — Gate B's addenda: the fidelity corrections (Addendum A), the
    additional load-bearing facts, the external-documentation register and the contradiction rulings. Do NOT
-   re-read `verification-report.md` here: Gate B read it completely and the addenda are its distillation; open
+   re-read `verification-report.md` here: Gate B read every row that carries a correction or a qualifier, and the addenda are its distillation; open
    the report only for a specific claim the addenda do not cover.
 
 **If any file is missing:** That sub-agent failed. Re-spawn it (single sub-agent,
@@ -1530,7 +1548,11 @@ counts lines matching `^| AC-`; a header spelled `| AC-id |` would false-count.)
 (Do not retype the rows. Gate B's Gate 3.0 table in `$OUTPUT_DIR/synthesis-checklist.md` already holds,
 for every AC, the quote, the clause list and the component per clause; `grep '^| AC-'` on that file
 prints them. Build the rows from those lines by script, append the `Verified by` cell, and rewrite
-only the cells a synthesis ruling changed. Copy the Problem Statement from `source.md` by script too.)
+only the cells a synthesis ruling changed. Gate B wrote those cells before Steps 3.1b to 3.3 ruled:
+for each Cross-Perspective Conflicts row and each Decisions Made row, correct every component cell
+that still states the option that lost, and correct it in `synthesis-checklist.md`, the file the
+script reads, so that a rebuild cannot bring the old cell back. Copy the Problem Statement from
+`source.md` by script too.)
 
 ## Architecture Elevation Verdict
 
@@ -1644,7 +1666,11 @@ Ready for: phase-3-synthesis from Step 3.1 — read every output and write desig
 Once Step 3.1 has started, finish the step in the same session. Write `design-doc.md` as section files
 under `.runtime/scratch/` that a small script joins into `$OUTPUT_DIR/design-doc.md`: a session that is
 recycled anyway then resumes at the next unwritten section, and a later correction is a patch to one
-section instead of an edit inside a large file.
+section instead of an edit inside a large file. Write each section file with the Write tool, never
+with a shell heredoc: design text holds command examples and code blocks, a heredoc ends at the first
+line equal to its delimiter, and the shell then runs the rest of the section as commands — an `af done`
+among them closes this step before the document exists. Every later correction goes into the section
+file and the join is run again; an edit made in `design-doc.md` alone is lost at the next join.
 
 **Exit criteria:** `$OUTPUT_DIR/design-doc.md` exists. AC Traceability table
 populated. Elevation verdict honored. Feasible gaps closed. No INACCURATE claims
@@ -1771,6 +1797,13 @@ echo "Final AC/Constraint verification passed."
 Every row must have a specific addressing component AND a specific verifying test.
 Any missing row or unmapped clause: STOP, return to `gate-b-synthesis-regrounding`.
 
+The rows were built from Gate B's table, which was written before synthesis ruled, and the count
+check above cannot see a cell that a ruling left behind. For each Cross-Perspective Conflicts row
+and each Decisions Made row whose outcome differs from what an analysis proposed, confirm that no
+`Addressed by` cell still states the option that lost. Correct a stale cell in
+`synthesis-checklist.md` and rebuild the rows; a patch to `design-doc.md` alone is undone by the
+next rebuild.
+
 ---
 
 **Step 4.5: Dependency Verification**
@@ -1856,7 +1889,10 @@ itself mechanically instead of reading it again:
 ```bash
 OUTPUT_DIR="${AF_WORKTREE:-$(git rev-parse --show-toplevel)}/.designs/{{issue}}"
 grep -n -E 'TODO|FIXME|TBD|[[]UNVERIFIED' "$OUTPUT_DIR/design-doc.md"   # cruft: expect no line
+for f in "$OUTPUT_DIR"/*.md; do awk -v f="$f" '{ n = match($0, /^`+/) ? RLENGTH : 0 } n >= 3 { if (!o) o = n; else if (n >= o && substr($0, n + 1) ~ /^[ ]*$/) o = 0 } END { if (o) print "unclosed code fence: " f }' "$f"; done   # a code fence left open: expect no line
 ```
+A file the second check names quotes a region that holds its own code fences, and everything after it
+renders as code: widen the outer fence around that quote to four backticks. Do not edit the quoted text.
 
 **2. Check for common issues:**
 
@@ -1951,7 +1987,7 @@ this; open it only at an id the script reports:
 ```bash
 OUTPUT_DIR="${AF_WORKTREE:-$(git rev-parse --show-toplevel)}/.designs/{{issue}}"
 python3 - "$OUTPUT_DIR/source.md" "$OUTPUT_DIR/design-doc.md" <<'PY'
-import sys
+import re, sys
 src = open(sys.argv[1]).read().split(chr(10))
 doc = open(sys.argv[2]).read().split(chr(10))
 quote, constraints = {}, []
@@ -1966,13 +2002,18 @@ print("ACs:", len(quote), "| rows whose quote is not the source's first quoted l
 print("constraints:", len(constraints), "| missing from Constraints Respected:", gone)
 if not quote:
     print("no quote line found under any ### AC- heading: compare the rows by eye")
+for r in doc:
+    if r.startswith("| AC-"):
+        c = re.sub("`[^`]*`", lambda m: m.group(0).replace("|", chr(0)), r.replace(chr(92) + "|", chr(0))).strip().strip("|").split("|")
+        print(c[0].strip(), "| addressed by:", c[-2].strip().replace(chr(0), "|"), "| verified by:", c[-1].strip().replace(chr(0), "|"))
 sys.exit(1 if bad or gone or not quote else 0)
 PY
 ```
 A reported AC whose text holds a `|` is a table-escaping difference, not a paraphrase: check that row by eye.
 
 **2. For each AC in `source.md`:**
-- Find the corresponding row in `design-doc.md` AC Traceability table.
+- Its row's `Addressed by` and `Verified by` cells are in the script's output, one line per AC: read
+  them there. The quote and the clause breakdown need no second read.
 - Confirm the "verbatim quote" column matches `source.md` (no paraphrase): the script above is this check.
 - Confirm the "Addressed by" and "Verified by" columns are concrete.
 - For every limit, residual or fallback a row states, trace it through the component text: which
@@ -2051,14 +2092,13 @@ Should be empty. If not:
 
 **3. Check stash:**
 ```bash
-git stash list
+git stash list --format='%gd %H %gs' | grep "design-v7-{{issue}}-" || echo "no stash entry of mine; $(git stash list | wc -l | tr -d ' ') belong to other sessions"
 ```
-Should be empty of YOUR entries. The stash stack is shared with the main checkout and every
-worktree; an entry you did not tag is another
-session's work — NEVER pop or drop it. For entries carrying your own tag (`design-v7-{{issue}}-…`),
-locate by tag first, then apply and drop that entry only:
+Should print no entry of YOURS. List by tag only, never the whole stack: it is shared with the main
+checkout and every worktree and holds every other session's entries. An entry you did not tag is
+another session's work — NEVER pop or drop it. For entries carrying your own tag
+(`design-v7-{{issue}}-…`), apply and drop that entry only:
 ```bash
-git stash list --format='%gd %gs' | grep "design-v7-{{issue}}-"
 git stash apply <sha-of-your-entry> && git add -A && git commit -m "WIP: restored own stash"
 git stash drop <stash@{n}-of-your-entry>
 ```
@@ -2071,8 +2111,8 @@ git push -u origin $(git branch --show-current)
 **5. Verify nothing left behind:**
 ```bash
 git status                  # Clean, or only sibling-owned identity files in a shared worktree
-git stash list              # No entries carrying your tag
-git log origin/{{default_branch}}..HEAD   # Your commits
+git stash list --format='%gd %gs' | grep -c "design-v7-{{issue}}-"   # 0: no entry carrying your tag
+git log --oneline origin/{{default_branch}}..HEAD | head -20   # Your commits, newest first
 git diff --stat origin/{{default_branch}}...HEAD | tail -1   # Totals of your changes; never print the full diff
 git diff --name-only origin/{{default_branch}}...HEAD | grep -v "^.designs/{{issue}}/"   # Expect no line, or only a sibling agent's documents on a pipeline branch
 ```

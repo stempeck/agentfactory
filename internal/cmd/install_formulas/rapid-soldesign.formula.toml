@@ -905,9 +905,11 @@ Event-driven throughout. Do NOT poll, sleep, nudge, or keepalive.
    BRANCH=$(git rev-parse --abbrev-ref HEAD)
    PR_URL=$(gh pr list --head "$BRANCH" --json url --jq '.[0].url' 2>/dev/null)
    if [ -z "$PR_URL" ]; then
+     # stdout alone is the URL: gh 2.105+ follows it with a multi-line hint on stderr in an agent session.
+     mkdir -p "${VARS%/*}"
      PR_URL=$(gh pr create \
        --title "design: $ISSUE_TITLE (#$ISSUE_ID)" \
-       --body "$(cat "${AF_WORKTREE:-$AF_ROOT}/${DESIGN_DIR}cross-review/pr-body.md")" 2>&1)
+       --body "$(cat "${AF_WORKTREE:-$AF_ROOT}/${DESIGN_DIR}cross-review/pr-body.md")" 2>"${VARS%/*}/gh-pr-create.err")
    else
      # A sub-agent commonly opens the PR during its own formula, BEFORE the cross-review
      # runs. Reusing that PR unchanged ships a description that predates the review and
@@ -940,8 +942,10 @@ Event-driven throughout. Do NOT poll, sleep, nudge, or keepalive.
    ```bash
    case "$PR_URL" in
      https://*) echo "PR recorded: $PR_URL" ;;
-     *) af mail send {{orchestrator}} -s "ESCALATE: PR creation failed in rapid-soldesign" \
-          -m "gh pr create did not return a URL: $PR_URL"; exit 1 ;;
+     *) PR_ERR=$(cat "${AF_WORKTREE:-$AF_ROOT}/.agentfactory/agents/${AF_ACTOR}/.work/gh-pr-create.err" 2>/dev/null)
+        echo "$PR_ERR" >&2
+        af mail send {{orchestrator}} -s "ESCALATE: PR creation failed in rapid-soldesign" \
+          -m "gh pr create did not return a URL: $PR_URL $PR_ERR"; exit 1 ;;
    esac
    # Persist for finalize — {{pr_url}} never renders, and finalize otherwise falls back
    # to re-deriving it from the branch.

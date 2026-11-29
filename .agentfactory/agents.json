@@ -6,6 +6,12 @@
       "directive": "Run af prime to load formula context.",
       "formula": "design"
     },
+    "design-phase-impl": {
+      "type": "autonomous",
+      "description": "## Overview\nExtract the NEXT pending phase from a reviewed implementation_plan_outline.",
+      "directive": "Run af prime to load formula context.",
+      "formula": "design-phase-impl"
+    },
     "design-plan-impl": {
       "type": "autonomous",
       "description": "## Overview\nConvert design skill output into an executable implementation plan outline —\nMode A ONLY.",
@@ -93,7 +99,7 @@
     "manager": {
       "type": "interactive",
       "description": "Interactive agent for human-supervised work",
-      "directive": "Read your memory and docs, and prove it."
+      "directive": "Your standing rulings and newest notes are in this session's memory block; look up others by need with af memory list --type \u003ctype\u003e or af memory list --formula \u003cformula\u003e. Read your docs, and prove it. Record durable learnings with af memory add."
     },
     "marketing-cycle": {
       "type": "autonomous",
@@ -137,6 +143,12 @@
       "directive": "Run af prime to load formula context.",
       "formula": "rapid-soldesign"
     },
+    "rapid-soldesign-engineer": {
+      "type": "autonomous",
+      "description": "Autonomous phase-by-phase execution of a reviewed implementation plan outline, each phase run by a dispatched factory agent.",
+      "directive": "Run af prime to load formula context.",
+      "formula": "rapid-soldesign-engineer"
+    },
     "rapid-soldesign-plan": {
       "type": "autonomous",
       "description": "## Overview\nAutonomous multi-agent rapid design refinement from a GitHub issue URI.",
@@ -152,7 +164,7 @@
     "supervisor": {
       "type": "autonomous",
       "description": "Autonomous agent for independent task execution",
-      "directive": "Read your memory and docs, and prove it."
+      "directive": "Your standing rulings and newest notes are in this session's memory block; look up others by need with af memory list --type \u003ctype\u003e or af memory list --formula \u003cformula\u003e. Read your docs, and prove it. Record durable learnings with af memory add."
     },
     "ultra-review": {
       "type": "autonomous",

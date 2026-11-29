@@ -655,10 +655,11 @@ func recoverAgent(root, agentName string, entry config.AgentEntry, pattern, trig
 	// the operator reads when they arrive, and neither touches the live session.
 	//
 	// Returning here also skips the ClearHistory that respawnSession performs, so the matched text
-	// stays in the pane and re-fires each tick until it scrolls out of the 50-row window: the
-	// operator gets up to watchdogMaxConsecutiveFailures escalations and then a circuit-breaker
-	// mail. That is the same shape the interactive/alert-only branch below already has, and it is
-	// preferable to not counting the failure at all — an uncounted class would escalate forever.
+	// stays in the pane and re-fires each tick until it scrolls out of the scan window (50 history
+	// rows plus the visible screen): the operator gets up to watchdogMaxConsecutiveFailures
+	// escalations and then a circuit-breaker mail. That is the same shape the interactive/alert-only
+	// branch below already has, and it is preferable to not counting the failure at all — an
+	// uncounted class would escalate forever.
 	if mailOnly {
 		fmt.Fprintf(os.Stderr, "watchdog: %s: %s: escalated by mail, session left running (no respawn)\n",
 			agentName, pattern)
@@ -839,6 +840,7 @@ func watchdogTick(cmd *cobra.Command, root string, scope map[string]struct{}, ag
 	triggerGatewayBackendGuard(cmd, root)
 	triggerIntegrationServicesGuard(cmd, root)
 	pollStartupSignalFn(root, now)
+	pollCostSettleFn(root, now)
 
 	if err := writeWatchdogHeartbeat(root, now); err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "watchdog: heartbeat write failed: %v\n", err)
@@ -1028,7 +1030,7 @@ func watchdogHeartbeatPath(root string) string {
 // is idempotent and routinely re-run against a factory whose watchdog is already
 // ticking — two processes, one of them holding no knowledge of the other's attempt.
 // What bounds that case is not this flag: it is relaunch.sh's own
-// `tmux has-session -t telemetry || …` check-then-act (quickstart.sh:2994) plus
+// `tmux has-session -t telemetry || …` check-then-act (quickstart.sh:2990) plus
 // tmux's refusal to create a duplicate session name, so the worst outcome is a
 // redundant probe and a refused second launch, never two backends.
 //

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stempeck/agentfactory/internal/config"
 	"github.com/stempeck/agentfactory/internal/tokenomics"
@@ -547,9 +548,10 @@ func TestDigestRebuild(t *testing.T) {
 	})
 
 	t.Run("the standing digest outlives the records it was built from", func(t *testing.T) {
-		// The horizon this cache exists to cross. One kept generation means a step's records
-		// eventually age out, and a digest that only ever re-derived would drop the step back to
-		// cold start with a full cache on disk — the flaw that makes deriving alone insufficient.
+		// The horizon this cache exists to cross. Records are kept 13 months by age, so a step's
+		// records eventually age out, and a digest that only ever re-derived would drop the step
+		// back to cold start with a full cache on disk — the flaw that makes deriving alone
+		// insufficient.
 		dir := config.TelemetryDir(t.TempDir())
 		roster := []string{"engineer"}
 		seedStore(t, dir,
@@ -562,10 +564,9 @@ func TestDigestRebuild(t *testing.T) {
 			t.Fatalf("the fixture did not record two runs to lose: %+v", stored)
 		}
 
-		// Caps below one record: every append rotates. Two appends are needed, not one — a
-		// rotation moves the live log onto the kept generation, so it takes the SECOND to
-		// overwrite the seeded runs and put them genuinely out of reach.
-		shrinkCaps(t, 1, 2)
+		// A threshold below one record: every append closes a generation, and the age rule runs
+		// after each rotation. The clock stays on the fixture date for these two appends.
+		shrinkCaps(t, 1)
 		later := func(instance string, minute int) StepEvent {
 			r := rebuildRecord("engineer", instance, "sess-"+instance, at(minute))
 			r.Event, r.Formula, r.StepID = EventStepEnd, rebuildFormula, "P9"
@@ -575,6 +576,14 @@ func TestDigestRebuild(t *testing.T) {
 			return r
 		}
 		seedStore(t, dir, later("inst-e9", 30), later("inst-e10", 32))
+
+		// Fourteen months on, one more append runs the age rule over every generation closed so
+		// far. Its own record is stamped inside the new window, so the surviving row is its.
+		agedNow := time.Date(2027, 10, 30, 9, 0, 0, 0, time.UTC)
+		setRetentionNow(t, agedNow)
+		last := later("inst-e11", 0)
+		last.TS = agedNow.Add(-time.Hour).Format(TimestampLayout)
+		seedStore(t, dir, last)
 
 		aged, _ := RebuildLearnedDigests(dir, roster, rebuildFormula, at(31))
 		if _, ok := aged[rebuildFormula].Lookup(rebuiltKey()); ok {

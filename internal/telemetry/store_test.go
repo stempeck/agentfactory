@@ -51,14 +51,16 @@ func readAll(t *testing.T, dir, agent string) ([]StepEvent, ReadStats) {
 }
 
 func TestRotationNeverDropsUnexportedRecords(t *testing.T) {
-	// This test fails against: a store that never rotates (the positive control below proves
-	// rotation does occur once it is safe); a reader that ignores the rotated generation (the
-	// post-rotation read asserts every record is still returned); a rotation implemented as a
-	// truncate rather than a rename (the kept generation is asserted to exist with the old
-	// content); and any implementation that discards records while reporting zero drops.
+	// This test fails against: a store that never rotates (the positive controls below prove
+	// rotation does occur); a reader that ignores a closed generation (the post-rotation reads
+	// assert every record is still returned); a rotation implemented as a truncate rather than a
+	// rename (the first generation is asserted to exist); a rotation that still consults the
+	// export cursor or deletes anything; and any implementation that discards records while
+	// reporting zero drops.
 
 	live := func(dir, agent string) string { return filepath.Join(dir, "steps", agent+".jsonl") }
-	kept := func(dir, agent string) string { return filepath.Join(dir, "steps", agent+".jsonl.1") }
+	kept := func(dir, agent string) string { return filepath.Join(dir, "steps", agent+".jsonl.g000001") }
+	legacy := func(dir, agent string) string { return filepath.Join(dir, "steps", agent+".jsonl.1") }
 
 	t.Run("records land at the factory-root telemetry dir, never in an agent runtime dir", func(t *testing.T) {
 		dir := mkStore(t)
@@ -128,7 +130,7 @@ func TestRotationNeverDropsUnexportedRecords(t *testing.T) {
 
 	t.Run("rotation with a lagging cursor loses nothing", func(t *testing.T) {
 		dir := mkStore(t)
-		restore := shrinkCaps(t, 1200, 1<<20)
+		restore := shrinkCaps(t, 1200)
 		defer restore()
 
 		const n = 12
@@ -138,10 +140,13 @@ func TestRotationNeverDropsUnexportedRecords(t *testing.T) {
 			}
 		}
 		if _, err := os.Stat(kept(dir, "a")); err != nil {
-			t.Fatalf("expected a rotated generation at <agent>.jsonl.1 after crossing the cap: %v", err)
+			t.Fatalf("expected a closed generation at <agent>.jsonl.g000001 after crossing the threshold: %v", err)
 		}
-		// The core claim: rotation is a rename, not a deletion, and the reader spans both
-		// generations. The cursor has never advanced, so nothing may be gone.
+		if !absent(legacy(dir, "a")) {
+			t.Errorf("rotation wrote <agent>.jsonl.1; new code closes generations as g<seq> only")
+		}
+		// The core claim: rotation is a rename, not a deletion, and the reader spans every
+		// generation. The cursor has never advanced, so nothing may be gone.
 		got, stats := readAll(t, dir, "a")
 		if len(got) != n {
 			t.Fatalf("ReadEvents returned %d records after rotation, want all %d", len(got), n)
@@ -152,16 +157,42 @@ func TestRotationNeverDropsUnexportedRecords(t *testing.T) {
 			}
 		}
 		if stats.Dropped != 0 {
-			t.Errorf("dropped = %d after a safe rotation, want 0", stats.Dropped)
+			t.Errorf("dropped = %d after rotation, want 0", stats.Dropped)
 		}
 	})
 
-	t.Run("a forced drop is counted before the rename and surfaced durably", func(t *testing.T) {
+	t.Run("many rotations with the cursor never advanced delete nothing", func(t *testing.T) {
 		dir := mkStore(t)
-		// A hard ceiling low enough that a second rotation is forced while the kept
-		// generation still holds records the cursor never passed.
-		restore := shrinkCaps(t, 800, 2400)
+		restore := shrinkCaps(t, 800)
 		defer restore()
+
+		appended := 0
+		for i := 1; i <= 60; i++ {
+			if err := AppendEvent(dir, ev("a", "i1", fmt.Sprintf("s%d", i), i)); err != nil {
+				t.Fatalf("AppendEvent %d: %v", i, err)
+			}
+			appended++
+		}
+		// The positive control: without several closed generations this subtest could not tell
+		// "rotation deletes nothing" apart from "rotation never ran".
+		if gens := generations(t, dir, "steps", "a"); len(gens) < 3 {
+			t.Fatalf("closed generations = %v after 60 appends across an 800-byte threshold, want several", gens)
+		}
+		got, stats := readAll(t, dir, "a")
+		if len(got) != appended {
+			t.Errorf("appended=%d readable=%d — rotation deleted records although nothing ages out and "+
+				"the guard is far away", appended, len(got))
+		}
+		if stats.Dropped != 0 || stats.DroppedUnexported != 0 {
+			t.Errorf("stats = %+v, want zero drops: rotation no longer consults the cursor and deletes nothing", stats)
+		}
+	})
+
+	t.Run("a guard deletion of a step generation is counted and surfaced durably", func(t *testing.T) {
+		dir := mkStore(t)
+		restore := shrinkCaps(t, 800)
+		defer restore()
+		shrinkGuard(t, 4000)
 
 		appended := 0
 		for i := 1; i <= 60; i++ {
@@ -177,19 +208,13 @@ func TestRotationNeverDropsUnexportedRecords(t *testing.T) {
 				appended, len(got), stats.Dropped)
 		}
 		if stats.Dropped == 0 {
-			t.Errorf("no drop was recorded even though the hard ceiling forced one; a drop that is " +
+			t.Errorf("no drop was recorded even though the guard deleted step generations; a drop that is " +
 				"not counted is exactly the silent loss the design forbids")
 		}
-		// Nothing was ever exported here, so every discarded record is real loss rather than
-		// retention. Separating the two counts is what lets a status surface say how much data
-		// a backend will never see, instead of reporting a number dominated by records it
-		// already has.
-		if stats.DroppedUnexported == 0 {
-			t.Errorf("dropped=%d but droppedUnexported=0, although the cursor never advanced; "+
-				"the count that measures actual loss is not being kept", stats.Dropped)
-		}
-		if stats.DroppedUnexported > stats.Dropped {
-			t.Errorf("droppedUnexported=%d exceeds dropped=%d", stats.DroppedUnexported, stats.Dropped)
+		// Nothing was ever exported here, so every guarded record is real loss.
+		if stats.DroppedUnexported != stats.Dropped {
+			t.Errorf("dropped=%d but droppedUnexported=%d, although the cursor never advanced",
+				stats.Dropped, stats.DroppedUnexported)
 		}
 		// Durable: a fresh read in a process that did no appending still sees the count.
 		_, again := readAll(t, dir, "a")
@@ -208,10 +233,7 @@ func TestRotationNeverDropsUnexportedRecords(t *testing.T) {
 
 	t.Run("rotation proceeds freely once the cursor has passed the records", func(t *testing.T) {
 		dir := mkStore(t)
-		// A high hard ceiling on purpose: this subtest isolates the SAFE path, so the store
-		// must never be pushed into a forced drop here or the assertion below could not tell
-		// "rotated safely" apart from "rotated because it had no choice".
-		restore := shrinkCaps(t, 800, 1<<20)
+		restore := shrinkCaps(t, 800)
 		defer restore()
 
 		for i := 1; i <= 10; i++ {
@@ -245,10 +267,10 @@ func TestRotationNeverDropsUnexportedRecords(t *testing.T) {
 		// The positive control. Without it, an implementation that simply never rotates
 		// satisfies every "nothing was lost" assertion above by doing nothing at all.
 		if _, err := os.Stat(kept(dir, "a")); err != nil {
-			t.Fatalf("rotation did not occur even though the cursor had passed every record: %v", err)
+			t.Fatalf("rotation did not occur: %v", err)
 		}
 		if after.Dropped != before.Dropped {
-			t.Errorf("dropped rose from %d to %d while discarding only records the cursor had passed",
+			t.Errorf("dropped rose from %d to %d although rotation deletes nothing",
 				before.Dropped, after.Dropped)
 		}
 		if after.Backlog != 20 {
@@ -258,7 +280,7 @@ func TestRotationNeverDropsUnexportedRecords(t *testing.T) {
 
 	t.Run("the cursor survives rotation", func(t *testing.T) {
 		dir := mkStore(t)
-		restore := shrinkCaps(t, 900, 1<<20)
+		restore := shrinkCaps(t, 900)
 		defer restore()
 
 		for i := 1; i <= 5; i++ {

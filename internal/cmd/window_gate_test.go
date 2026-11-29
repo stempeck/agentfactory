@@ -608,7 +608,7 @@ func TestWindowDivergence_SyntheticClaudeID(t *testing.T) {
 	if !r.IsHealthy() {
 		t.Fatalf("fixture: the session reading is not healthy, so stepAdmission would not see the host's figure")
 	}
-	w := stepAdmission(fx.root, workDir, "manager", "offpath", "s-1", r, startupCfg.Tokenomics, startupCfg.Recovery.ContextThresholdPct).window
+	w := stepAdmission(context.Background(), fx.root, workDir, "manager", "offpath", "s-1", r, startupCfg.Tokenomics, startupCfg.Recovery.ContextThresholdPct, nil).window
 	if w.Tokens != wgApplied || w.Source != config.WindowSourceHost {
 		t.Errorf("stepAdmission's window = {%d, %q}, want {%d, %q}: the advisory threshold must be computed on the window the host applies", w.Tokens, w.Source, wgApplied, config.WindowSourceHost)
 	}

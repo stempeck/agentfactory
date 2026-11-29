@@ -5,8 +5,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/stempeck/agentfactory/internal/statusline"
@@ -357,6 +359,52 @@ func bashReadTarget(command string) string {
 // sessionTranscriptPath now prefers a path the host handed us. That is the honest reason for the
 // preference; there is no live failure being repaired.
 var transcriptDirSlug = strings.NewReplacer("/", "-", ".", "-", "_", "-")
+
+// hostProjectDirMax is the host's cap on a project directory's name (claude 2.1.322).
+const hostProjectDirMax = 200
+
+// hostProjectDirName is the name the host itself gives the project directory of a cwd (claude 2.1.322:
+// every UTF-16 code unit outside [A-Za-z0-9] becomes "-"; a longer name is cut to 200 and suffixed with
+// "-" and a base-36 hash of the path). transcriptDirSlug agrees with it only for paths made of
+// [A-Za-z0-9/._-] within the cap, so a recorded directory must be recognised by this rule too.
+func hostProjectDirName(p string) string {
+	units := utf16.Encode([]rune(p))
+	name := hostProjectDirChars(units)
+	if len(name) <= hostProjectDirMax {
+		return name
+	}
+	var h int32
+	for _, c := range units {
+		h = (h << 5) - h + int32(c)
+	}
+	abs := int64(h)
+	if abs < 0 {
+		abs = -abs
+	}
+	return name[:hostProjectDirMax] + "-" + strconv.FormatInt(abs, 36)
+}
+
+// hostProjectDirPrefix is what every host-named directory of p or of a path below p begins with: a
+// cut name keeps its first 200 characters.
+func hostProjectDirPrefix(p string) string {
+	name := hostProjectDirChars(utf16.Encode([]rune(p)))
+	if len(name) > hostProjectDirMax {
+		return name[:hostProjectDirMax]
+	}
+	return name
+}
+
+func hostProjectDirChars(units []uint16) string {
+	b := make([]byte, len(units))
+	for i, c := range units {
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' {
+			b[i] = byte(c)
+		} else {
+			b[i] = '-'
+		}
+	}
+	return string(b)
+}
 
 // sessionTranscriptPath answers where the host keeps one session's transcript, preferring what the
 // host SAID over what af can derive.

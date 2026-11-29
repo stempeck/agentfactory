@@ -53,7 +53,7 @@ const (
 	PhaseFailed  Phase = "failed"  // a phase exited non-zero (or a stale marker's process is gone)
 )
 
-func isActivePhase(p Phase) bool { return p == PhaseInstall || p == PhaseUp }
+func IsActivePhase(p Phase) bool { return p == PhaseInstall || p == PhaseUp }
 
 // ErrBusy is returned by Start when a Generate-All is already running — either this process's own
 // child or an adopted still-alive run from a prior console incarnation. Phase 3 maps it to HTTP 409.
@@ -166,7 +166,7 @@ func New(root string, opts ...Option) *Job {
 
 func jobsDir(root string) string   { return filepath.Join(root, ".runtime", "webui_jobs") }
 func logPath(root string) string   { return filepath.Join(jobsDir(root), "generate-agents.log") }
-func statePath(root string) string { return filepath.Join(jobsDir(root), "generate-agents.json") }
+func StatePath(root string) string { return filepath.Join(jobsDir(root), "generate-agents.json") }
 
 // Start spawns the detached install-phase child writing to the O_APPEND log, records the initial state
 // marker, and returns immediately (the child is awaited in a package goroutine that then runs the up
@@ -267,11 +267,11 @@ func (j *Job) Status() (State, error) {
 	owned := j.running
 	j.mu.Unlock()
 
-	st, err := readState(statePath(j.root))
+	st, err := readState(StatePath(j.root))
 	if err != nil {
 		return State{Phase: PhaseIdle}, nil // no marker ⇒ idle (not an error)
 	}
-	if isActivePhase(st.Phase) {
+	if IsActivePhase(st.Phase) {
 		if owned || processAlive(st.PID) {
 			st.Running = true
 		} else {
@@ -318,11 +318,11 @@ func (j *Job) isRunningLocked() bool {
 	if j.running {
 		return true
 	}
-	st, err := readState(statePath(j.root))
+	st, err := readState(StatePath(j.root))
 	if err != nil {
 		return false
 	}
-	return isActivePhase(st.Phase) && processAlive(st.PID)
+	return IsActivePhase(st.Phase) && processAlive(st.PID)
 }
 
 // scanBadges extracts Guard-6 warning badges from the child transcript. It matches the SPECIFIC
@@ -429,7 +429,7 @@ func (j *Job) staleBinary() bool {
 // rendezvous.WriteEndpoint (rendezvous.go:125-144). Best-effort: a marker write failure never blocks
 // the regeneration (the child owns the durable log; the marker is recoverable state).
 func (j *Job) writeMarker(s State) {
-	_ = writeState(statePath(j.root), s)
+	_ = writeState(StatePath(j.root), s)
 }
 
 func writeState(path string, s State) error {

@@ -3,6 +3,8 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -151,23 +153,50 @@ type learnedStep struct {
 // single-pass footprint, and freshFits reads it: a session that starts empty pays baseline + marginal
 // = the absolute peak, so the "would it fit a fresh session" question is asked against the peak.
 //
-// The digest path is composed from telemetry.LearnedDigestPath, the same spelling af done's writer
-// uses, so a lookup cannot miss a cache that was written — the drift the exported helper's own doc
-// exists to prevent. A digest that exists and cannot be decoded yields unknown appetites rather than
-// an error: the caller has nothing to do with one, and an unknown appetite is exactly what a corrupt
-// cache honestly amounts to at a decision point.
+// The digest is read through loadDigestFresh (#780 K8), the one loader every decision uses: it
+// composes the path from telemetry.LearnedDigestPath, the same spelling af done's writer uses, so a
+// lookup cannot miss a cache that was written; it waits for a close of this formula that is still
+// in progress, so the decision sees every step closed before it (KR-6); and it re-derives a stale
+// formula, saving the result only when ctx carries enabled verb telemetry. A digest that
+// exists and cannot be decoded yields unknown appetites rather than an error: the caller has
+// nothing to do with one, and an unknown appetite is exactly what a corrupt cache honestly amounts
+// to at a decision point. A wait that runs out is the same no-data answer. Every such
+// answer is said on stderr so a decision taken blind is not mistaken for a cold start.
 //
 // The key's StepID leg is the formula's STABLE step-id label, resolved by the caller from the step
 // bead (stepLabelOf), because that is what samplesFrom files aggregates under. Bead ids are minted
 // per formula instance, so keying the lookup on one would find nothing a later run wrote; keying on
 // the label lets a step's history accumulate across runs of the same formula. An empty label is
 // unknown, never a fallback to the bead id.
-func learnedFor(factoryRoot, formula, stepLabel, model string) learnedStep {
+func learnedFor(ctx context.Context, factoryRoot, formula, stepLabel, model string) learnedStep {
 	if formula == "" || stepLabel == "" || !telemetry.SafeDigestSegment(formula) {
 		return learnedStep{}
 	}
-	d, err := tokenomics.LoadDigest(telemetry.LearnedDigestPath(config.TelemetryDir(factoryRoot), formula))
+	d, err := loadDigestFresh(ctx, factoryRoot, formula)
 	if err != nil {
+		// Every no-data answer is said, not only the wait's: a digest that
+		// does not decode, a lock that cannot be opened, a roster a stale re-derive cannot read. A
+		// decision taken blind must not pass for a cold start; a cold start is no error.
+		var inProgress errDigestCloseInProgress
+		switch {
+		case errors.As(err, &inProgress) && inProgress.rederive:
+			fmt.Fprintf(os.Stderr, "warning: %v (bound %v); this decision uses no learned data\n", err, digestLoaderWaitBound)
+		case errors.As(err, &inProgress):
+			fmt.Fprintf(os.Stderr, "warning: a close of formula %q was still in progress after %v; "+
+				"this decision uses no learned data\n", formula, digestLoaderWaitBound)
+		default:
+			fmt.Fprintf(os.Stderr, "warning: could not read the learned digest of formula %q: %v; "+
+				"this decision uses no learned data\n", formula, err)
+		}
+		return learnedStep{}
+	}
+	return learnedFromDigest(d, formula, stepLabel, model)
+}
+
+// learnedFromDigest is learnedFor over a digest already in memory: the close's own hand-off,
+// or the loader's answer. The guards are learnedFor's, so the two can never answer differently.
+func learnedFromDigest(d tokenomics.Digest, formula, stepLabel, model string) learnedStep {
+	if formula == "" || stepLabel == "" || !telemetry.SafeDigestSegment(formula) {
 		return learnedStep{}
 	}
 	key := tokenomics.DigestKey{Formula: formula, StepID: stepLabel, Model: model}
@@ -207,8 +236,8 @@ func policyArmsAny(p tokenomics.Policy, ms []tokenomics.Mechanism) bool {
 // stepAdmission assembles and asks. The reading is passed IN rather than taken here, because both
 // callers have already taken one for their own record and a second read would answer about a
 // different instant than the record they are about to write.
-func stepAdmission(factoryRoot, workDir, agent, formula, stepLabel string,
-	reading statusline.ChannelReading, tcfg config.TokenomicsConfig, breakerThresholdPct int) admission {
+func stepAdmission(ctx context.Context, factoryRoot, workDir, agent, formula, stepLabel string,
+	reading statusline.ChannelReading, tcfg config.TokenomicsConfig, breakerThresholdPct int, preloaded *tokenomics.Digest) admission {
 
 	// The umbrella is a conjunction of two switches living in two places, and only this layer sees
 	// both (tokenomics.go:318-322 is the one precedent). A site that read the toggle file alone
@@ -249,7 +278,15 @@ func stepAdmission(factoryRoot, workDir, agent, formula, stepLabel string,
 	}
 
 	model, _ := resolveRecordModel(factoryRoot, workDir, agent, "")
-	learned := learnedFor(factoryRoot, formula, stepLabel, model)
+	// preloaded is the digest af done's close just derived under the formula's lock, read in
+	// memory so the closer's own admission never waits on the marker it announced. Every other
+	// caller passes nil and reads through the loader.
+	var learned learnedStep
+	if preloaded != nil {
+		learned = learnedFromDigest(*preloaded, formula, stepLabel, model)
+	} else {
+		learned = learnedFor(ctx, factoryRoot, formula, stepLabel, model)
+	}
 	a := admission{
 		window:    sessionProfileWindow(factoryRoot, model, hostReported),
 		occupancy: occ,
@@ -544,7 +581,7 @@ func withEffortAttestation(env []config.EnvVar, level, objective, stepLabel, for
 // it on the FIRST session (nextReadyStep's instance-bead title). Empty falls back to last_closed_step,
 // which is all a direct caller needs (#679 F3) — and only past the arm check, so an off launch reads
 // no file.
-func withEffortLevel(factoryRoot, agentDir string, env []config.EnvVar, nextStepLabel, formula string) []config.EnvVar {
+func withEffortLevel(ctx context.Context, factoryRoot, agentDir string, env []config.EnvVar, nextStepLabel, formula string) []config.EnvVar {
 	policy := launchPolicy(factoryRoot)
 	if !policy.On(tokenomics.MechanismEffort) {
 		return withEffortAttestation(env, "", "", "", "")
@@ -554,7 +591,7 @@ func withEffortLevel(factoryRoot, agentDir string, env []config.EnvVar, nextStep
 	}
 
 	declared := modelEnvValue(env, config.EnvEffortLevel)
-	level, objective := selectEffortLevel(factoryRoot, agentDir, nextStepLabel, declared, formula, policy)
+	level, objective := selectEffortLevel(ctx, factoryRoot, agentDir, nextStepLabel, declared, formula, policy)
 	if level == "" {
 		return withEffortAttestation(env, "", "", "", "")
 	}
@@ -576,7 +613,7 @@ func withEffortLevel(factoryRoot, agentDir string, env []config.EnvVar, nextStep
 // makes the second a last resort rather than a competing owner. They are recorded under different
 // objectives because they are different claims: efficiency says this step generates more than its
 // work needs, capacity says this step does not fit anywhere and there is no other lever left.
-func selectEffortLevel(factoryRoot, agentDir, nextStepLabel, declared, formula string,
+func selectEffortLevel(ctx context.Context, factoryRoot, agentDir, nextStepLabel, declared, formula string,
 	policy tokenomics.Policy) (string, tokenomics.Objective) {
 
 	agentName, err := resolveAgentName(agentDir, factoryRoot)
@@ -587,7 +624,7 @@ func selectEffortLevel(factoryRoot, agentDir, nextStepLabel, declared, formula s
 	// spelling the RECORD writer files under, and a second chain here would eventually resolve a
 	// profile the learned side never wrote (the window wrappers' doc states the same rule for the window).
 	model, _ := resolveRecordModel(factoryRoot, agentDir, agentName, "")
-	learned := learnedFor(factoryRoot, formula, nextStepLabel, model)
+	learned := learnedFor(ctx, factoryRoot, formula, nextStepLabel, model)
 
 	if level := capEffortLevel(tokenomics.Efficiency(learned.aggregate, learned.found, policy).EffortLevel, declared); level != "" {
 		return level, tokenomics.ObjectiveEfficiency

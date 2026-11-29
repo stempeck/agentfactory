@@ -108,6 +108,10 @@ func runDown(cmd *cobra.Command, args []string) error {
 	}
 
 	ctx := context.Background()
+	// The one gate read of af down, taken only for a reset, the only path here that records.
+	if downReset {
+		ctx = withVerbTelemetry(ctx, verbTelemetry{verb: "down", start: time.Now(), enabled: telemetryFactoryEnabled(root)})
+	}
 	allOK := true
 	for _, name := range agents {
 		entry, ok := agentsCfg.Agents[name]

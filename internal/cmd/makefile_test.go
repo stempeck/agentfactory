@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestMakefileSupplyChainInvariants(t *testing.T) {
@@ -222,165 +220,305 @@ func adUnder(path, dir string) bool {
 	return path == dir || strings.HasPrefix(path, dir+string(filepath.Separator))
 }
 
-// The operator's decision in #138: internal/cmd alone outgrew the old 4m.
-const mtiRootBudget = 6 * time.Minute
-
-func TestMakeTestIntegrationPerPackageBudget(t *testing.T) {
-	recipe, ok := mtiRecipe(readRepoFile(t, "Makefile"), "test-integration")
-	if !ok {
-		t.Fatal("Makefile has no test-integration: rule")
+// A running console maps its executable, so `make install` must replace each installed binary's
+// directory entry and never write the old inode. The old installed file is a hardlink of a sentinel:
+// only a rename leaves the sentinel holding the old bytes, on Linux and macOS alike.
+func TestInstallRecipeInstallsByRename(t *testing.T) {
+	makeBin, err := exec.LookPath("make")
+	if err != nil {
+		t.Fatalf("make not on PATH: the install recipe cannot be exercised")
 	}
-	var root, web []mtiGoTestRun
-	for _, run := range mtiGoTestRuns(recipe) {
-		if run.inWeb {
-			web = append(web, run)
-		} else {
-			root = append(root, run)
-		}
+	makefile := readRepoFile(t, "Makefile")
+	relaunch, err := os.ReadFile(filepath.Join(findModuleRoot(t), "webui-relaunch.sh"))
+	if err != nil {
+		t.Errorf("webui-relaunch.sh missing at the repository root (%v): the install recipe has no relaunch to call", err)
 	}
-	if len(root) != 1 || len(web) != 1 {
-		t.Fatalf("test-integration has %d root-module and %d web go test runs, want one of each:\n%s",
-			len(root), len(web), strings.Join(recipe, "\n"))
-	}
+	install := []string{"-s", "-o", "build", "-o", "install-hooks", "install"}
 
-	t.Run(fmt.Sprintf("the root-module run allows each package %v", mtiRootBudget), func(t *testing.T) {
-		if err := root[0].budgetErr(); err != nil {
-			t.Errorf("root-module integration run: %v:\n%s", err, root[0].line)
+	t.Run("af goes in by rename", func(t *testing.T) {
+		sb := newInstSandbox(t, makefile, relaunch)
+		sentinel := sb.linkOld(t, "af", "OLD-AF")
+		out, rc := sb.run(t, makeBin, nil, install...)
+		if rc != 0 {
+			t.Fatalf("make install exited %d:\n%s", rc, out)
 		}
-	})
-	t.Run("the web module run keeps a budget of its own", func(t *testing.T) {
-		if err := web[0].budgetErr(); err != nil {
-			t.Errorf("web module integration run: %v:\n%s", err, web[0].line)
-		}
-	})
-}
-
-func TestMakeTestIntegrationPerPackageBudgetParsers(t *testing.T) {
-	t.Run("the recipe ends where make ends it", func(t *testing.T) {
-		for _, tc := range []struct {
-			name, makefile string
-			want           []string
-		}{
-			{"across a blank line", "t:\n\tone\n\n\ttwo\n", []string{"\tone", "\ttwo"}},
-			{"across a column-0 comment", "t:\n\tone\n# note\n\ttwo\n", []string{"\tone", "\ttwo"}},
-			{"across indented blank and comment lines", "t:\n\tone\n  \n  # note\n\ttwo\n", []string{"\tone", "\ttwo"}},
-			{"keeping tab-prefixed notes as recipe lines", "t:\n\t@# note\n\t# note\n\tone\n", []string{"\t@# note", "\t# note", "\tone"}},
-			{"at the next rule", "t:\n\tone\nu:\n\ttwo\n", []string{"\tone"}},
-			{"at a variable whose value continues on tab lines", "t:\n\tone\n\n# note\nV = a \\\n\tb \\\n\tc\n\nu:\n\ttwo\n", []string{"\tone"}},
-			{"at the end of the file", "t:\n\tone\n\ttwo", []string{"\tone", "\ttwo"}},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				if got, ok := mtiRecipe(tc.makefile, "t"); !ok || !slices.Equal(got, tc.want) {
-					t.Errorf("mtiRecipe = %q, %v; want %q, true", got, ok, tc.want)
-				}
-			})
-		}
-		t.Run("not at all without the rule", func(t *testing.T) {
-			if got, ok := mtiRecipe("u:\n\tone\n", "t"); ok {
-				t.Errorf("mtiRecipe = %q, true; want false", got)
-			}
-		})
+		sb.wantInstalled(t, "af", "NEW-AF")
+		instWantFile(t, sentinel, "OLD-AF", "the old af was written in place, not replaced by rename")
+		sb.wantEntries(t, "af")
 	})
 
-	t.Run("each run's budget is judged", func(t *testing.T) {
-		for _, tc := range []struct {
-			name    string
-			line    string
-			inWeb   bool
-			allowed bool
-		}{
-			{"the decided root budget", "\tgo test -tags=integration -timeout=" + mtiRootBudget.String() + " ./...", false, true},
-			{"a root run back at the old 4m", "\tgo test -tags=integration -timeout=4m ./...", false, false},
-			{"a root run without -timeout", "\tgo test -tags=integration ./...", false, false},
-			{"a root run whose later -timeout would win", "\tgo test -timeout=" + mtiRootBudget.String() + " -timeout=4m ./...", false, false},
-			{"a web run with a budget of its own", "\tcd web && go test -tags=integration -timeout=4m ./...", true, true},
-			{"a web run without -timeout", "\tcd web && go test -tags=integration ./...", true, false},
-			{"a web run whose -timeout=0 turns the timeout off", "\tcd web && go test -tags=integration -timeout=0 ./...", true, false},
-			{"a web run whose negative -timeout turns the timeout off", "\tcd web && go test -tags=integration -timeout -1m ./...", true, false},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				runs := mtiGoTestRuns([]string{tc.line})
-				if len(runs) != 1 || runs[0].inWeb != tc.inWeb {
-					t.Fatalf("mtiGoTestRuns(%q) = %+v; want one run with inWeb=%v", tc.line, runs, tc.inWeb)
-				}
-				if err := runs[0].budgetErr(); (err == nil) != tc.allowed {
-					t.Errorf("budgetErr() = %v; want allowed=%v", err, tc.allowed)
-				}
-			})
+	t.Run("an installed console is rebuilt and goes in by rename", func(t *testing.T) {
+		sb := newInstSandbox(t, makefile, relaunch)
+		sb.linkOld(t, "af", "OLD-AF")
+		sentinel := sb.linkOld(t, "webui", "OLD-WEBUI")
+		out, rc := sb.run(t, makeBin, nil, install...)
+		if rc != 0 {
+			t.Fatalf("make install exited %d:\n%s", rc, out)
 		}
+		sb.wantInstalled(t, "webui", "NEW-WEBUI")
+		instWantFile(t, sentinel, "OLD-WEBUI", "the old webui was written in place, not replaced by rename")
+		if builds := sb.webBuilds(t); len(builds) != 1 || !instBuildsConsole(builds[0]) {
+			t.Errorf("want one `go build -o ../webui ./cmd/afweb` run in web/, got %q\ncalls:\n%s", builds, sb.calls())
+		}
+		sb.wantRelaunchAfterInstall(t, out)
+		sb.wantEntries(t, "af", "webui")
 	})
 
-	t.Run("a shell comment that spells out a go test run is not one", func(t *testing.T) {
-		if runs := mtiGoTestRuns([]string{"\t@# go test -timeout=0 ./... would run unbounded"}); len(runs) != 0 {
-			t.Errorf("mtiGoTestRuns counted a comment as %d run(s): %+v", len(runs), runs)
+	t.Run("no console installed: a stale ./webui is installed by rename, none is built", func(t *testing.T) {
+		sb := newInstSandbox(t, makefile, relaunch)
+		sb.writeRepo(t, "webui", "STALE-WEBUI")
+		out, rc := sb.run(t, makeBin, nil, install...)
+		if rc != 0 {
+			t.Fatalf("make install exited %d:\n%s", rc, out)
 		}
+		sb.wantInstalled(t, "webui", "STALE-WEBUI")
+		if builds := sb.webBuilds(t); len(builds) != 0 {
+			t.Errorf("no console was installed, yet the recipe built one: %q", builds)
+		}
+		if !strings.Contains(out, "no running console was replaced") {
+			t.Errorf("webui-relaunch.sh did not run (or did not report) after the install:\n%s", out)
+		}
+		sb.wantEntries(t, "af", "webui")
 	})
-}
 
-type mtiGoTestRun struct {
-	line    string
-	inWeb   bool
-	timeout time.Duration
-	err     error
-}
-
-func (run mtiGoTestRun) budgetErr() error {
-	switch {
-	case run.err != nil:
-		return run.err
-	case run.inWeb && run.timeout <= 0:
-		return fmt.Errorf("budget = %v, which go test reads as no timeout at all", run.timeout)
-	case !run.inWeb && run.timeout != mtiRootBudget:
-		return fmt.Errorf("budget = %v, want %v", run.timeout, mtiRootBudget)
-	}
-	return nil
-}
-
-func mtiRecipe(makefile, target string) ([]string, bool) {
-	var recipe []string
-	inRule := false
-	for _, line := range strings.Split(makefile, "\n") {
-		trimmed := strings.TrimSpace(line)
-		switch {
-		case strings.HasPrefix(line, target+":"):
-			inRule = true
-		case inRule && strings.HasPrefix(line, "\t"):
-			recipe = append(recipe, line)
-		case inRule && (trimmed == "" || strings.HasPrefix(trimmed, "#")):
-		case inRule:
-			return recipe, true
+	t.Run("a failed console build warns and leaves the installed console as it was", func(t *testing.T) {
+		sb := newInstSandbox(t, makefile, relaunch)
+		sb.linkOld(t, "af", "OLD-AF")
+		sentinel := sb.linkOld(t, "webui", "OLD-WEBUI")
+		sb.writeRepo(t, "webui", "STALE-WEBUI")
+		out, rc := sb.run(t, makeBin, []string{"GO_FAIL=1"}, install...)
+		if rc != 0 {
+			t.Errorf("make install exited %d: a console that does not build must not fail the af install:\n%s", rc, out)
 		}
-	}
-	return recipe, inRule
-}
+		if !strings.Contains(out, "could not be rebuilt") {
+			t.Errorf("the failed console build was not reported:\n%s", out)
+		}
+		if len(sb.webBuilds(t)) == 0 {
+			t.Errorf("the recipe never tried to rebuild the installed console\ncalls:\n%s", sb.calls())
+		}
+		sb.wantInstalled(t, "af", "NEW-AF")
+		sb.wantInstalled(t, "webui", "OLD-WEBUI")
+		instWantFile(t, sentinel, "OLD-WEBUI", "a failed rebuild still wrote over the running console's inode")
+	})
 
-func mtiGoTestRuns(recipe []string) []mtiGoTestRun {
-	var runs []mtiGoTestRun
-	for _, line := range recipe {
-		command := strings.TrimLeft(strings.TrimSpace(line), "@+-")
-		if strings.HasPrefix(command, "#") {
-			continue
+	t.Run("an inherited AF_SRC still rebuilds and relaunches the console", func(t *testing.T) {
+		sb := newInstSandbox(t, makefile, relaunch)
+		sb.linkOld(t, "af", "OLD-AF")
+		sentinel := sb.linkOld(t, "webui", "OLD-WEBUI")
+		out, rc := sb.run(t, makeBin, []string{"AF_SRC=" + sb.repo}, install...)
+		if rc != 0 {
+			t.Fatalf("make install exited %d:\n%s", rc, out)
 		}
-		fields := strings.Fields(command)
-		start := slices.IndexFunc(fields, func(f string) bool { return f == "go" })
-		if start < 0 || start+1 >= len(fields) || fields[start+1] != "test" {
-			continue
-		}
-		run := mtiGoTestRun{line: line, inWeb: strings.Contains(command, "cd web")}
-		var values []string
-		for i, f := range fields[start+2:] {
-			if v, ok := strings.CutPrefix(f, "-timeout="); ok {
-				values = append(values, v)
-			} else if f == "-timeout" && start+3+i < len(fields) {
-				values = append(values, fields[start+3+i])
+		sb.wantInstalled(t, "webui", "NEW-WEBUI")
+		instWantFile(t, sentinel, "OLD-WEBUI", "the old webui was written in place, not replaced by rename")
+		sb.wantRelaunchAfterInstall(t, out)
+	})
+
+	t.Run("dry run shows no cp onto an installed name", func(t *testing.T) {
+		static := regexp.MustCompile(`cp([[:space:]]+-[[:alnum:]-]+)*[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]*/(\$\(BINARY\)|webui)[[:space:]]*($|[;&|])`)
+		for i, line := range strings.Split(makefile, "\n") {
+			if static.MatchString(line) {
+				t.Errorf("Makefile:%d copies onto an installed name: %s", i+1, line)
 			}
 		}
-		if len(values) != 1 {
-			run.err = fmt.Errorf("want exactly one -timeout flag, found %d", len(values))
-		} else {
-			run.timeout, run.err = time.ParseDuration(values[0])
+		sb := newInstSandbox(t, makefile, relaunch)
+		sb.linkOld(t, "webui", "OLD-WEBUI")
+		sb.writeRepo(t, "webui", "STALE-WEBUI")
+		out, rc := sb.run(t, makeBin, nil, "-n", "-o", "build", "-o", "install-hooks", "install")
+		if rc != 0 {
+			t.Fatalf("make -n install exited %d:\n%s", rc, out)
 		}
-		runs = append(runs, run)
+		expanded := regexp.MustCompile(`cp([[:space:]]+-[[:alnum:]-]+)*[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]*/(af|webui)[[:space:]]*($|[;&|\\])`)
+		for _, line := range strings.Split(out, "\n") {
+			if expanded.MatchString(line) {
+				t.Errorf("make -n install copies onto an installed name: %s", line)
+			}
+		}
+	})
+}
+
+type instSandbox struct {
+	adLockSandbox
+	installed, procRoot string
+}
+
+// newInstSandbox runs a copy of the real Makefile with `go` stubbed: it logs its argv and working
+// directory, and for `build -o ../webui` writes NEW-WEBUI (or fails when GO_FAIL is set). pgrep, lsof
+// and ps log every call with the installed webui's content at that moment, so a test sees both
+// whether the relaunch read anything and whether it read after the install.
+func newInstSandbox(t *testing.T, makefile string, relaunch []byte) instSandbox {
+	t.Helper()
+	sb := instSandbox{adLockSandbox: newAdLockSandbox(t, makefile)}
+	sb.installed = filepath.Join(sb.home, ".local", "bin")
+	sb.procRoot = filepath.Join(sb.root, "proc")
+	for _, d := range []string{sb.procRoot, filepath.Join(sb.repo, "web", "cmd", "afweb")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
-	return runs
+	for _, tool := range []string{"install", "mv", "cp", "chmod", "ls", "readlink", "nohup", "sleep", "sh", "head", "cut", "wc", "sort", "tail", "awk", "od", "id", "uname", "mktemp", "touch", "ln", "xargs", "find"} {
+		dst := filepath.Join(sb.bin, tool)
+		if _, err := os.Lstat(dst); err == nil {
+			continue
+		}
+		if p, err := exec.LookPath(tool); err == nil {
+			if err := os.Symlink(p, dst); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	instWrite(t, filepath.Join(sb.bin, "go"), `#!/bin/sh
+echo "go $(pwd -P) $*" >> "$AD_CALLS"
+if [ -n "${GO_FAIL:-}" ]; then echo "go: stub build failure" >&2; exit 1; fi
+prev=
+for a in "$@"; do
+	if [ "$prev" = -o ] && [ "$a" = ../webui ]; then printf 'NEW-WEBUI\n' > ../webui; fi
+	prev=$a
+done
+exit 0
+`, 0o755)
+	for _, name := range []string{"pgrep", "lsof", "ps"} {
+		instWrite(t, filepath.Join(sb.bin, name), "#!/bin/sh\nw=$(cat \"$HOME/.local/bin/webui\" 2>/dev/null || echo ABSENT)\necho \"relaunch-read "+name+" $* webui=$w\" >> \"$AD_CALLS\"\nexit 1\n", 0o755)
+	}
+	instWrite(t, filepath.Join(sb.repo, "af"), "NEW-AF\n", 0o755)
+	if relaunch != nil {
+		instWrite(t, filepath.Join(sb.repo, "webui-relaunch.sh"), string(relaunch), 0o755)
+	}
+	return sb
+}
+
+func (sb instSandbox) run(t *testing.T, makeBin string, env []string, args ...string) (string, int) {
+	t.Helper()
+	cmd := exec.Command(makeBin, append([]string{"--no-print-directory", "-C", sb.repo}, args...)...)
+	cmd.Env = append([]string{"PATH=" + sb.bin, "HOME=" + sb.home, "TMPDIR=" + sb.home, "AD_CALLS=" + sb.log, "AF_PROC_ROOT=" + sb.procRoot, "LC_ALL=C"}, env...)
+	out, err := cmd.CombinedOutput()
+	rc := 0
+	if err != nil {
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) {
+			t.Fatalf("running make: %v", err)
+		}
+		rc = exit.ExitCode()
+	}
+	if calls := sb.calls(); strings.Contains(calls, "TRIPWIRE") {
+		t.Errorf("make install reached a tool the sandbox forbids:\n%s", calls)
+	}
+	return string(out), rc
+}
+
+func (sb instSandbox) linkOld(t *testing.T, name, content string) string {
+	t.Helper()
+	if err := os.MkdirAll(sb.installed, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := filepath.Join(sb.root, name+".sentinel")
+	instWrite(t, sentinel, content+"\n", 0o755)
+	if err := os.Link(sentinel, filepath.Join(sb.installed, name)); err != nil {
+		t.Fatal(err)
+	}
+	return sentinel
+}
+
+func (sb instSandbox) writeRepo(t *testing.T, name, content string) {
+	t.Helper()
+	instWrite(t, filepath.Join(sb.repo, name), content+"\n", 0o755)
+}
+
+func (sb instSandbox) wantInstalled(t *testing.T, name, content string) {
+	t.Helper()
+	path := filepath.Join(sb.installed, name)
+	instWantFile(t, path, content, "~/.local/bin/"+name)
+	if info, err := os.Stat(path); err == nil && info.Mode().Perm()&0o100 == 0 {
+		t.Errorf("~/.local/bin/%s is not executable: %v", name, info.Mode())
+	}
+}
+
+func (sb instSandbox) wantEntries(t *testing.T, names ...string) {
+	t.Helper()
+	entries, err := os.ReadDir(sb.installed)
+	if err != nil {
+		t.Fatalf("reading ~/.local/bin: %v", err)
+	}
+	var got []string
+	for _, e := range entries {
+		got = append(got, e.Name())
+	}
+	slices.Sort(names)
+	if !slices.Equal(got, names) {
+		t.Errorf("~/.local/bin holds %q, want exactly %q (a temporary name was left behind)", got, names)
+	}
+}
+
+func (sb instSandbox) webBuilds(t *testing.T) [][]string {
+	t.Helper()
+	web, err := filepath.EvalSymlinks(filepath.Join(sb.repo, "web"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var builds [][]string
+	for _, line := range strings.Split(sb.calls(), "\n") {
+		if rest, ok := strings.CutPrefix(line, "go "+web+" "); ok {
+			builds = append(builds, strings.Fields(rest))
+		}
+	}
+	return builds
+}
+
+func instBuildsConsole(argv []string) bool {
+	if len(argv) == 0 || argv[0] != "build" || argv[len(argv)-1] != "./cmd/afweb" {
+		return false
+	}
+	for i := 0; i+1 < len(argv); i++ {
+		if argv[i] == "-o" && argv[i+1] == "../webui" {
+			return true
+		}
+	}
+	return false
+}
+
+func (sb instSandbox) relaunchReads() []string {
+	var reads []string
+	for _, line := range strings.Split(sb.calls(), "\n") {
+		if strings.HasPrefix(line, "relaunch-read ") {
+			reads = append(reads, line)
+		}
+	}
+	return reads
+}
+
+// AF_PROC_ROOT is an empty directory, so the relaunch takes the pgrep/lsof/ps reads; each read
+// recorded the installed webui, which proves the relaunch ran after the new console was in place.
+func (sb instSandbox) wantRelaunchAfterInstall(t *testing.T, out string) {
+	t.Helper()
+	if !strings.Contains(out, "no running console was replaced") {
+		t.Errorf("webui-relaunch.sh did not run (or did not report) after the install:\n%s", out)
+	}
+	reads := sb.relaunchReads()
+	if len(reads) == 0 {
+		t.Errorf("the relaunch looked for no running console at all\ncalls:\n%s", sb.calls())
+	}
+	for _, r := range reads {
+		if !strings.HasSuffix(r, "webui=NEW-WEBUI") {
+			t.Errorf("the relaunch ran before the rebuilt console was installed: %s", r)
+		}
+	}
+}
+
+func instWrite(t *testing.T, path, content string, mode os.FileMode) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func instWantFile(t *testing.T, path, content, what string) {
+	t.Helper()
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Errorf("%s: %v", what, err)
+		return
+	}
+	if strings.TrimSpace(string(got)) != content {
+		t.Errorf("%s: holds %q, want %q", what, strings.TrimSpace(string(got)), content)
+	}
 }

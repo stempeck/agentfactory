@@ -1,0 +1,631 @@
+{
+  "v": 1,
+  "state": "ok",
+  "rows": [
+    {
+      "agent": "alpha",
+      "step": "Step s1",
+      "status": "closed",
+      "duration_ms": 590000,
+      "started": "2026-08-10T09:00:10Z",
+      "model": "claude-opus-5-5",
+      "verb_ms": 0,
+      "instance_id": "r-1",
+      "ctx_tokens_start": null,
+      "ctx_tokens_end": null,
+      "ctx_tokens_total": null,
+      "ctx_used_pct": null,
+      "cum_tokens_delta": null,
+      "ctx_bound_tokens": null,
+      "over_occupancy": null,
+      "over_consumption": null,
+      "consumption_state": "unmeasurable",
+      "compacted_mid_step": null,
+      "ctx_observed_stale": null,
+      "bound_exceeds_window": null,
+      "interrupted_trigger": "",
+      "interrupted_observed_pct": null,
+      "out_tokens": null,
+      "think_tokens_est": null,
+      "thinking_share": null,
+      "peak_ctx_tokens": null,
+      "subagent_tokens": null,
+      "repeat_reads": null,
+      "sessions": 1,
+      "kind": "step",
+      "step_id": "s1",
+      "step_label": "label-s1",
+      "step_title": "Step s1",
+      "formula": "costfx-formula",
+      "start_ts": "2026-08-10T09:00:10.000Z",
+      "end_ts": "2026-08-10T09:10:00.000Z",
+      "profile": "claude-opus-5-5",
+      "models": [
+        "claude-haiku-4-5-20251001",
+        "claude-opus-5-5"
+      ],
+      "cost": {
+        "state": "exact",
+        "reason": null,
+        "settled_at": "2026-08-10T09:14:04.000Z",
+        "total": {
+          "in_tokens": 1700,
+          "out_tokens": 170,
+          "think_tokens": null,
+          "cache_read_tokens": 5000,
+          "cache_write_tokens": 300,
+          "requests": 3,
+          "usd": null,
+          "rate_state": "partial",
+          "after_as_of": false,
+          "via_gateway": false,
+          "usd_by_class": {
+            "in": null,
+            "out": null,
+            "cache_read": null,
+            "cache_write_5m": null,
+            "cache_write_1h": null
+          }
+        },
+        "parts": [
+          {
+            "part": "own",
+            "reported_model": "claude-haiku-4-5-20251001",
+            "in_tokens": 300,
+            "out_tokens": 30,
+            "think_tokens": null,
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 100,
+            "cache_write_1h_tokens": 100,
+            "requests": 1,
+            "transcripts": 1,
+            "active_ms": 0,
+            "usd": null,
+            "rate_state": "no_rate",
+            "via_gateway": false
+          },
+          {
+            "part": "own",
+            "reported_model": "claude-opus-5-5",
+            "in_tokens": 1000,
+            "out_tokens": 100,
+            "think_tokens": 30,
+            "cache_read_tokens": 5000,
+            "cache_write_tokens": 200,
+            "cache_write_1h_tokens": 0,
+            "requests": 1,
+            "transcripts": 1,
+            "active_ms": 49000,
+            "usd": "0.008000",
+            "rate_state": "priced",
+            "via_gateway": false
+          },
+          {
+            "part": "subagent",
+            "reported_model": "claude-opus-5-5",
+            "in_tokens": 400,
+            "out_tokens": 40,
+            "think_tokens": null,
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 0,
+            "cache_write_1h_tokens": 0,
+            "requests": 1,
+            "transcripts": 1,
+            "active_ms": 30000,
+            "usd": "0.002400",
+            "rate_state": "priced",
+            "via_gateway": false
+          }
+        ]
+      }
+    }
+  ],
+  "stats": {
+    "malformed": 0,
+    "dropped": 0,
+    "dropped_unexported": 0
+  },
+  "definitions": {
+    "cost": "cost is settled from the host's transcripts after the step closed; it is the step's cost: the sum of the committed cells of a scope's winning settle; a run line's row carries the same cost object as its run_lines entry, and every sum is over kind step rows plus run_lines",
+    "at_close": "the at-close figures are the flat keys taken inside af done when the step closed; they are what band, compare and admission read; they leave out the step's last request, its other sessions and its grading; they are not cost",
+    "step_label": "a step's label is the one stamped at close; an open step has none and matches no step filter until it closes, and by_step is built from closed steps",
+    "step_options": "step options are formula/label pairs that pass the step filter rule; a step whose label fails it is still a row",
+    "requests": "requests are computed on read from the host's transcripts by this read's in-memory pass, one per request, and nothing stores them; they are available only while the transcripts exist"
+  },
+  "filters": {
+    "agent": "",
+    "instance": "r-1",
+    "model": "",
+    "step": "",
+    "since": null,
+    "until": null,
+    "options": {
+      "agents": [
+        "alpha"
+      ],
+      "models": [
+        "claude-haiku-4-5-20251001",
+        "claude-opus-5-5"
+      ],
+      "runs": [
+        "r-1"
+      ],
+      "steps": [
+        {
+          "value": "costfx-formula/label-s1",
+          "formula": "costfx-formula",
+          "label": "label-s1",
+          "title": "Step s1"
+        }
+      ],
+      "run_lines": [
+        "after_last_step",
+        "before_first_step"
+      ]
+    }
+  },
+  "run_lines": [
+    {
+      "agent": "alpha",
+      "instance_id": "r-1",
+      "scope": "before_first_step",
+      "cost": {
+        "state": "exact",
+        "reason": null,
+        "settled_at": "2026-08-10T09:14:04.000Z",
+        "total": {
+          "in_tokens": 0,
+          "out_tokens": 0,
+          "think_tokens": 0,
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "requests": 0,
+          "usd": "0.000000",
+          "rate_state": "priced",
+          "after_as_of": false,
+          "via_gateway": false,
+          "usd_by_class": {
+            "in": "0.000000",
+            "out": "0.000000",
+            "cache_read": "0.000000",
+            "cache_write_5m": "0.000000",
+            "cache_write_1h": "0.000000"
+          }
+        },
+        "parts": []
+      }
+    },
+    {
+      "agent": "alpha",
+      "instance_id": "r-1",
+      "scope": "after_last_step",
+      "cost": {
+        "state": "exact",
+        "reason": null,
+        "settled_at": "2026-08-10T09:14:04.000Z",
+        "total": {
+          "in_tokens": 0,
+          "out_tokens": 0,
+          "think_tokens": 0,
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "requests": 0,
+          "usd": "0.000000",
+          "rate_state": "priced",
+          "after_as_of": false,
+          "via_gateway": false,
+          "usd_by_class": {
+            "in": "0.000000",
+            "out": "0.000000",
+            "cache_read": "0.000000",
+            "cache_write_5m": "0.000000",
+            "cache_write_1h": "0.000000"
+          }
+        },
+        "parts": []
+      }
+    }
+  ],
+  "breakdowns": {
+    "by_agent": [
+      {
+        "agent": "alpha",
+        "in_tokens": 1700,
+        "out_tokens": 170,
+        "think_tokens": null,
+        "cache_read_tokens": 5000,
+        "cache_write_tokens": 300,
+        "requests": 3,
+        "usd": null,
+        "rate_state": "partial",
+        "via_gateway": false,
+        "pane_sessions": 1,
+        "nested_sessions": 0,
+        "grader_runs": 0,
+        "active_ms": 79000,
+        "models": [
+          {
+            "reported_model": "claude-haiku-4-5-20251001",
+            "in_tokens": 300,
+            "out_tokens": 30,
+            "think_tokens": null,
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 100,
+            "requests": 1,
+            "usd": null,
+            "rate_state": "no_rate",
+            "via_gateway": false
+          },
+          {
+            "reported_model": "claude-opus-5-5",
+            "in_tokens": 1400,
+            "out_tokens": 140,
+            "think_tokens": null,
+            "cache_read_tokens": 5000,
+            "cache_write_tokens": 200,
+            "requests": 2,
+            "usd": "0.010400",
+            "rate_state": "priced",
+            "via_gateway": false
+          }
+        ]
+      }
+    ],
+    "by_model": [
+      {
+        "reported_model": "claude-haiku-4-5-20251001",
+        "in_tokens": 300,
+        "out_tokens": 30,
+        "think_tokens": null,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 100,
+        "requests": 1,
+        "usd": null,
+        "rate_state": "no_rate",
+        "via_gateway": false,
+        "active_ms": 0
+      },
+      {
+        "reported_model": "claude-opus-5-5",
+        "in_tokens": 1400,
+        "out_tokens": 140,
+        "think_tokens": null,
+        "cache_read_tokens": 5000,
+        "cache_write_tokens": 200,
+        "requests": 2,
+        "usd": "0.010400",
+        "rate_state": "priced",
+        "via_gateway": false,
+        "active_ms": 79000
+      }
+    ],
+    "by_run": [
+      {
+        "instance_id": "r-1",
+        "agent": "alpha",
+        "in_tokens": 1700,
+        "out_tokens": 170,
+        "think_tokens": null,
+        "cache_read_tokens": 5000,
+        "cache_write_tokens": 300,
+        "requests": 3,
+        "usd": null,
+        "rate_state": "partial",
+        "via_gateway": false,
+        "pane_sessions": 1,
+        "nested_sessions": 0,
+        "grader_runs": 0,
+        "active_ms": 79000,
+        "models": [
+          {
+            "reported_model": "claude-haiku-4-5-20251001",
+            "in_tokens": 300,
+            "out_tokens": 30,
+            "think_tokens": null,
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 100,
+            "requests": 1,
+            "usd": null,
+            "rate_state": "no_rate",
+            "via_gateway": false
+          },
+          {
+            "reported_model": "claude-opus-5-5",
+            "in_tokens": 1400,
+            "out_tokens": 140,
+            "think_tokens": null,
+            "cache_read_tokens": 5000,
+            "cache_write_tokens": 200,
+            "requests": 2,
+            "usd": "0.010400",
+            "rate_state": "priced",
+            "via_gateway": false
+          }
+        ],
+        "steps": {
+          "in_tokens": 1700,
+          "out_tokens": 170,
+          "think_tokens": null,
+          "cache_read_tokens": 5000,
+          "cache_write_tokens": 300,
+          "requests": 3,
+          "usd": null,
+          "rate_state": "partial",
+          "via_gateway": false
+        },
+        "lines": [
+          {
+            "scope": "before_first_step",
+            "in_tokens": 0,
+            "out_tokens": 0,
+            "think_tokens": 0,
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 0,
+            "requests": 0,
+            "usd": "0.000000",
+            "rate_state": "priced",
+            "via_gateway": false
+          },
+          {
+            "scope": "after_last_step",
+            "in_tokens": 0,
+            "out_tokens": 0,
+            "think_tokens": 0,
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 0,
+            "requests": 0,
+            "usd": "0.000000",
+            "rate_state": "priced",
+            "via_gateway": false
+          }
+        ],
+        "grading": {
+          "in_tokens": 0,
+          "out_tokens": 0,
+          "think_tokens": 0,
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "requests": 0,
+          "usd": "0.000000",
+          "rate_state": "priced",
+          "via_gateway": false
+        }
+      }
+    ],
+    "by_step": [
+      {
+        "formula": "costfx-formula",
+        "step_label": "label-s1",
+        "in_tokens": 1700,
+        "out_tokens": 170,
+        "think_tokens": null,
+        "cache_read_tokens": 5000,
+        "cache_write_tokens": 300,
+        "requests": 3,
+        "usd": null,
+        "rate_state": "partial",
+        "via_gateway": false,
+        "duration_ms": 590000,
+        "count": 1
+      }
+    ]
+  },
+  "unattributed": [],
+  "totals": {
+    "state": "exact",
+    "reason": null,
+    "settled_at": "2026-08-10T09:14:04.000Z",
+    "total": {
+      "in_tokens": 1700,
+      "out_tokens": 170,
+      "think_tokens": null,
+      "cache_read_tokens": 5000,
+      "cache_write_tokens": 300,
+      "requests": 3,
+      "usd": null,
+      "rate_state": "partial",
+      "after_as_of": false,
+      "via_gateway": false,
+      "usd_by_class": {
+        "in": null,
+        "out": null,
+        "cache_read": null,
+        "cache_write_5m": null,
+        "cache_write_1h": null
+      }
+    },
+    "parts": [
+      {
+        "part": "own",
+        "reported_model": "claude-haiku-4-5-20251001",
+        "in_tokens": 300,
+        "out_tokens": 30,
+        "think_tokens": null,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 100,
+        "cache_write_1h_tokens": 100,
+        "requests": 1,
+        "transcripts": 1,
+        "active_ms": 0,
+        "usd": null,
+        "rate_state": "no_rate",
+        "via_gateway": false
+      },
+      {
+        "part": "own",
+        "reported_model": "claude-opus-5-5",
+        "in_tokens": 1000,
+        "out_tokens": 100,
+        "think_tokens": 30,
+        "cache_read_tokens": 5000,
+        "cache_write_tokens": 200,
+        "cache_write_1h_tokens": 0,
+        "requests": 1,
+        "transcripts": 1,
+        "active_ms": 49000,
+        "usd": "0.008000",
+        "rate_state": "priced",
+        "via_gateway": false
+      },
+      {
+        "part": "subagent",
+        "reported_model": "claude-opus-5-5",
+        "in_tokens": 400,
+        "out_tokens": 40,
+        "think_tokens": null,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cache_write_1h_tokens": 0,
+        "requests": 1,
+        "transcripts": 1,
+        "active_ms": 30000,
+        "usd": "0.002400",
+        "rate_state": "priced",
+        "via_gateway": false
+      }
+    ]
+  },
+  "rates": {
+    "as_of": "2026-11-21",
+    "no_rate_models": [
+      "claude-haiku-4-5-20251001"
+    ]
+  },
+  "coverage": {
+    "scopes_by_state": {
+      "exact": 3,
+      "settling": 0,
+      "open": 0,
+      "before_upgrade": 0,
+      "partial": 0,
+      "unverified": 0,
+      "unmeasured": 0
+    },
+    "pending_scopes": 0,
+    "oldest_pending_age_ms": null,
+    "no_figure_by_reason": {
+      "transcript_expired": 0,
+      "no_opening": 0,
+      "opened_before_recording": 0,
+      "unverified_shape": 0,
+      "forced_horizon": 0,
+      "transcript_not_found": 0,
+      "history_expired": 0
+    },
+    "oldest_retained_ts": "2026-08-10T09:00:00.000Z",
+    "before_upgrade_steps": 0,
+    "unclosed_steps_in_continued_runs": 0,
+    "recording_off_intervals": 0,
+    "headless_unattributed_sessions": 0,
+    "one_sided_sessions": 0,
+    "unrecognised_ids": 0,
+    "cells_without_endpoint": 0,
+    "not_computed_scopes": 0,
+    "over_cap_scopes": 0,
+    "superseded_commits": 0,
+    "roster_read": true,
+    "read_finished": true,
+    "retention": [
+      {
+        "agent": "alpha",
+        "steps": {
+          "deleted_by_age_records": 0,
+          "deleted_by_guard_records": 0,
+          "guard_hits": 0,
+          "deleted_unexported_records": 0,
+          "oldest_retained_ts": "2026-08-10T09:00:00.000Z"
+        },
+        "cost": {
+          "deleted_by_age_records": 0,
+          "deleted_by_guard_records": 0,
+          "guard_hits": 0,
+          "oldest_retained_ts": "2026-08-10T09:14:04.000Z"
+        },
+        "history_expired_scopes": 0
+      }
+    ]
+  },
+  "requests": [
+    {
+      "message_id": "msg-1",
+      "transcript": "sess-r1.jsonl",
+      "session_id": "sess-r1",
+      "subagent_id": "",
+      "scope": "step",
+      "step": "costfx-formula/label-s1",
+      "part": "own",
+      "reported_model": "claude-opus-5-5",
+      "ts": "2026-08-10T09:01:00.000Z",
+      "in_tokens": 1000,
+      "out_tokens": 100,
+      "think_tokens": 30,
+      "cache_read_tokens": 5000,
+      "cache_write_tokens": 200,
+      "cache_write_1h_tokens": 0,
+      "active_ms": 49000,
+      "usd": "0.008000",
+      "rate_state": "priced",
+      "speed": "standard",
+      "service_tier": "standard",
+      "inference_geo": "global",
+      "ctx_band": "0_100000",
+      "credited": 0,
+      "endpoint": "provider",
+      "rate_day": "2026-08-10"
+    },
+    {
+      "message_id": "msg-sub",
+      "transcript": "agent-a1.jsonl",
+      "session_id": "sess-r1",
+      "subagent_id": "agent-a1",
+      "scope": "step",
+      "step": "costfx-formula/label-s1",
+      "part": "subagent",
+      "reported_model": "claude-opus-5-5",
+      "ts": "2026-08-10T09:02:00.000Z",
+      "in_tokens": 400,
+      "out_tokens": 40,
+      "think_tokens": null,
+      "cache_read_tokens": 0,
+      "cache_write_tokens": 0,
+      "cache_write_1h_tokens": 0,
+      "active_ms": 30000,
+      "usd": "0.002400",
+      "rate_state": "priced",
+      "speed": "standard",
+      "service_tier": "standard",
+      "inference_geo": "global",
+      "ctx_band": "0_100000",
+      "credited": 0,
+      "endpoint": "provider",
+      "rate_day": "2026-08-10"
+    },
+    {
+      "message_id": "msg-2",
+      "transcript": "sess-r1.jsonl",
+      "session_id": "sess-r1",
+      "subagent_id": "",
+      "scope": "step",
+      "step": "costfx-formula/label-s1",
+      "part": "own",
+      "reported_model": "claude-haiku-4-5-20251001",
+      "ts": "2026-08-10T09:03:00.000Z",
+      "in_tokens": 300,
+      "out_tokens": 30,
+      "think_tokens": null,
+      "cache_read_tokens": 0,
+      "cache_write_tokens": 100,
+      "cache_write_1h_tokens": 100,
+      "active_ms": 0,
+      "usd": null,
+      "rate_state": "no_rate",
+      "speed": "standard",
+      "service_tier": "standard",
+      "inference_geo": "global",
+      "ctx_band": "0_100000",
+      "credited": 0,
+      "endpoint": "provider",
+      "rate_day": "2026-08-10"
+    }
+  ]
+}

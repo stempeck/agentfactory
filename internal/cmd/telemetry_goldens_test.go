@@ -109,7 +109,41 @@ var shapeOnly = map[string]map[string]string{
 	"report-rows.json": {
 		"rows[1].duration_ms": "an open step's duration is elapsed-so-far, so it grows between runs",
 		"rows[1].started":     "the open step is seeded relative to now so it stays open",
+		"rows[1].start_ts":    "the open step's start at millisecond precision, seeded relative to now (RL-102)",
 	},
+	// report-cost.json pins every other value, settled_at included: its commits are pre-seeded at
+	// fixed instants, so the read trigger has nothing to commit and stamps nothing. The paths below
+	// are the only clock readings in it: the settling step must close inside the grading allowance
+	// of the real clock, and the open step's elapsed time grows.
+	"report-cost.json": {
+		"rows[6].duration_ms":                            "the open step's duration is elapsed-so-far, so it grows between runs",
+		"rows[7].started":                                "the settling step closed seconds before the read, so its start is now-relative",
+		"rows[7].start_ts":                               "the settling step's start, now-relative",
+		"rows[7].end_ts":                                 "the settling step's close, now-relative",
+		"coverage.oldest_pending_age_ms":                 "the read instant minus the settling step's close",
+		"coverage.retention[3].steps.oldest_retained_ts": "delta's only records are the now-relative settling step",
+	},
+}
+
+// rateDerivedGoldens names the goldens whose non-zero dollar strings come from the compiled rate
+// table. RL-7: a rate drifts, so no assertion pins one. Such a path (a `usd` key, or a class under
+// `usd_by_class`) is compared by shape: the emitter must give a non-zero decimal string. A zero
+// figure ("0.000000") and a null usd are rate-independent and stay pinned by value.
+// Dollar arithmetic is pinned by the fold tests as equalities between figures.
+var rateDerivedGoldens = map[string]bool{"report-cost.json": true, "report-requests.json": true}
+
+func rateDerivedPath(name, path string, want any) (string, bool) {
+	if !rateDerivedGoldens[name] {
+		return "", false
+	}
+	s, ok := want.(string)
+	if !ok || s == "0.000000" {
+		return "", false
+	}
+	if strings.HasSuffix(path, ".usd") || path == "usd" || strings.Contains(path, "usd_by_class.") {
+		return "a dollar figure priced from the compiled rate table, which drifts (RL-7)", true
+	}
+	return "", false
 }
 
 // assertGoldenMatchesEmitter is the contract assertion: the golden and live emitter output must be
@@ -148,6 +182,14 @@ func compareJSON(t *testing.T, name, path string, want, got any) {
 		}
 		if fmt.Sprintf("%T", want) != fmt.Sprintf("%T", got) {
 			t.Errorf("%s: %s changed JSON type: golden %T, emitter %T", name, path, want, got)
+		}
+		return
+	}
+	if reason, ok := rateDerivedPath(name, path, want); ok {
+		s, isString := got.(string)
+		if !isString || s == "" || s == "0.000000" {
+			t.Errorf("%s: %s is a priced dollar figure compared by shape only (%s), so the emitter must "+
+				"produce a non-zero six-place decimal string; got %#v", name, path, reason, got)
 		}
 		return
 	}
@@ -305,16 +347,254 @@ func TestTelemetryUsageGoldenReproducesTheEmitter(t *testing.T) {
 // TestTelemetryReportGoldenReproducesTheEmitter covers the third family. The reviewer's
 // experiments named State and Usage; the corpus pins Report too, and a golden nobody asserts is a
 // golden that can go stale.
+//
+// #780 Phase 3 (RL-102) makes every report golden emitter-pinned, each from its own seed: an empty
+// store, today's two-row store, a store whose every line is corrupt, and the cost store whose
+// committed cells cover every cost.state. Before that only report-rows.json was compared, so the
+// other three were hand-matched to a mirror written by the same hand.
 func TestTelemetryReportGoldenReproducesTheEmitter(t *testing.T) {
-	golden := readGolden(t, "report-rows.json") // before the chdir below
+	cases := []struct {
+		golden string
+		seed   func(t *testing.T) string // builds the factory and returns its root
+		check  func(t *testing.T, root string)
+		flags  []string // name/value pairs set on the report after --json
+	}{
+		{golden: "report-empty.json", seed: func(t *testing.T) string {
+			root := setupTestFactoryForPrime(t)
+			t.Setenv(claudeConfigDirEnv, t.TempDir())
+			return root
+		}},
+		{golden: "report-rows.json", seed: gldSeedReportRows},
+		{golden: "report-corrupt.json", seed: func(t *testing.T) string {
+			root := setupTestFactoryForPrime(t)
+			t.Setenv(claudeConfigDirEnv, t.TempDir())
+			gldSeedCorrupt(t, root, true)
+			return root
+		}},
+		{golden: "report-cost.json", seed: gldSeedReportCost, check: gldAssertNothingCommitted},
+		{golden: "report-requests.json", seed: gldSeedReportRequests, flags: []string{"instance", "r-1", "requests", "true"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.golden, func(t *testing.T) {
+			golden := readGolden(t, tc.golden) // before the chdir below
+			root := tc.seed(t)
+			t.Chdir(root)
+			enableTelemetryJSON(t)
+			for i := 0; i+1 < len(tc.flags); i += 2 {
+				if err := telemetryCmd.Flags().Set(tc.flags[i], tc.flags[i+1]); err != nil {
+					t.Fatalf("set --%s: %v", tc.flags[i], err)
+				}
+			}
+
+			out, err := runTelemetryJSON(t, "report")
+			if err != nil {
+				t.Fatalf("report --json: %v", err)
+			}
+			if tc.check != nil {
+				tc.check(t, root)
+			}
+			emitted := asKeyedJSON(t, []byte(out))
+			assertGoldenMatchesEmitter(t, tc.golden, golden, emitted)
+			// The emitter's own figures add up, whatever the rates are.
+			var doc any
+			mustDecode(t, emitted, &doc)
+			gldAssertDollarsAddUp(t, tc.golden+" (emitted)", doc)
+		})
+	}
+}
+
+// gldReportGoldens are the report goldens the dollar check reads.
+var gldReportGoldens = []string{"report-empty.json", "report-rows.json", "report-corrupt.json", "report-cost.json", "report-requests.json"}
+
+// TestReportGoldenDollarsAddUp checks every report golden against itself,
+// with no rate value: a figure's dollars and tokens equal the sum of the figures it is made of. A
+// hand-edited dollar string that contradicts its own tokens fails here, although the emitter
+// comparison checks a priced dollar string by shape only (RL-7).
+func TestReportGoldenDollarsAddUp(t *testing.T) {
+	for _, name := range gldReportGoldens {
+		t.Run(name, func(t *testing.T) {
+			var doc any
+			mustDecode(t, readGolden(t, name), &doc)
+			gldAssertDollarsAddUp(t, name, doc)
+		})
+	}
+}
+
+// gldFigureSums are the integer keys every figure, part and breakdown entry carries.
+var gldFigureSums = []string{"in_tokens", "out_tokens", "cache_read_tokens", "cache_write_tokens", "requests"}
+
+// gldUSDClasses are cost.total.usd_by_class's keys (RL-96).
+var gldUSDClasses = []string{"in", "out", "cache_read", "cache_write_5m", "cache_write_1h"}
+
+// gldAssertDollarsAddUp walks a report payload: every cost object's total is the sum of its parts
+// and of its usd_by_class; a run's figure is the sum of its models and of its steps and lines; an
+// agent's the sum of its models; totals the sum of by_model. Each usd is rounded once from an
+// exact sum (half up, six places), so a sum of n rounded addends may differ from the rounded whole
+// by at most (n+1)/2 millionths; a usd is null exactly when an addend's is.
+func gldAssertDollarsAddUp(t *testing.T, name string, doc any) {
+	t.Helper()
+	var walk func(path string, v any)
+	walk = func(path string, v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			if parts, ok := x["parts"].([]any); ok {
+				if total, ok := x["total"].(map[string]any); ok {
+					gldAssertSum(t, name, path+".total", total, gldMaps(parts), "parts")
+					gldAssertClasses(t, name, path+".total", total)
+				}
+			}
+			for k, c := range x {
+				walk(join(path, k), c)
+			}
+		case []any:
+			for i, c := range x {
+				walk(fmt.Sprintf("%s[%d]", path, i), c)
+			}
+		}
+	}
+	walk("", doc)
+
+	root, _ := doc.(map[string]any)
+	bd, _ := root["breakdowns"].(map[string]any)
+	for i, e := range gldMapsOf(bd["by_run"]) {
+		p := fmt.Sprintf("breakdowns.by_run[%d]", i)
+		gldAssertSum(t, name, p, e, gldMapsOf(e["models"]), "models")
+		addends := gldMapsOf(e["lines"])
+		if steps, ok := e["steps"].(map[string]any); ok {
+			addends = append(addends, steps)
+		}
+		gldAssertSum(t, name, p, e, addends, "steps and lines")
+	}
+	for i, e := range gldMapsOf(bd["by_agent"]) {
+		gldAssertSum(t, name, fmt.Sprintf("breakdowns.by_agent[%d]", i), e, gldMapsOf(e["models"]), "models")
+	}
+	if totals, ok := root["totals"].(map[string]any); ok {
+		if total, ok := totals["total"].(map[string]any); ok && bd != nil {
+			gldAssertSum(t, name, "totals.total", total, gldMapsOf(bd["by_model"]), "breakdowns.by_model")
+		}
+	}
+}
+
+func gldMaps(xs []any) []map[string]any {
+	out := make([]map[string]any, 0, len(xs))
+	for _, x := range xs {
+		if m, ok := x.(map[string]any); ok {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func gldMapsOf(v any) []map[string]any {
+	xs, _ := v.([]any)
+	return gldMaps(xs)
+}
+
+// gldAssertSum checks one whole against its addends: each integer key exactly, usd within the
+// rounding bound, and usd null exactly when an addend's usd is.
+func gldAssertSum(t *testing.T, name, path string, whole map[string]any, addends []map[string]any, of string) {
+	t.Helper()
+	for _, k := range gldFigureSums {
+		var sum float64
+		for _, a := range addends {
+			n, _ := a[k].(float64)
+			sum += n
+		}
+		if w, _ := whole[k].(float64); w != sum {
+			t.Errorf("%s: %s.%s = %v, but its %s sum to %v", name, path, k, w, of, sum)
+		}
+	}
+	var usds []any
+	for _, a := range addends {
+		usds = append(usds, a["usd"])
+	}
+	gldAssertUSDSum(t, name, path+".usd", whole["usd"], usds, of)
+}
+
+// gldAssertClasses checks a cost total's usd_by_class against its usd.
+func gldAssertClasses(t *testing.T, name, path string, total map[string]any) {
+	t.Helper()
+	byClass, ok := total["usd_by_class"].(map[string]any)
+	if !ok {
+		return
+	}
+	var usds []any
+	for _, k := range gldUSDClasses {
+		usds = append(usds, byClass[k])
+	}
+	gldAssertUSDSum(t, name, path+".usd", total["usd"], usds, "usd_by_class")
+}
+
+func gldAssertUSDSum(t *testing.T, name, path string, whole any, addends []any, of string) {
+	t.Helper()
+	if whole == nil {
+		for _, a := range addends {
+			if a == nil {
+				return
+			}
+		}
+		if len(addends) > 0 {
+			t.Errorf("%s: %s is null, but every one of its %s has a dollar figure", name, path, of)
+		}
+		return
+	}
+	w, ok := gldMicros(whole)
+	if !ok {
+		t.Errorf("%s: %s = %#v is not a six-place decimal string", name, path, whole)
+		return
+	}
+	var sum int64
+	for i, a := range addends {
+		m, ok := gldMicros(a)
+		if !ok {
+			t.Errorf("%s: %s = %s, but its %s[%d] usd is %#v: a priced whole has priced members", name, path, whole, of, i, a)
+			return
+		}
+		sum += m
+	}
+	diff := w - sum
+	if diff < 0 {
+		diff = -diff
+	}
+	if 2*diff > int64(len(addends)+1) {
+		t.Errorf("%s: %s = %s, but its %s sum to %s (more than rounding can explain)", name, path, whole, of, gldUSDString(sum))
+	}
+}
+
+// gldMicros reads a six-place decimal dollar string as millionths.
+func gldMicros(v any) (int64, bool) {
+	s, ok := v.(string)
+	if !ok {
+		return 0, false
+	}
+	whole, frac, found := strings.Cut(s, ".")
+	if !found || len(frac) != 6 || whole == "" {
+		return 0, false
+	}
+	var n int64
+	for _, c := range whole + frac {
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		n = n*10 + int64(c-'0')
+	}
+	return n, true
+}
+
+func gldUSDString(m int64) string {
+	return fmt.Sprintf("%d.%06d", m/1_000_000, m%1_000_000)
+}
+
+// gldSeedReportRows is the report-rows.json seed, unchanged from before #780 Phase 3.
+func gldSeedReportRows(t *testing.T) string {
+	t.Helper()
 	root := setupTestFactoryForPrime(t)
-	t.Chdir(root)
-	enableTelemetryJSON(t)
+	t.Setenv(claudeConfigDirEnv, t.TempDir())
 	seedTelemetryGate(t, root)
 
 	// Seeded to reproduce report-rows.json exactly: one closed step and one open one, same agent,
 	// same instance, same titles, same durations. The open row's start is relative to now so it
-	// stays open — the two values that makes unreproducible are declared in shapeOnly.
+	// stays open — the values that makes unreproducible are declared in shapeOnly.
 	//
 	// #622 C6 gave the golden two context stories to pin rather than one, and the pair is the point.
 	// The closed step carries every figure and one session id at both ends, so the golden holds real
@@ -363,12 +643,63 @@ func TestTelemetryReportGoldenReproducesTheEmitter(t *testing.T) {
 		}
 	}
 
-	out, err := runTelemetryJSON(t, "report")
-	if err != nil {
-		t.Fatalf("report --json: %v", err)
-	}
+	return root
+}
 
-	assertGoldenMatchesEmitter(t, "report-rows.json", golden, asKeyedJSON(t, []byte(out)))
+// gldSeedCorrupt reproduces report-corrupt.json's stats: two unparseable lines and one blank, and
+// with withCursor a cursor carrying dropped_total 7 and dropped_unexported_total 3 (B2-14). It is a
+// copy of the seedCorrupt closure in TestTelemetryReportJSON_CorruptRecordsReportStats, which the
+// golden needs at file level; the two are to be merged when that file is next edited.
+func gldSeedCorrupt(t *testing.T, root string, withCursor bool) {
+	t.Helper()
+	const corrupt = "{ not json\n\n{\"v\":1,\"event\":\n"
+	dir := config.TelemetryDir(root)
+	if err := os.MkdirAll(filepath.Join(dir, "steps"), 0o755); err != nil {
+		t.Fatalf("mkdir steps: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "steps", "manager.jsonl"), []byte(corrupt), 0o644); err != nil {
+		t.Fatalf("write corrupt log: %v", err)
+	}
+	if withCursor {
+		cursor := `{"last_exported_digest":"","exported_total":0,` +
+			`"dropped_total":7,"dropped_unexported_total":3,` +
+			`"updated_at":"2026-07-27T00:00:00.000Z"}`
+		if err := os.WriteFile(filepath.Join(dir, ".cursor-manager"), []byte(cursor), 0o644); err != nil {
+			t.Fatalf("write cursor: %v", err)
+		}
+	}
+}
+
+// gldCostRecordsSeeded is how many cost records gldSeedCostStore writes per agent. The read trigger
+// runs gate on over this store; it must commit nothing, or report-cost.json would depend on when
+// the test ran.
+var gldCostRecordsSeeded = map[string]int{"alpha": 12, "bravo": 12, "charlie": 1, "delta": 0}
+
+func gldSeedReportCost(t *testing.T) string {
+	t.Helper()
+	f, _ := gldSeedCostStore(t)
+	for agent, n := range gldCostRecordsSeeded {
+		if got := len(f.cost(agent)); got != n {
+			t.Fatalf("seed wrote %d cost records for %s, want %d", got, agent, n)
+		}
+	}
+	return f.Root
+}
+
+// gldAssertNothingCommitted is report-cost's determinism precondition: after the read, every
+// agent's cost file holds exactly the seeded records.
+func gldAssertNothingCommitted(t *testing.T, root string) {
+	t.Helper()
+	for agent, n := range gldCostRecordsSeeded {
+		recs, _, err := telemetry.ReadCostEvents(config.TelemetryDir(root), telemetry.Filter{Agent: agent})
+		if err != nil {
+			t.Fatalf("ReadCostEvents(%s): %v", agent, err)
+		}
+		if len(recs) != n {
+			t.Errorf("after the read %s has %d cost records, want the %d seeded: the read trigger "+
+				"committed a scope, so report-cost.json's seed is no longer deterministic", agent, len(recs), n)
+		}
+	}
 }
 
 // TestTelemetryGoldenCoverageIsComplete keeps the two tests above from silently covering less
@@ -425,3 +756,174 @@ func TestTelemetryGoldenCoverageIsComplete(t *testing.T) {
 		}
 	}
 }
+
+// gldDuration sets a step_end's recorded duration_ms (the legacy at-close figure).
+func gldDuration(ms int) costfxMod { return func(ev *telemetry.StepEvent) { ev.DurationMS = ms } }
+
+// gldCell is one committed cost_cell with a complete rate key: the costfx builder leaves speed,
+// tier, geography and the thinking count unset, and a cell without a service tier has no rate.
+func gldCell(r *costfxRun, at time.Time, scope, stepID, part, settleID, model, endpoint, session string, tok costfxTokens) telemetry.StepEvent {
+	ev := r.cell(at, scope, stepID, part, settleID, tok)
+	ev.ReportedModel, ev.Endpoint, ev.SessionID = model, endpoint, session
+	ev.Speed, ev.ServiceTier, ev.InferenceGeo = "standard", "standard", "global"
+	if model == costfxGraderModel {
+		// Haiku 4.5 predates inference_geo; its rate row lists only not_available or absent.
+		ev.InferenceGeo = ""
+	}
+	think := tok.Think
+	ev.ThinkTokens = &think
+	return ev
+}
+
+// gldUnmeasuredThinking drops a cell's thinking count: the transcript did not measure it.
+func gldUnmeasuredThinking(ev telemetry.StepEvent) telemetry.StepEvent {
+	ev.ThinkTokens = nil
+	return ev
+}
+
+// gldCommit seeds one scope's cells and the cost_settle that commits them, in that order.
+func gldCommit(f *costfxFactory, r *costfxRun, at time.Time, scope, stepID, settleID string, start, end time.Time, reason string, cells ...telemetry.StepEvent) {
+	f.t.Helper()
+	f.seedCost(cells...)
+	f.seedCost(r.settleRec(at, scope, stepID, settleID, start, end, len(cells), reason))
+}
+
+// gldSeedCostStore writes the report-cost.json seed and returns the factory and the instant the
+// now-relative run was stamped from.
+func gldSeedCostStore(t *testing.T) (*costfxFactory, time.Time) {
+	t.Helper()
+	f := newCostfxFactory(t, "alpha", "bravo", "charlie", "delta")
+	t0 := costfxT0
+	at := func(d time.Duration) time.Time { return t0.Add(d) }
+	m := time.Minute
+
+	// alpha a-1: exact step (own + grading, priced), exact zero run lines, an exact improvement
+	// line whose only cell has no rate, and one superseded commit that must not count.
+	ra := f.run("alpha", "a-1")
+	ra.instanceStart(at(0))
+	ra.step(at(1*m), at(11*m), "s1", 1, "sess-a1", gldDuration(600000))
+	ra.instanceEnd(at(12*m), "sess-a1")
+	ra.improvementEnd(at(15*m), "sess-a1")
+	gldCommit(f, ra, at(18*m), telemetry.ScopeStep, "s1", "a1-s1-old", at(1*m), at(11*m), "",
+		gldCell(ra, at(18*m), telemetry.ScopeStep, "s1", telemetry.PartOwn, "a1-s1-old", costfxModel, telemetry.EndpointProvider, "sess-a1",
+			costfxTokens{In: 7, Out: 7, CacheRead: 7, Think: 7, Requests: 1, Transcripts: 1, ActiveMS: 7}))
+	gldCommit(f, ra, at(20*m), telemetry.ScopeBeforeFirstStep, "", "a1-bfs", at(0), at(1*m), "")
+	gldCommit(f, ra, at(20*m), telemetry.ScopeStep, "s1", "a1-s1", at(1*m), at(11*m), "",
+		gldCell(ra, at(20*m), telemetry.ScopeStep, "s1", telemetry.PartOwn, "a1-s1", costfxModel, telemetry.EndpointProvider, "sess-a1",
+			costfxTokens{In: 1000, Out: 100, CacheRead: 10000, CacheCreation: 1000, Think: 40, Requests: 2, Transcripts: 1, ActiveMS: 5000}),
+		gldCell(ra, at(20*m), telemetry.ScopeStep, "s1", telemetry.PartGrading, "a1-s1", costfxGraderModel, telemetry.EndpointProvider, "sess-a1-grader",
+			costfxTokens{In: 500, Out: 50, Requests: 1, Transcripts: 1, ActiveMS: 1000}),
+		// A second grading cell, of another model: alpha's and a-1's grading spans two cells, so
+		// their grader_runs is null and the golden pins the web mirror's pointer.
+		gldCell(ra, at(20*m), telemetry.ScopeStep, "s1", telemetry.PartGrading, "a1-s1", costfxModel, telemetry.EndpointProvider, "sess-a1-grader",
+			costfxTokens{In: 200, Out: 20, Requests: 1, Transcripts: 1, ActiveMS: 600}))
+	gldCommit(f, ra, at(20*m), telemetry.ScopeAfterLastStep, "", "a1-als", at(11*m), at(15*m), "")
+	gldCommit(f, ra, at(20*m), telemetry.ScopeImprovement, "", "a1-imp", at(12*m), at(15*m), "",
+		gldCell(ra, at(20*m), telemetry.ScopeImprovement, "", telemetry.PartOwn, "a1-imp", gldNoRateModel, telemetry.EndpointProvider, "sess-a1",
+			costfxTokens{In: 300, Out: 30, Requests: 1, Transcripts: 1, ActiveMS: 2000}))
+
+	// A nested session two agents had equal evidence for, settled into alpha's stream with scope
+	// unattributed: one unattributed[] entry, in the totals and in no agent's figures.
+	ru := f.run("alpha", "")
+	tie := gldCell(ru, at(20*m), telemetry.ScopeUnattributed, "", telemetry.PartNested, "wt-1-tie", costfxGraderModel, telemetry.EndpointProvider, "sess-tie",
+		costfxTokens{In: 40, Out: 4, Requests: 1, Transcripts: 1, ActiveMS: 400})
+	tieSettle := ru.settleRec(at(20*m), telemetry.ScopeUnattributed, "", "wt-1-tie", at(3*m), at(4*m), 1, "")
+	for _, ev := range []*telemetry.StepEvent{&tie, &tieSettle} {
+		ev.InstanceID, ev.WorktreeID, ev.SessionID, ev.Formula = "", "wt-1", "sess-tie", ""
+	}
+	f.seedCost(tie, tieSettle)
+
+	// bravo: three chained runs, each ending where the next begins. b-1 partial, b-2 unverified
+	// through a gateway, b-3 unmeasured with no cell.
+	h := time.Hour
+	rb1 := f.run("bravo", "b-1")
+	rb1.instanceStart(at(h))
+	rb1.step(at(h+1*m), at(h+11*m), "s2", 1, "sess-b1", gldDuration(600000))
+	rb1.instanceEnd(at(h+12*m), "sess-b1")
+	rb2 := f.run("bravo", "b-2")
+	rb2.Endpoint = telemetry.EndpointGateway
+	rb2.instanceStart(at(h + 12*m))
+	rb2.sessionStart(at(h+12*m), "sess-b2")
+	rb2.step(at(h+13*m), at(h+23*m), "s3", 1, "sess-b2", gldDuration(600000))
+	rb2.instanceEnd(at(h+24*m), "sess-b2")
+	rb3 := f.run("bravo", "b-3")
+	rb3.instanceStart(at(h + 24*m))
+	rb3.step(at(h+25*m), at(h+35*m), "s4", 1, "sess-b3", gldDuration(600000))
+	rb3.instanceEnd(at(h+36*m), "sess-b3")
+	c := at(h + 40*m)
+	gldCommit(f, rb1, c, telemetry.ScopeBeforeFirstStep, "", "b1-bfs", at(h), at(h+1*m), "")
+	gldCommit(f, rb1, c, telemetry.ScopeStep, "s2", "b1-s2", at(h+1*m), at(h+11*m), telemetry.CostReasonOpenedBeforeRecording,
+		gldCell(rb1, c, telemetry.ScopeStep, "s2", telemetry.PartOwn, "b1-s2", costfxModel, telemetry.EndpointProvider, "sess-b1",
+			costfxTokens{In: 2000, Out: 200, CacheCreation: 1000, CacheCreation1h: 1000, Think: 80, Requests: 1, Transcripts: 1, ActiveMS: 3000}),
+		// A grader whose thinking the transcript did not measure: every figure it enters carries
+		// think_tokens null, never 0, so the golden pins the web mirror's pointer.
+		gldUnmeasuredThinking(gldCell(rb1, c, telemetry.ScopeStep, "s2", telemetry.PartGrading, "b1-s2", costfxGraderModel, telemetry.EndpointProvider, "sess-b1-grader",
+			costfxTokens{In: 300, Out: 30, Requests: 1, Transcripts: 1, ActiveMS: 800})))
+	gldCommit(f, rb1, c, telemetry.ScopeAfterLastStep, "", "b1-als", at(h+11*m), at(h+12*m), "")
+	gldCommit(f, rb2, c, telemetry.ScopeBeforeFirstStep, "", "b2-bfs", at(h+12*m), at(h+13*m), "")
+	gldCommit(f, rb2, c, telemetry.ScopeStep, "s3", "b2-s3", at(h+13*m), at(h+23*m), telemetry.CostReasonForcedHorizon,
+		gldCell(rb2, c, telemetry.ScopeStep, "s3", telemetry.PartOwn, "b2-s3", costfxModel, telemetry.EndpointGateway, "sess-b2",
+			costfxTokens{In: 400, Out: 40, CacheRead: 4000, Think: 10, Requests: 1, Transcripts: 1, ActiveMS: 1500}))
+	gldCommit(f, rb2, c, telemetry.ScopeAfterLastStep, "", "b2-als", at(h+23*m), at(h+24*m), "")
+	gldCommit(f, rb3, c, telemetry.ScopeBeforeFirstStep, "", "b3-bfs", at(h+24*m), at(h+25*m), "")
+	gldCommit(f, rb3, c, telemetry.ScopeStep, "s4", "b3-s4", at(h+25*m), at(h+35*m), telemetry.CostReasonTranscriptExpired)
+	gldCommit(f, rb3, c, telemetry.ScopeAfterLastStep, "", "b3-als", at(h+35*m), at(h+36*m), "")
+
+	// charlie: c-1 written by a pre-upgrade binary (no cost_rule anywhere), then c-2, whose only
+	// step is still open.
+	rc1 := f.run("charlie", "c-1")
+	rc1.Legacy = true
+	rc1.instanceStart(at(2 * h))
+	rc1.step(at(2*h+1*m), at(2*h+11*m), "s5", 1, "sess-c1", gldDuration(600000))
+	rc1.instanceEnd(at(2*h+12*m), "sess-c1")
+	rc2 := f.run("charlie", "c-2")
+	rc2.instanceStart(at(2*h + 12*m))
+	rc2.stepStart(at(2*h+13*m), "s6", 1, "sess-c2")
+	gldCommit(f, rc2, at(2*h+20*m), telemetry.ScopeBeforeFirstStep, "", "c2-bfs", at(2*h+12*m), at(2*h+13*m), "")
+
+	// delta d-1: closed moments ago, inside the grading allowance, so it is settling: nothing is
+	// committed and its figure is the in-memory pass over one pane request.
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	rd := f.run("delta", "d-1")
+	rd.step(now.Add(-90*time.Second), now.Add(-30*time.Second), "s7", 1, "sess-d1", gldDuration(60000))
+	think := int64(20)
+	f.pane("delta", "sess-d1", now.Add(-65*time.Second),
+		costfxPrompt(now.Add(-80*time.Second), "go"),
+		costfxAsst("msg-d1", now.Add(-70*time.Second), costfxModel, "end_turn",
+			costfxUsage{In: 600, Out: 60, CacheRead: 6000, Think: &think}),
+		costfxHostEnd())
+	return f, now
+}
+
+// gldSeedReportRequests is the report-requests.json seed: one finished run of alpha whose step's
+// pane holds two requests and a sub-agent request, settled at a fixed instant so every scope is
+// committed and the payload carries no clock reading; the gate is then off, so the read is pure.
+// --requests lists the three requests, computed on read from the transcripts.
+func gldSeedReportRequests(t *testing.T) string {
+	t.Helper()
+	f := newCostfxFactory(t, "alpha")
+	at := func(d time.Duration) time.Time { return costfxT0.Add(d) }
+	s, m := time.Second, time.Minute
+	r := f.run("alpha", "r-1")
+	r.instanceStart(at(0))
+	r.sessionStart(at(1*s), "sess-r1")
+	r.step(at(10*s), at(10*m), "s1", 1, "sess-r1", gldDuration(590000))
+	r.instanceEnd(at(11*m), "sess-r1")
+	think := int64(30)
+	f.pane("alpha", "sess-r1", at(5*m),
+		costfxPrompt(at(11*s), "go"),
+		costfxAsst("msg-1", at(1*m), costfxModel, "end_turn", costfxUsage{In: 1000, Out: 100, CacheRead: 5000, CW5m: 200, Think: &think}),
+		costfxAsst("msg-2", at(3*m), costfxGraderModel, "end_turn", costfxU(300, 30, 0, 0, 100)),
+		costfxHostEnd())
+	f.sub("alpha", "sess-r1", "a1", at(2*m+s),
+		costfxPrompt(at(90*s), "sub task"),
+		costfxAsst("msg-sub", at(2*m), costfxModel, "end_turn", costfxU(400, 40, 0, 0, 0)))
+	f.settle("alpha", at(10*m+costGradingAllowance+m))
+	if err := os.Remove(telemetryGateFile(f.Root)); err != nil {
+		t.Fatalf("gate off: %v", err)
+	}
+	return f.Root
+}
+
+// gldNoRateModel is a reported model id the compiled rate table does not list.
+const gldNoRateModel = "no-rate-model"

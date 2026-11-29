@@ -52,10 +52,8 @@ func TestQuickstartSyncsBeforeBuild(t *testing.T) {
 	})
 
 	// K8/D-46: an installed web console that cannot be rebuilt would keep serving the old build
-	// against a new af, so the rebuild is required once the console exists; restarting it is
-	// skipped under AF_SRC, where webui itself runs the bootstrap (Generate All) and would be
-	// killed mid-job.
-	t.Run("an installed webui is rebuilt as a required step and restarted only outside AF_SRC", func(t *testing.T) {
+	// against a new af, so the rebuild is required once the console exists.
+	t.Run("an installed webui is rebuilt as a required step", func(t *testing.T) {
 		fn := topLevelShellFunction(body, "install_af")
 		if !regexp.MustCompile(`\[ -[efx] "\$HOME/\.local/bin/webui" \]`).MatchString(fn) {
 			t.Error(`install_af() does not test for an installed "$HOME/.local/bin/webui" before building the console`)
@@ -63,18 +61,62 @@ func TestQuickstartSyncsBeforeBuild(t *testing.T) {
 		if !regexp.MustCompile(`CONVERGE_FAILURES[^\n]*webui`).MatchString(fn) {
 			t.Error("install_af() does not ledger a failed build-webui as `webui` when the console is installed")
 		}
-		if !strings.Contains(fn, "WEBUI_REBUILT=1") {
-			t.Error("install_af() does not record a successful rebuild (WEBUI_REBUILT=1)")
+	})
+
+	// RL-160: quickstart no longer stops a running console itself; the launch guard's rebuilt binary
+	// replaces an older build, or declines and says why.
+	t.Run("the rebuilt webui replaces the running console through the launch guard", func(t *testing.T) {
+		if fn := topLevelShellFunction(body, "_restart_rebuilt_webui"); fn != "" {
+			t.Error("_restart_rebuilt_webui() is still defined; the launch guard replaces an older console (RL-160)")
 		}
-		restart := topLevelShellFunction(body, "_restart_rebuilt_webui")
-		if restart == "" {
-			t.Fatal("_restart_rebuilt_webui() is not defined at top level")
+		if strings.Contains(body, "WEBUI_REBUILT") {
+			t.Error("quickstart.sh still mentions WEBUI_REBUILT; nothing reads a rebuild flag once the guard replaces the console (RL-160)")
 		}
-		if !regexp.MustCompile(`\[ -[zn] "\$\{AF_SRC:-\}" \]`).MatchString(restart) {
-			t.Error(`_restart_rebuilt_webui() is not gated on AF_SRC ([ -z "${AF_SRC:-}" ])`)
+		begin := strings.Index(body, "# >>> phase5 webui launch guard >>>")
+		end := strings.Index(body, "# <<< phase5 webui launch guard <<<")
+		if begin == -1 || end < begin {
+			t.Fatal("quickstart.sh lost the phase5 webui launch guard sentinels")
 		}
-		if !strings.Contains(restart, "WEBUI_REBUILT") {
-			t.Error("_restart_rebuilt_webui() does not check WEBUI_REBUILT; it would restart a console that was never rebuilt")
+		guard := cvCode(body[begin:end])
+		if !strings.Contains(guard, "$!") {
+			t.Error("the launch guard does not compare the rendezvous record's pid with the launched child's $! (D16)")
+		}
+		if !regexp.MustCompile(`\bsed\b[^\n]*pid|pid[^\n]*\bsed\b`).MatchString(guard) {
+			t.Error("the launch guard does not read the record's pid with sed (D16, D17)")
+		}
+		if !regexp.MustCompile(`wait "\$[A-Za-z_]+" \|\| [A-Za-z_]+=\$\?`).MatchString(guard) {
+			t.Error(`the launch guard does not collect the child's status as wait "$pid" || rc=$?; a bare failing wait aborts under set -e (D16)`)
+		}
+		for _, outcome := range []string{
+			`log_success "Web UI started (optional)"`,
+			`log_info "Web UI declined: the old console keeps serving (see /tmp/webui.log)"`,
+			`log_warn "Web UI launch failed (see /tmp/webui.log); continuing"`,
+		} {
+			if !strings.Contains(guard, outcome) {
+				t.Errorf("the launch guard does not print %s (D16)", outcome)
+			}
+		}
+	})
+
+	// RL-155: a binary a console or an agent is executing is replaced by a new inode, never
+	// overwritten in place.
+	t.Run("install_af installs af by rename and the console in its two branches", func(t *testing.T) {
+		fn := cvCode(topLevelShellFunction(body, "install_af"))
+		if m := regexp.MustCompile(`(?m)^[ \t]*cp [^\n]*"\$HOME/\.local/bin/af"`).FindString(fn); m != "" {
+			t.Errorf("install_af() copies af over the installed binary in place (%s); install it by `install -m 0755` or a temp file and `mv -f` (RL-155)", strings.TrimSpace(m))
+		}
+		m := regexp.MustCompile(`install -m 0755 (?:"\$SCRIPT_DIR/af"|af) ("[^"]+"|[^ \t&;]+)`).FindStringSubmatch(fn)
+		switch {
+		case m == nil:
+			t.Error(`install_af() does not install af with install -m 0755 (RL-155)`)
+		case m[1] != `"$HOME/.local/bin/af"`:
+			mv := `mv -f ` + m[1] + ` "$HOME/.local/bin/af"`
+			if !strings.Contains(fn, mv) {
+				t.Errorf("install_af() installs af to %s but never renames it into place with %s (RL-155)", m[1], mv)
+			}
+		}
+		if n := strings.Count(fn, `install -m 0755 webui "$HOME/.local/bin/webui"`); n != 2 {
+			t.Errorf(`install_af() has %d install -m 0755 webui "$HOME/.local/bin/webui" lines; want 2, the rebuild and the first install`, n)
 		}
 	})
 }

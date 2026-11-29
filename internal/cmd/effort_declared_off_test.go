@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -303,7 +304,7 @@ func TestStaleEffortAttestationClearedWhenArmOffUnderDeclaringProfile(t *testing
 	armAdvisoryPolicy(t, fx.root, advisoryMarginPct, advisoryMinRuns, map[string]string{"effort": "off"})
 	plantStaleLaunchEffort(t)
 
-	got := withEffortLevel(fx.root, fx.workDir, launchEnv(profileEffortLevel), "step-2", "")
+	got := withEffortLevel(context.Background(), fx.root, fx.workDir, launchEnv(profileEffortLevel), "step-2", "")
 
 	assertEnvAttestsNothing(t, got)
 	if lvl := effortLevelIn(got); lvl != profileEffortLevel {

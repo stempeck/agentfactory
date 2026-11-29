@@ -18,9 +18,13 @@ quietly rounding the gap away.
 dashboard by default; `./quickstart.sh --no-telemetry` does not install it on a factory that
 lacks it, and leaves you a factory that works exactly the same, minus the timing and cost views.
 A backend that is already installed is still kept at the pinned `OPENOBSERVE_VERSION` on every
-run, `--no-telemetry` or not, so a factory never keeps an outdated backend. **Recording stays
-off until you turn it on**, whether or not the dashboard is installed. Nothing about how
-agents work changes either way — no new prompts, no new gates, no change to any formula.
+run, `--no-telemetry` or not, so a factory never keeps an outdated backend. **Recording is switched
+separately.** `af install --agents` turns recording on after a successful redeploy unless you pass
+`--no-telemetry`, which turns it off; the console's generate job runs that install, so it turns
+recording on too. A bare `quickstart.sh` or `af install --init` never touches it, so a fresh factory
+is off. A bare `af up` re-applies `startup.json`'s `telemetry` value, and the generate job ends with
+one, so a factory whose `startup.json` says `off` finishes the job with recording off. Nothing about
+how agents work changes either way — no new prompts, no new gates, no change to any formula.
 
 ### Turning it on
 
@@ -28,7 +32,7 @@ agents work changes either way — no new prompts, no new gates, no change to an
 af telemetry on        # start recording, factory-wide
 af telemetry status    # is it on, where is data going
 af telemetry off       # stop recording; existing records stay readable
-af telemetry report    # per-step timing and occupancy, from local records
+af telemetry report    # per-step timing and cost (tokens, dollars), from local records
 af telemetry band      # each closed step against what the factory has learned
 af telemetry rebuild   # fold closed steps into the learned digest the band reads
 af telemetry usage     # token and session figures, from the backend
@@ -63,16 +67,16 @@ equivalent manual form is `echo on > "$(af root)/.agentfactory/.telemetry-gate"`
 created by `af install --init`; a fresh factory is always off. You can also set
 `"telemetry": "on"` in `.agentfactory/startup.json`, which a bare `af up` applies.
 
-**Turning it on takes effect at the next session launch.** An agent carries the measurement
-environment it was given when its session started, and a running process's environment cannot
-be changed from outside. Agents already up when you flip the toggle keep running without it —
-restart them with `af down <agent>` then `af up <agent>` to pick it up. The same is true in
-reverse: turning it off stops new sessions from recording, but a session already running keeps
-going until it is restarted.
+**The toggle reaches the backend's measurements at the next session launch.** An agent carries the
+measurement environment it was given when its session started, and a running process's environment
+cannot be changed from outside. Agents already up when you flip the toggle keep exporting as they
+were — restart them with `af down <agent>` then `af up <agent>` to change that, in either direction.
+Local records do not wait: `af` reads the toggle on every command, so step timings and cost figures
+follow it from the next `af` command, and cost figures need no session restart.
 
-**Which run an agent's costs are filed under is also fixed when its session starts.** So if one
-agent begins a second piece of work without its session being restarted, that second run's token
-costs are still filed under the first one, and the second run looks free. The normal flow does not
+**Which run an agent's backend costs are filed under is also fixed when its session starts.** So if
+one agent begins a second piece of work without its session being restarted, the backend files that
+second run's token costs under the first one, and the second run looks free on the dashboard. The normal flow does not
 hit this — starting work with `af sling` and then `af handoff` gives the agent a fresh session,
 which files it correctly. It is worth knowing if you ever start a second run by hand in a session
 that is already up: restart the agent first, and the numbers will land where you expect.
@@ -146,24 +150,23 @@ URL `http://127.0.0.1:<HOSTPORT>/`. Click **Telemetry** in the console's navigat
 this factory's telemetry over the connection the console already has, so there is nothing extra to
 forward or tunnel.
 
-**What the three panes show.** *Step timings* is the same per-step duration table
-`af telemetry report` prints, read from the records `af` writes locally. *Token usage* is what
-`af telemetry usage` returns from the backend, broken down by agent, model, and step **when the
-backend holds the per-request records that breakdown is built from** — see the note below, because
-on a factory where it does not, the pane says so rather than showing an empty table. *Session
-metrics* is an instant reading of the current counters — it does not honour the time-window control
-above it, and the panel says so on screen.
+**Five filters, four panes, all from local records.** The filters are **Agent**,
+**Formula instance** (one formula run), **Model**, **Step**, and a time range set by **From** and
+**To** or by one of the preset buttons. The four panes — **Step timings**, **Breakdowns**, **Token usage** and
+**Session metrics** — read the `af telemetry report` payload for those filters, so the panes and the
+command never disagree. The banner above them still asks the backend about its own health (see
+below). With an `af` older than the console, the model, step and time-range filters are turned off,
+and the panes say that this `af` reports no cost.
 
-**The per-step token breakdown is not available on this backend, and the pane checks before it
-asks.** It would join the step windows `af` records against the per-request records Claude Code
-sends, but every real capture taken against the pinned backend — kept in
-`internal/telemetry/testdata/openobserve-v1.1.2/` and `internal/telemetry/testdata/recorded-real/`
-— shows the columns that join needs are not carried under any name the schema has. Rather than send
-a query the schema pre-flight already knows will fail, the pane checks the backend's own schema
-first and reports `query_failed` with the gap named in its own words — never the backend's raw
-error text. Whole-run totals and the session counters are unaffected. If your Token usage pane
-reports a failed query, that is the state you are in; it is a known, permanent gap and not a fault
-in your factory or in the console.
+**The per-step breakdown is local.** Each step's tokens and dollars are settled from the transcripts
+on this host, and cover the step's own session, its sub-agents, the nested sessions it started, and
+the graders that judged it; the **Breakdowns** pane shows the same figures by agent, model, formula
+run and step. What the figures leave out is listed under *Reading the data into a decision* below.
+The backend still has no per-step breakdown: every real capture taken against the pinned backend —
+kept in `internal/telemetry/testdata/openobserve-v1.1.2/` and
+`internal/telemetry/testdata/recorded-real/` — shows the columns that join needs are not carried
+under any name the schema has, so `af telemetry usage` still answers `query_failed` for its per-step
+token columns, and the panes do not ask it.
 
 **The banner stack tells you what to fix, one line per problem.** The panel checks three things in a
 fixed order — whether telemetry is installed, whether recording is on, and whether the backend
@@ -186,53 +189,104 @@ taken" rather than a green verdict, because a check that never ran is not a chec
 whose every record is corrupt reports zero rows *with* a non-zero error count, so it can never be
 mistaken for "no records yet".
 
-**The Token usage and Session metrics panes speak for themselves**, and what they say is not the
-banner lines above. The banner describes this factory's setup; these describe what happened to the
-one query the pane asked for. Each is a sentence in the pane where the table would be, so the pane
-is never blank and never shows an empty table in place of an explanation.
+**Each pane says why it is empty.** When a pane has nothing to show, a sentence takes the table's
+place, so the pane is never blank. The backend's states — unreachable, a rejected credential and the
+rest — appear only in the banner above.
 
 | What the pane says | What it means | Next step it gives you |
 |---|---|---|
-| No telemetry endpoint is configured, so nothing was queried | There is no address to ask, so no query was sent. The pane is empty because nothing was measured, not because the answer was zero | Run `quickstart.sh` with telemetry, or create `.agentfactory/telemetry.json` |
-| The backend did not answer the query | The address was asked and nothing came back — usually the backend died | For the bundled backend on this machine: `af up` (cold start) or the next watchdog tick (~30s) relaunches it automatically when the recording gate is on. Still down after that? Start a login shell (`bash -l`) as a manual fallback, or `tmux attach -t telemetry` if it is alive but unresponsive. If `endpoint` is your own stack, nothing here restarts it — check that the address is up and reachable from this machine |
-| The backend was reachable but the credential was rejected | The address is right and the password is not | Check `.agentfactory/secrets/telemetry.root`, or re-run the quickstart credential step |
-| The query reached the backend and failed (`query_failed`) | For the Token usage pane, this is almost always the known per-step gap: a schema pre-flight checked before sending the query and found the columns it needs are not on this backend. For other queries the text in brackets is the backend's own answer | If the pane names the missing-column gap, use the whole-run totals and the bundled dashboards for anything finer. Otherwise, read the bracketed cause |
-| The query did not complete | Any other reason the query produced no answer | Run `af telemetry usage` from a shell: it prints the same payload as JSON, and its `state` field carries this verdict with any cause the backend gave |
-| No session metric returned a value, though every one was queried | The pane no longer leaves this ambiguous: it asks the backend's series API whether each silent metric has ever existed. **Idle — history exists**: the factory really was idle at this instant. **Never recorded here, or the names have moved**: no series has ever existed under that name — Claude Code may have renamed it | For "idle — history exists," nothing to do — query a wider window or wait for activity. For "never recorded... names have moved," the query needs updating |
+| The console could not read the step timings | The report request failed; the cause follows the colon. **Breakdowns**, **Token usage** and **Session metrics** say the same with their own name | Run `af telemetry report --json` in a shell for the same payload and the full error |
+| The console could not read this factory's telemetry | `af` answered with an error, usually that the factory root could not be resolved | Run `af root` where the console runs |
+| No step records yet | Nothing has been recorded on this factory | `af telemetry on`, then run a formula |
+| No step records match the filters you applied | The filters leave no step | Clear a filter or widen the time range |
+| No step closed in the selected range | **Session metrics** counts closed steps, and none closed in the range | Widen the time range |
+| Every step in this range was recorded before the upgrade; figures are exact from | These steps closed before this release recorded cost, so they read `before_upgrade` | Nothing to do; steps closed after the upgrade have figures |
+| This read was cut short by its time or size budget; the figures below cover part of the records. | The read ran out of time, or the records are more than one read holds (it reads the newest 128 MiB), so the figures shown are part of the total, not all of it | Narrow to one agent, or read again |
+| this af reports no cost | The `af` on this machine is older than the console | Upgrade `af`: `make install`, or re-run `quickstart.sh` |
 
 **The six bundled dashboards live in the backend, not in the console.** The console panel is the
 supported way to read this data from a browser on your host machine; the dashboards remain available
 inside the container at `127.0.0.1:5080`, as described above.
 
-**A rebuilt console does not replace one that is already running.** `make build-webui` writes a new
-binary, but starting it finds the healthy address the previous one published, reports that the web
-UI is already running, and exits without serving. Your browser keeps loading the **old build** — so
-a panel added by an update is simply absent, with nothing anywhere to explain why.
+**An upgrade replaces a running console of an older build.** `make install` and a `quickstart.sh`
+re-run — and with it `af install --agents`, `af plugin install`, and the console's generate job once
+the job ends — replace a console that runs an older build of the same executable at the same
+address, so the new build comes up there. A console is not replaced when it was started from another
+binary (a `./webui` you built with `make build-webui` and ran by hand, say), when it is bound to an
+address other than loopback, or while a generate job runs in it: starting the new one finds the
+address already served and exits. A `quickstart.sh` re-run waits for that job to end and then
+replaces the console; after a `make install` the old build keeps serving until the next upgrade
+or until you restart it. The running console names itself in `.runtime/webui_server.json` at your
+factory root, which records the address it is serving on and the **process id** that owns it. There
+is no `af` verb that stops it: end that process yourself, then start the console again and it will
+be the new build that comes up. A console bound to a non-loopback address has to be restarted by
+hand once after each upgrade.
 
-The running console names itself in `.runtime/webui_server.json` at your factory root, which records
-the address it is serving on and the **process id** that owns it. There is no `af` verb that stops
-it: end that process yourself, then start the console again and it will be the new build that comes
-up.
+A browser tab opened before the first upgrade needs one reload: it runs the old page, which the new
+console refuses, and its telemetry panes say so with "This page is from an earlier build of the
+console. Reload the page." Tabs opened after that reload themselves once after a later upgrade, at
+your next action, and wait while you have unsaved input.
 
 ### Reading the data into a decision
 
-`af telemetry report` prints how long each step took, from records `af` writes locally. It
-works with no dashboard installed and it keeps working after `af telemetry off` — records
-already on disk stay readable:
+`af telemetry report` prints how long each step took and what it cost, from records `af` writes
+locally and the transcripts on this host. It works with no dashboard installed and it keeps working
+after `af telemetry off` — records already on disk stay readable:
 
 ```
-AGENT   STEP        STATUS  DURATION  STARTED               MODEL     VERB_MS
-manager plan        closed  4m12s     2026-07-23T09:14:02Z  opus-4-8  38
-Latency only in this table. Token figures are on --json (out_tokens, think_tokens_est, peak_ctx_tokens); billed cost lives in the backend (af telemetry usage).
+AGENT    STEP       STATUS  DURATION  STARTED               MODEL            VERB_MS  CTX_START  CTX_END  CTX_PCT  DELTA  BOUND  OCCUPANCY     CONSUMPTION   NOTES  COST   IN    OUT   CACHE_READ  CACHE_WRITE  USD
+manager  Step plan  closed  4m12s     2026-07-23T09:14:02Z  claude-opus-5-5  38       -          -        -        -      -      unmeasurable  unmeasurable  -      exact  1200  3400  52000       6100         $0.113700
+
+Totals
+total agent manager in=1200 out=3400 cache_read=52000 cache_write=6100 usd=$0.113700
+total model claude-opus-5-5 in=1200 out=3400 cache_read=52000 cache_write=6100 usd=$0.113700
+total run af-4e894132 in=1200 out=3400 cache_read=52000 cache_write=6100 usd=$0.113700
+
+COST is each step's cost state; IN, OUT, CACHE_READ and CACHE_WRITE are its tokens and USD their list-price dollars at the rates as of <date> (no rate or partial where a request could not be priced). The backend's own figures come from af telemetry usage.
 ```
 
-Narrow it with `--agent NAME` or `--instance ID`, and use `--export` to push the local backlog
-to the dashboard before rendering.
+`COST` is `exact` once a step is settled, `settling` while its grading can still arrive and `open`
+while it runs; the other states mark a figure that is not whole, and the list below says why. The
+totals block sums the rows by agent, model and formula run.
 
-`af telemetry report --json` carries more than the table does: what each step's context window held
-at open and close, what it cost, and what it generated (`out_tokens`, `think_tokens_est`, the derived
-`thinking_share`, `peak_ctx_tokens`, `subagent_tokens`). Anything nobody measured is an explicit
-`null`, never a `0`.
+Narrow it with `--agent NAME`, `--instance ID`, `--model MODEL`, `--step <formula>/<step label>` (or
+a run-line name), and `--since` / `--until`, two RFC 3339 instants (at or after, and before). Use
+`--export` to push the local backlog to the dashboard before rendering.
+`af telemetry report --json --instance ID --requests` prints one row per request of that run,
+computed from its transcripts while they still exist.
+
+With `--json`, each row has a `cost` object — its `state`, `reason`, `total` and
+`parts` (own work, sub-agents, nested sessions and grading) — and the payload adds `run_lines`,
+`breakdowns` (by agent, model, run and step), `totals`, `rates` and `coverage`. Each row also keeps
+the at-close figures the decisions read: what the step's context window held at open and close,
+`cum_tokens_delta`, and what it generated (`out_tokens`, `think_tokens_est`, the derived
+`thinking_share`, `peak_ctx_tokens`, `subagent_tokens`). A figure nobody measured is `-` in the table
+and an explicit `null` in `--json`, never a `0`, and a `usd` is `null` whenever any request in it
+could not be priced, never a smaller sum.
+
+**What the figures leave out.** The cost figures count the requests the transcripts on this host
+record, and nothing else:
+
+- Requests the host makes without writing a transcript record are not counted.
+- Per-request tool charges (a web search, say) are not priced: the dollars price tokens only.
+- The part of a step that ran before recording was turned on is not counted; that step reads
+  `partial`, with the reason `opened_before_recording`.
+- A headless session that no agent's `af` command launched — a `claude -p` you run yourself — belongs
+  to no agent and is not counted.
+- Sessions running no formula belong to no step and no run.
+- A nested session is tied to its step by evidence in the transcripts, and one whose evidence ties it
+  equally to more than one agent's run is counted once, on the unattributed line (`unattributed` in
+  `--json`, and in the console's **Token usage** pane), not in any step; `af telemetry status` counts
+  such a line while it has no figure.
+- A scope nobody settled before the host deleted its transcripts has no figure (`transcript_expired`).
+- A scope whose records were still incomplete at the force horizon, the time limit after its step
+  closed, is committed as `unverified`.
+- Dollars are list-price equivalents, not your bill: a request made through a gateway shows
+  `no rate`, and the rates are those as of the date the table footer and `rates.as_of` print.
+- A scope in a transcript larger than 16 MiB is settled by `af done`, `af improvement complete` or a
+  read (`af telemetry report`, the console), never by the watchdog tick.
+- Step and cost records are kept 13 months by age, unless one agent's records pass 250 MiB first,
+  when the oldest go (see *Is this run normal?*).
 
 ### Is this run normal?
 
@@ -260,11 +314,12 @@ compares against moves as the factory learns — a stored verdict would go on as
 against a band that no longer exists. `--json` gives the same content machine-readably, and
 `--agent` / `--instance` narrow it the same way `report` does.
 
-**Per-run token figures are local; billed usage comes from the backend.** `af` records what each
-step's window held and what it generated (see `report` above), and the backend never returns those —
-`af telemetry usage` answers `query_failed` for the per-step token columns because its logs stream
-does not carry them. What the backend does hold is billed usage and session counts, which nothing on
-disk knows. To read those without opening a dashboard, ask it directly:
+**Dollars are list-price equivalents computed locally.** `af telemetry report` prices each step's
+tokens with the rates compiled into `af`, as of the date its table footer and `--json`'s `rates.as_of`
+print: what the tokens would cost at the provider's published prices, not your bill. A request the
+rates cannot price shows `no rate` (a request made through a gateway always does), never `$0`.
+`af telemetry usage` gives the backend's own figures — billed usage and session counts as Claude Code
+exports them — without opening a dashboard:
 
 ```
 af telemetry usage
@@ -282,27 +337,51 @@ Each `--json` metric row carries an allowlisted `labels` map, and one of its key
 Claude Code exports each interval as its own series, so one run can answer with two rows that
 differ only in `start_time`.
 
-**The decision loop.** Open **Tokens per agent, model and step** and **Cost per agent and
-model**, find the agent-and-model pairing that spends a lot for what it produces, then change
-**that agent's** profile in `.agentfactory/models.json`. That is the whole loop.
+**The decision loop.** Open the console's **Breakdowns** pane, or run `af telemetry report` (its
+totals block sums by agent, model and run, and `--json`'s `breakdowns` also by step), find the
+agent-and-model pairing that spends a lot for what it produces, then change **that agent's** profile
+in `.agentfactory/models.json`. That is the whole loop.
 **There is no per-step model setting** — the model is chosen per agent, so a slow expensive
 step is fixed by re-profiling the agent that runs it, or by changing the formula. What a profile can
 say about the *tiers* an agent's sub-agents reach for is in [Model profiles and
 classes](USING_MODELS.md#model-profiles-and-classes).
 
-**The local table is bounded by rotation.** `af` keeps the current record file plus exactly one
-previous generation per agent, so on a busy factory the oldest formula runs eventually fall out
-of `af telemetry report` even though they already reached the dashboard. Anything dropped is
-counted and printed in the report — the loss is never silent.
+**Records are kept for 13 months, under a size guard.** `af` deletes a generation of step or cost
+records only after a rotation, and only once it is more than 13 months old by the age of its newest
+record. If
+one agent's records pass 250 MiB, the oldest generation goes first, whatever its age. Every deletion
+is counted: `af telemetry status` prints the counts per agent while recording is on, and
+`af telemetry report --json` carries them in `coverage.retention`. The report's own loss line counts
+the step records the size guard dropped — the loss is never silent.
 
-**What each step has historically cost outlives those records.** Alongside the raw records, `af`
+**What each step has historically needed outlives those records.** Alongside the raw records, `af`
 keeps a small per-formula summary — how much context each step of each formula has needed, per
 model — under `.agentfactory/telemetry/digest/`. It is updated when a step closes and it is a
 **cache, never the truth**: deleting it is always safe, and `af telemetry rebuild` reconstructs it
 from whatever records remain. Because the summary is what survives after the records rotate away,
 rebuilding *in place* keeps figures whose raw records are gone; delete the directory first if what
-you want is a rebuild from only what the store can still prove. Nothing reads this summary yet — it
-is being accumulated for a later release.
+you want is a rebuild from only what the store can still prove. Admission, the effort chosen at
+launch, `af telemetry band` and `af telemetry compare` read this summary. Its figures are taken at
+step close, so they are not the cost figures `af telemetry report` prints.
+
+### After an install or upgrade
+
+Cost figures need nothing after an install and no session restart: they come from records `af`
+writes on each command and from the host's transcripts, so they start with the first step that closes
+after the upgrade, in sessions launched before it too. Steps closed before the upgrade read
+`before_upgrade` and have no figure, and the console says how many it leaves out. What else an upgrade
+changes:
+
+- Recording: `af install --agents` and the console's generate job switch recording on (see the top of
+  this section), and a bare `af up` re-applies `startup.json`'s `telemetry` value.
+- The console: an upgrade replaces a running console of an older build of the same executable on
+  loopback, but not while a generate job runs in it; a console bound to a non-loopback address is
+  restarted by hand once after each upgrade, and a tab opened before the first upgrade needs one
+  reload (see *Reading telemetry from the console*).
+- Decisions: at `af prime` and at launch, a decision that reads the learned summary waits a few
+  seconds at most while another agent is closing a step of the same formula, so that it reads what
+  the close adds; when the wait runs out it proceeds as if there were no learned data, never on a
+  stale figure.
 
 ### Privacy
 
@@ -310,6 +389,7 @@ is being accumulated for a later release.
 |------------------|------------------------|---------|---------------|
 | `af`'s own step records — step names, timings, IDs, agent and model names | No | On when telemetry is on | Local file, and forwarded to the backend |
 | Token counts and model names, per request | No | On when telemetry is on | Backend |
+| `af`'s cost records — token and request counts and model names per step, and the settle records behind them | No | On when telemetry is on | Local file only (`.agentfactory/telemetry/cost/`), never exported |
 | Session, cost and lines-changed counters | No | On when telemetry is on | Backend |
 | Your prompts, the assistant's replies, tool inputs and tool results | Yes | **Off** — `af` never turns these on | Nowhere |
 | Error text returned by the model provider | Possibly | On, and covered by no content switch | Backend |
@@ -335,6 +415,12 @@ titles, timings, model names — and step descriptions, formula variables and th
 dispatched task have no field to travel in. There is no redaction step, because there is
 nothing to redact.
 
+**Two fields name places, not content.** `session_start` and `step_end` records carry
+`transcript_dir`, a host path (under your home directory, so it holds your user name), and
+`endpoint`, the address the session sent its requests to. The step records are forwarded to the
+backend, but `transcript_dir` and `endpoint` stay out of the export only because the exporter sends
+an explicit attribute list that does not include them. The cost records are never exported.
+
 ### If it isn't working
 
 Start with `af telemetry status`, which answers the layers in order:
@@ -342,6 +428,9 @@ Start with `af telemetry status`, which answers the layers in order:
 ```
 telemetry: on
 step context: bound_tokens 200000 (per-step budget), handoff_pct 75 (cooperative boundary), recovery context_threshold_pct 85 (forceful recovery)
+cost: 0 scopes not yet final
+cost: no scope without a figure
+retention: no record retained
 config: .agentfactory/telemetry.json (endpoint http://127.0.0.1:5080/api/default, 1 configured headers)
 endpoint: step timings: reachable (HTTP 200)
 endpoint: token usage: reachable (HTTP 200)
@@ -352,8 +441,11 @@ Line one is the toggle. Line two is the context ladder, printed with each number
 reading one without the others cannot tell a measurement knob from an intervention knob:
 `bound_tokens` is the budget a step's token spend is *measured* against after the fact,
 `handoff_pct` is where a step *cooperatively* recycles its own session at the boundary, and
-recovery's `context_threshold_pct` is where the watchdog stops asking and acts. Line three is your
-settings — it names the address and counts the headers, never printing a header's name or value.
+recovery's `context_threshold_pct` is where the watchdog stops asking and acts. The two `cost:`
+lines count the scopes not yet settled and the scopes with no figure, by state and reason; the
+`retention:` line counts the records the age limit and the size guard deleted, per agent, and names
+the oldest record kept. The `config:` line is your settings — it names the address and counts the
+headers, never printing a header's name or value.
 The lines after it are the answer to "can anything I record actually arrive": `af` contacts each
 address it sends to and reports what came back. There are three because the timing of your formula
 steps and the token counts from your agents' own sessions travel to different addresses, and they
@@ -395,20 +487,24 @@ it for up to thirty seconds. Nothing else in `af` waits on the network; the chec
 empty so that asking the question cannot add to what you are measuring. Every other `af` command
 reads local files only.
 
-If line two says `config: none`, `af` is recording step timing locally and sending nothing; if it
-says `telemetry: off`, nothing is being recorded at all. See **Telemetry dashboard is empty**
+If the `config:` line says `config: none`, `af` is recording step timing and cost locally and
+sending nothing; if the first line says `telemetry: off`, nothing is being recorded at all. See **Telemetry dashboard is empty**
 under Troubleshooting for what to check next.
 
 ### Costs for non-Anthropic endpoints
 
 Token counts stay exact no matter which provider a model profile points at — they are counted
-by the same client that makes the call. **Dollar figures do not.** Where a request does not
-report its own cost, the figure is worked out from token counts using Anthropic pricing, so a
-profile redirected to another provider or to a local model produces a dollar number computed
-on the wrong basis. A model with no listed price shows an empty cost rather than a misleading
-zero. The price list is yours to edit — `.agentfactory/telemetry/views/pricing.json`, the one
-seeded file `quickstart.sh` never overwrites — then re-run `quickstart.sh` to republish the
-views. Treat tokens as the number to trust and dollars as a guide.
+by the same client that makes the call. **Dollar figures do not.** `af telemetry report` prices a
+request only when the rates compiled into `af` cover its model and endpoint; a request made through
+a gateway, or to a model or provider those rates do not list, shows `no rate` rather than a guessed
+number. The dashboard's dollars come from `pricing.json`, a different, older table: where a request
+does not report its own cost, the dashboard works the figure out from token counts using Anthropic
+pricing, so a profile redirected to another provider or to a local model produces a dashboard dollar
+number computed on the wrong basis. A model with no listed price shows an empty cost there rather
+than a misleading zero. That price list is yours to edit —
+`.agentfactory/telemetry/views/pricing.json`, the one seeded file `quickstart.sh` never overwrites —
+then re-run `quickstart.sh` to republish the views. Treat tokens as the number to trust and dollars
+as a guide.
 
 ## Session statusline
 
@@ -417,10 +513,12 @@ pane — a compact readout of what the agent is doing and what it is costing. It
 fresh `af install --init` seeds it and provisions each agent's session to render it. Turning it on or
 off changes nothing about how agents work.
 
-**What it shows.** Two lines. The first is the identity/activity row — `model`, `dir`, `branch`,
-`diff`, `elapsed`; the second is the context/cost row — `context`, `session`, `daily`. Those eight
-elements are the default set, in that order, and they are also the *complete* set: every element the
-statusline knows how to render is rendered by default.
+**What it shows.** Two lines. The first begins with the name of the agent running in that pane,
+then the identity/activity row — `model`, `dir`, `branch`, `diff`, `elapsed`; the second is the
+context/cost row — `context`, `session`, `daily`. The agent name is not an element: it always leads
+the first line, and `statusline.json` cannot remove it. Those eight elements are the default set, in
+that order, and they are also the *complete* set: every element the statusline knows how to render
+is rendered by default. Factory alarms are not shown here; `af statusline status` lists them.
 
 | Element | Row | What you see | When it is dropped |
 |---|---|---|---|
@@ -467,13 +565,14 @@ echo '{"elements":["model","dir","branch","diff","elapsed","context","session","
 Send the whole document, not just the key you want to change: a document with no `"elements"` key is
 rejected rather than applied, so a misspelled key cannot silently blank every pane. Read the effective
 configuration back — defaults included — with `af config statusline get`; `get | set` is a round trip.
-`{"elements":[]}` is the explicit "render nothing".
+`{"elements":[]}` renders only the agent name; `af statusline off` stops the statusline entirely.
 
 ### Upgrading an existing factory
 
 `af install --init` re-provisions every configured agent to wire the statusline hook and seeds the
 gate. `af statusline status` lists any agent still on an older binary's settings; those self-heal on
-their next dispatch, or run `af install --init` again.
+their next dispatch, or run `af install --init` again. For what an upgrade changes about cost figures,
+recording and the console, see [After an install or upgrade](#after-an-install-or-upgrade).
 
 ### Reading the cost and token figures
 

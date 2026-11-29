@@ -243,3 +243,65 @@ print("hook ok")
 		t.Fatalf("hook behaviour under python3: %v\n%s", err, behaviour)
 	}
 }
+
+// LiteLLM 1.111.0 sends the block-array system prompt up as a `developer`-role input item, not a
+// system-role one (PR #798 review); the hook is still what folds it into Responses `instructions`.
+func TestNoDocSaysTheBlockArraySystemPromptGoesUpAsASystemRoleItem(t *testing.T) {
+	stale := regexp.MustCompile(`(?i)\bforwards\b[^.]*\bsystem-role item`)
+	uncomment := func(s string) string {
+		var lines []string
+		for _, line := range strings.Split(s, "\n") {
+			lines = append(lines, strings.TrimLeft(strings.TrimSpace(line), "# "))
+		}
+		return strings.Join(strings.Fields(strings.Join(lines, " ")), " ")
+	}
+	quickstart := quickstartScriptContent(t)
+	checkedInYaml := readRepoFile(t, ".agentfactory/litellm.codex-subscription.yaml")
+	for rel, content := range map[string]string{
+		"USING_LITELLM.md": readUsingLitellmDoc(t),
+		"quickstart.sh":    quickstart,
+		".agentfactory/litellm.codex-subscription.yaml": checkedInYaml,
+	} {
+		for _, m := range stale.FindAllString(uncomment(content), -1) {
+			t.Errorf("%s says LiteLLM forwards the block-array system prompt as a system-role item; 1.111.0 sends a developer-role item: %q", rel, m)
+		}
+	}
+
+	// The yaml's old reason never said "forwards", so the scan above cannot see it return.
+	commentAboveHook := func(yaml string) string {
+		lines := strings.Split(yaml, "\n")
+		for i, line := range lines {
+			if strings.TrimSpace(line) != "callbacks: af_codex_compat.proxy_handler_instance" {
+				continue
+			}
+			var comment []string
+			for j := i - 1; j >= 0 && strings.HasPrefix(strings.TrimSpace(lines[j]), "#"); j-- {
+				comment = append([]string{strings.TrimSpace(lines[j])}, comment...)
+			}
+			return strings.Join(comment, "\n")
+		}
+		return ""
+	}
+	for rel, yaml := range map[string]string{
+		"the subscription seed in quickstart.sh":        subscriptionSeedBlock(t, setupLitellmSource(t, findModuleRoot(t))),
+		".agentfactory/litellm.codex-subscription.yaml": checkedInYaml,
+	} {
+		if comment := commentAboveHook(yaml); !strings.Contains(comment, "`developer`") {
+			t.Errorf("%s: the comment on the callbacks line does not name the `developer` role LiteLLM sends unhooked:\n%s", rel, comment)
+		}
+	}
+
+	bullet := t17LitellmBullet(t, readUsingLitellmDoc(t), "- **`.agentfactory/af_codex_compat.py` is af's, not yours.**")
+	if !strings.Contains(bullet, "`developer`") {
+		t.Errorf("the manual's af_codex_compat.py bullet does not name the `developer` role LiteLLM sends unhooked:\n%s", bullet)
+	}
+	_, module, ok := strings.Cut(quickstart, "<< 'PYEOF'\n")
+	if !ok {
+		t.Fatal("quickstart.sh writes no PYEOF module")
+	}
+	_, docstring, _ := strings.Cut(module, `"""`)
+	docstring, _, _ = strings.Cut(docstring, `"""`)
+	if !strings.Contains(docstring, "`developer`") {
+		t.Errorf("the af_codex_compat docstring does not name the `developer` role LiteLLM sends unhooked:\n%s", docstring)
+	}
+}

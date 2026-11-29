@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -92,11 +94,323 @@ type telemetrySignalJSON struct {
 // telemetryReportJSON is the Report DTO. Its rows are projected from the raw step records rather
 // than from the table renderer's row type, whose every field is a pre-formatted display string —
 // a consumer needs durations it can compare, not durations it must re-parse.
+//
+// The #780 Phase 3 keys are always present like every other key of the
+// family: a list with nothing in it is [], a figure nobody has is null, never an absent key.
 type telemetryReportJSON struct {
-	V     int                      `json:"v"`
-	State string                   `json:"state"`
-	Rows  []telemetryReportRowJSON `json:"rows"`
-	Stats telemetryReadStatsJSON   `json:"stats"`
+	V            int                         `json:"v"`
+	State        string                      `json:"state"`
+	Rows         []telemetryReportRowJSON    `json:"rows"`
+	Stats        telemetryReadStatsJSON      `json:"stats"`
+	Definitions  telemetryDefinitionsJSON    `json:"definitions"`
+	Filters      telemetryFiltersJSON        `json:"filters"`
+	RunLines     []telemetryRunLineJSON      `json:"run_lines"`
+	Breakdowns   telemetryBreakdownsJSON     `json:"breakdowns"`
+	Unattributed []telemetryUnattributedJSON `json:"unattributed"`
+	Totals       telemetryCostJSON           `json:"totals"`
+	Rates        telemetryRatesJSON          `json:"rates"`
+	Coverage     telemetryCoverageJSON       `json:"coverage"`
+	Requests     []telemetryRequestJSON      `json:"requests"`
+}
+
+// The cost types are named, never inline: the contract-doc test reads the row struct's
+// tags up to its first closing brace, and an inline cost struct would put token columns there.
+
+// telemetryDefinitionsJSON is RL-107's fixed-key object; every value is a telemetryDefinition*
+// constant.
+type telemetryDefinitionsJSON struct {
+	Cost        string `json:"cost"`
+	AtClose     string `json:"at_close"`
+	StepLabel   string `json:"step_label"`
+	StepOptions string `json:"step_options"`
+	Requests    string `json:"requests"`
+}
+
+// telemetryFiltersJSON echoes the applied filter (an unset string is "", an unset instant
+// null) and the values a picker can offer.
+type telemetryFiltersJSON struct {
+	Agent    string                     `json:"agent"`
+	Instance string                     `json:"instance"`
+	Model    string                     `json:"model"`
+	Step     string                     `json:"step"`
+	Since    *string                    `json:"since"`
+	Until    *string                    `json:"until"`
+	Options  telemetryFilterOptionsJSON `json:"options"`
+}
+
+type telemetryFilterOptionsJSON struct {
+	Agents   []string                  `json:"agents"`
+	Models   []string                  `json:"models"`
+	Runs     []string                  `json:"runs"`
+	Steps    []telemetryStepOptionJSON `json:"steps"`
+	RunLines []string                  `json:"run_lines"`
+}
+
+// telemetryStepOptionJSON is "selected by label, shown by title, formula beside".
+type telemetryStepOptionJSON struct {
+	Value   string `json:"value"`
+	Formula string `json:"formula"`
+	Label   string `json:"label"`
+	Title   string `json:"title"`
+}
+
+// telemetryCostJSON is one cost object: a row's, a run line's, an unattributed line's and the
+// totals. Total is the nullable leaf; parts is [] whenever there is no figure.
+type telemetryCostJSON struct {
+	State     string                  `json:"state"`
+	Reason    *string                 `json:"reason"`
+	SettledAt *string                 `json:"settled_at"`
+	Total     *telemetryCostTotalJSON `json:"total"`
+	Parts     []telemetryCostPartJSON `json:"parts"`
+}
+
+// telemetryCostTotalJSON is cost.total. usd and every usd_by_class leaf are a six-place decimal
+// string or null: null whenever a cell did not price, never a partial sum.
+type telemetryCostTotalJSON struct {
+	InTokens         int64                   `json:"in_tokens"`
+	OutTokens        int64                   `json:"out_tokens"`
+	ThinkTokens      *int64                  `json:"think_tokens"`
+	CacheReadTokens  int64                   `json:"cache_read_tokens"`
+	CacheWriteTokens int64                   `json:"cache_write_tokens"`
+	Requests         int64                   `json:"requests"`
+	USD              *string                 `json:"usd"`
+	RateState        string                  `json:"rate_state"`
+	AfterAsOf        bool                    `json:"after_as_of"`
+	ViaGateway       bool                    `json:"via_gateway"`
+	USDByClass       telemetryUSDByClassJSON `json:"usd_by_class"`
+}
+
+// telemetryUSDByClassJSON is RL-96's per-class dollars, each rounded once from its exact sum.
+type telemetryUSDByClassJSON struct {
+	In           *string `json:"in"`
+	Out          *string `json:"out"`
+	CacheRead    *string `json:"cache_read"`
+	CacheWrite5m *string `json:"cache_write_5m"`
+	CacheWrite1h *string `json:"cache_write_1h"`
+}
+
+// telemetryCostPartJSON is one cost.parts[] entry: one part under one reported model.
+type telemetryCostPartJSON struct {
+	Part               string `json:"part"`
+	ReportedModel      string `json:"reported_model"`
+	InTokens           int64  `json:"in_tokens"`
+	OutTokens          int64  `json:"out_tokens"`
+	ThinkTokens        *int64 `json:"think_tokens"`
+	CacheReadTokens    int64  `json:"cache_read_tokens"`
+	CacheWriteTokens   int64  `json:"cache_write_tokens"`
+	CacheWrite1hTokens int64  `json:"cache_write_1h_tokens"`
+	Requests           int64  `json:"requests"`
+	// Transcripts is the contributing files; a grading part counts grader runs in it
+	// (DD:235). It is null when one session's sub-agent or nested cells, or one scope's grading
+	// cells, are several cells of one part, which may hold the same file.
+	Transcripts *int64  `json:"transcripts"`
+	ActiveMS    int64   `json:"active_ms"`
+	USD         *string `json:"usd"`
+	RateState   string  `json:"rate_state"`
+	ViaGateway  bool    `json:"via_gateway"`
+}
+
+// telemetryCostFigureJSON is the figure every breakdown entry and models[] entry carries: tokens
+// by class, requests, dollars and how they priced.
+type telemetryCostFigureJSON struct {
+	InTokens         int64   `json:"in_tokens"`
+	OutTokens        int64   `json:"out_tokens"`
+	ThinkTokens      *int64  `json:"think_tokens"`
+	CacheReadTokens  int64   `json:"cache_read_tokens"`
+	CacheWriteTokens int64   `json:"cache_write_tokens"`
+	Requests         int64   `json:"requests"`
+	USD              *string `json:"usd"`
+	RateState        string  `json:"rate_state"`
+	ViaGateway       bool    `json:"via_gateway"`
+}
+
+type telemetryModelFigureJSON struct {
+	ReportedModel string `json:"reported_model"`
+	telemetryCostFigureJSON
+}
+
+// telemetryBreakdownsJSON is DD:538's four lists, each sorted by its key.
+type telemetryBreakdownsJSON struct {
+	ByAgent []telemetryByAgentJSON `json:"by_agent"`
+	ByModel []telemetryByModelJSON `json:"by_model"`
+	ByRun   []telemetryByRunJSON   `json:"by_run"`
+	ByStep  []telemetryByStepJSON  `json:"by_step"`
+}
+
+type telemetryByAgentJSON struct {
+	Agent string `json:"agent"`
+	telemetryCostFigureJSON
+	PaneSessions   int `json:"pane_sessions"`
+	NestedSessions int `json:"nested_sessions"`
+	// GraderRuns sums each scope's grader runs. It is null when one scope's grading spans more than
+	// one cell: grading cells carry no session id, so runs split over cells of one scope cannot be
+	// told apart and a sum would guess (C-5).
+	GraderRuns *int64                     `json:"grader_runs"`
+	ActiveMS   int64                      `json:"active_ms"`
+	Models     []telemetryModelFigureJSON `json:"models"`
+}
+
+type telemetryByModelJSON struct {
+	ReportedModel string `json:"reported_model"`
+	telemetryCostFigureJSON
+	ActiveMS int64 `json:"active_ms"`
+}
+
+// telemetryByRunJSON is one run: its figure, the session counts a pane shows, its steps'
+// sum, each run line's figure and its grading counted once.
+type telemetryByRunJSON struct {
+	InstanceID string `json:"instance_id"`
+	Agent      string `json:"agent"`
+	telemetryCostFigureJSON
+	PaneSessions   int `json:"pane_sessions"`
+	NestedSessions int `json:"nested_sessions"`
+	// GraderRuns: as telemetryByAgentJSON's.
+	GraderRuns *int64                       `json:"grader_runs"`
+	ActiveMS   int64                        `json:"active_ms"`
+	Models     []telemetryModelFigureJSON   `json:"models"`
+	Steps      telemetryCostFigureJSON      `json:"steps"`
+	Lines      []telemetryRunLineFigureJSON `json:"lines"`
+	Grading    telemetryCostFigureJSON      `json:"grading"`
+}
+
+type telemetryRunLineFigureJSON struct {
+	Scope string `json:"scope"`
+	telemetryCostFigureJSON
+}
+
+// telemetryByStepJSON is one formula step over its closed rows; duration_ms is from the stamps
+// (OD-2), count the closes that had a start.
+type telemetryByStepJSON struct {
+	Formula   string `json:"formula"`
+	StepLabel string `json:"step_label"`
+	telemetryCostFigureJSON
+	DurationMS int64 `json:"duration_ms"`
+	Count      int   `json:"count"`
+}
+
+// telemetryRunLineJSON is one run line of one run (every derived run-line scope, owed or not).
+type telemetryRunLineJSON struct {
+	Agent      string            `json:"agent"`
+	InstanceID string            `json:"instance_id"`
+	Scope      string            `json:"scope"`
+	Cost       telemetryCostJSON `json:"cost"`
+}
+
+// telemetryUnattributedJSON is one worktree's tied sessions no run could claim.
+type telemetryUnattributedJSON struct {
+	Worktree string            `json:"worktree"`
+	Cost     telemetryCostJSON `json:"cost"`
+}
+
+type telemetryRatesJSON struct {
+	AsOf         string   `json:"as_of"`
+	NoRateModels []string `json:"no_rate_models"`
+}
+
+// telemetryCoverageJSON is what this read could and could not account for. read_finished
+// is false only when the read overran its bound, which is how a reader tells an
+// unfinished read from lost records.
+type telemetryCoverageJSON struct {
+	ScopesByState                telemetryScopesByStateJSON    `json:"scopes_by_state"`
+	PendingScopes                int                           `json:"pending_scopes"`
+	OldestPendingAgeMS           *int64                        `json:"oldest_pending_age_ms"`
+	NoFigureByReason             telemetryNoFigureByReasonJSON `json:"no_figure_by_reason"`
+	OldestRetainedTS             *string                       `json:"oldest_retained_ts"`
+	BeforeUpgradeSteps           int                           `json:"before_upgrade_steps"`
+	UnclosedStepsInContinuedRuns int                           `json:"unclosed_steps_in_continued_runs"`
+	RecordingOffIntervals        int                           `json:"recording_off_intervals"`
+	// HeadlessUnattributedSessions and OneSidedSessions sum what each matched commit records of the
+	// sessions its settle saw and no part counts. Either is null when a matched commit does not
+	// record it (written before the counts, or unknown to its settle): a sum missing a member would
+	// read as fewer seen (C-5). A headless session no run of the agent was in progress for belongs
+	// to no scope and is in neither.
+	HeadlessUnattributedSessions *int `json:"headless_unattributed_sessions"`
+	OneSidedSessions             *int `json:"one_sided_sessions"`
+	UnrecognisedIDs              int  `json:"unrecognised_ids"`
+	CellsWithoutEndpoint         int  `json:"cells_without_endpoint"`
+	NotComputedScopes            int  `json:"not_computed_scopes"`
+	// OverCapScopes is null when a scope still owed went unread, so whether its transcripts are
+	// over the tick's cap is not known.
+	OverCapScopes     *int                     `json:"over_cap_scopes"`
+	SupersededCommits int                      `json:"superseded_commits"`
+	RosterRead        bool                     `json:"roster_read"`
+	ReadFinished      bool                     `json:"read_finished"`
+	Retention         []telemetryRetentionJSON `json:"retention"`
+}
+
+type telemetryScopesByStateJSON struct {
+	Exact         int `json:"exact"`
+	Settling      int `json:"settling"`
+	Open          int `json:"open"`
+	BeforeUpgrade int `json:"before_upgrade"`
+	Partial       int `json:"partial"`
+	Unverified    int `json:"unverified"`
+	Unmeasured    int `json:"unmeasured"`
+}
+
+// telemetryNoFigureByReasonJSON counts the scopes with no figure by RL-13's seven reasons.
+type telemetryNoFigureByReasonJSON struct {
+	TranscriptExpired     int `json:"transcript_expired"`
+	NoOpening             int `json:"no_opening"`
+	OpenedBeforeRecording int `json:"opened_before_recording"`
+	UnverifiedShape       int `json:"unverified_shape"`
+	ForcedHorizon         int `json:"forced_horizon"`
+	TranscriptNotFound    int `json:"transcript_not_found"`
+	HistoryExpired        int `json:"history_expired"`
+}
+
+// telemetryRetentionJSON is one agent's retention record as RL-110 reports it: the step
+// file's figures carry the unexported count, the cost file's do not.
+type telemetryRetentionJSON struct {
+	Agent                string                      `json:"agent"`
+	Steps                telemetryRetentionStepsJSON `json:"steps"`
+	Cost                 telemetryRetentionCostJSON  `json:"cost"`
+	HistoryExpiredScopes int                         `json:"history_expired_scopes"`
+}
+
+type telemetryRetentionStepsJSON struct {
+	DeletedByAgeRecords      int     `json:"deleted_by_age_records"`
+	DeletedByGuardRecords    int     `json:"deleted_by_guard_records"`
+	GuardHits                int     `json:"guard_hits"`
+	DeletedUnexportedRecords int     `json:"deleted_unexported_records"`
+	OldestRetainedTS         *string `json:"oldest_retained_ts"`
+}
+
+type telemetryRetentionCostJSON struct {
+	DeletedByAgeRecords   int     `json:"deleted_by_age_records"`
+	DeletedByGuardRecords int     `json:"deleted_by_guard_records"`
+	GuardHits             int     `json:"guard_hits"`
+	OldestRetainedTS      *string `json:"oldest_retained_ts"`
+}
+
+// telemetryRequestJSON is one --requests row: one request of one instance, priced on
+// its own under the rate key it carries, with its transcript's base name and none of its text.
+type telemetryRequestJSON struct {
+	MessageID          string  `json:"message_id"`
+	Transcript         string  `json:"transcript"`
+	SessionID          string  `json:"session_id"`
+	SubagentID         string  `json:"subagent_id"`
+	Scope              string  `json:"scope"`
+	Step               string  `json:"step"`
+	Part               string  `json:"part"`
+	ReportedModel      string  `json:"reported_model"`
+	TS                 string  `json:"ts"`
+	InTokens           int64   `json:"in_tokens"`
+	OutTokens          int64   `json:"out_tokens"`
+	ThinkTokens        *int64  `json:"think_tokens"`
+	CacheReadTokens    int64   `json:"cache_read_tokens"`
+	CacheWriteTokens   int64   `json:"cache_write_tokens"`
+	CacheWrite1hTokens int64   `json:"cache_write_1h_tokens"`
+	ActiveMS           int64   `json:"active_ms"`
+	USD                *string `json:"usd"`
+	RateState          string  `json:"rate_state"`
+	Speed              string  `json:"speed"`
+	ServiceTier        string  `json:"service_tier"`
+	InferenceGeo       string  `json:"inference_geo"`
+	CtxBand            string  `json:"ctx_band"`
+	Credited           int     `json:"credited"`
+	Endpoint           string  `json:"endpoint"`
+	RateDay            string  `json:"rate_day"`
 }
 
 type telemetryReportRowJSON struct {
@@ -106,6 +420,10 @@ type telemetryReportRowJSON struct {
 	// skipped and gate-waiting. It marks a step whose start was recorded and whose end was not —
 	// the row an operator most needs to see — so do not "correct" it against the event constants.
 	Status string `json:"status"`
+	// legacyStatus is Status as the pairing loop derived it, before ended replaced it. Not
+	// emitted: af improvement complete counts INTERRUPTED rows by it, so its output is unchanged
+	// apart from the additive keys.
+	legacyStatus string
 	// Elapsed-so-far for an open step, the recorded duration for a closed one.
 	DurationMS int `json:"duration_ms"`
 	// Empty rather than the table's "-" sentinel: a dash is a thing to print, not a thing to
@@ -115,7 +433,7 @@ type telemetryReportRowJSON struct {
 	VerbMS     int    `json:"verb_ms"`
 	InstanceID string `json:"instance_id"`
 
-	// #622 C6: what this step's context window held, what the step cost, and what it was judged
+	// #622 C6: what this step's context window held, what it spent by its close, and what it was judged
 	// against. Every figure is a POINTER, and none is omitempty — the two decisions are one
 	// decision. The family rule above bans omitempty so degradation stays a difference in VALUE,
 	// and a pointer is what lets that value be an explicit null. A plain int64 would spell "nobody
@@ -177,6 +495,21 @@ type telemetryReportRowJSON struct {
 	// row (only a close records it); Sessions is null where no closed window spanned the step.
 	RepeatReads *int64 `json:"repeat_reads"`
 	Sessions    *int64 `json:"sessions"`
+
+	// #780 Phase 3: what the row is, the stamps that bound it, and what it cost. Every
+	// string is null when absent. step_label is the one stamped at close, so an open row has none
+	// (RL-95). profile is model's value under an honest name: it is the profile the session was
+	// launched with, not a model any request reported; those are models, from the cost's cells.
+	Kind      string            `json:"kind"`
+	StepID    *string           `json:"step_id"`
+	StepLabel *string           `json:"step_label"`
+	StepTitle *string           `json:"step_title"`
+	Formula   *string           `json:"formula"`
+	StartTS   *string           `json:"start_ts"`
+	EndTS     *string           `json:"end_ts"`
+	Profile   *string           `json:"profile"`
+	Models    []string          `json:"models"`
+	Cost      telemetryCostJSON `json:"cost"`
 }
 
 type telemetryReadStatsJSON struct {
@@ -287,20 +620,36 @@ func telemetryStateVerdict(st telemetryStateJSON) string {
 	return telemetryStateOK
 }
 
-// telemetryReportDTO projects the local step records.
+// telemetryReportDTO is the builder af improvement complete reads (RL-81, its only caller; the
+// report verb calls telemetryReportDTOWithin with its own bound). RL-81 rules that verb's output
+// unchanged apart from the additive keys, and before this phase its read was the step records of
+// every agent, whole and with no bound. So this read has no deadline — no agent is ever cut from
+// the verdict's counts, which never read the payload's state — and it folds the records alone
+// (recordsOnly): no transcript is read inside the lifecycle verb, and a scope still owed reads
+// settling with no figure, as one the pass did not reach. The bound reportSelfBound exists
+// for the console's subprocess budget, which does not apply here.
 //
 // now is a parameter rather than a clock read, for the same reason the table renderer takes one:
 // an open step's duration is elapsed-so-far, and a producer that read the clock itself could not
-// be tested for determinism.
-func telemetryReportDTO(factoryRoot, agentFilter, instanceFilter string, now time.Time) (telemetryReportJSON, error) {
+// be tested for determinism. The read trigger is deliberately not here: this builder runs
+// inside af improvement complete, which is already a trigger.
+func telemetryReportDTO(factoryRoot string, f telemetryReportFilter, now time.Time) (telemetryReportJSON, error) {
+	return telemetryReportDTOWithin(factoryRoot, f, now, costNoDeadline, costFoldOpts{recordsOnly: true})
+}
+
+// costNoDeadline is a fold deadline no read reaches: the unbounded read of a caller with no budget.
+var costNoDeadline = time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// telemetryReportDTOWithin is the builder with the deadline the verb's self-bound set at verb
+// entry, so the trigger and the fold share one budget.
+func telemetryReportDTOWithin(factoryRoot string, f telemetryReportFilter, now, deadline time.Time, opts costFoldOpts) (telemetryReportJSON, error) {
 	out := telemetryReportJSON{V: telemetry.SchemaVersion}
 	out.Rows = make([]telemetryReportRowJSON, 0)
 
-	// Reused rather than re-derived: this is where an --agent value is validated before it
-	// becomes a path segment, and where the roster is sorted so two runs over the same data
-	// describe it in the same order. A second enumeration here would be a second, unguarded way
-	// to turn a name into a file path.
-	agents, err := telemetryReportAgents(factoryRoot, agentFilter)
+	// The fold enumerates the agents (RL-94: the roster and the record files together, with --agent
+	// validated before it becomes a path segment, through telemetryReportAgents) and reads each
+	// agent's records once; the legacy columns are paired from those same records.
+	rp, err := foldTelemetryReport(factoryRoot, f, now, deadline, opts)
 	if err != nil {
 		return out, err
 	}
@@ -309,19 +658,54 @@ func telemetryReportDTO(factoryRoot, agentFilter, instanceFilter string, now tim
 	// factory-wide and a per-agent re-read could observe the funnel log mid-rotation.
 	readCtx := newReportReadContext(factoryRoot)
 
-	var stats telemetry.ReadStats
-	for _, agent := range agents {
-		records, agentStats, readErr := telemetry.ReadEvents(config.TelemetryDir(factoryRoot),
-			telemetry.Filter{Agent: agent, InstanceID: instanceFilter})
-		if readErr != nil {
-			return out, fmt.Errorf("reading %s step records: %w", agent, readErr)
-		}
-		stats.Malformed += agentStats.Malformed
-		stats.Dropped += agentStats.Dropped
-		stats.DroppedUnexported += agentStats.DroppedUnexported
-		out.Rows = append(out.Rows, telemetryJSONRows(agent, records, now, readCtx)...)
-	}
+	// The rest of the payload reads the same fold and writes none of out.Rows, so it is built while
+	// the rows are; neither writes the fold.
+	filled := make(chan struct{})
+	go func() {
+		defer close(filled)
+		rp.fill(&out)
+	}()
 
+	// One agent's rows depend on its records alone, so the agents pair at once, and each row's cost
+	// is then rendered on its own; the rows keep the roster order the fold keeps.
+	type paired struct {
+		a       *costAgentFold
+		rows    []telemetryReportRowJSON
+		stepIDs []string
+	}
+	perAgent := make([]paired, len(rp.folds))
+	costParallel(len(rp.folds), func(ai int) {
+		a := rp.folds[ai]
+		rows, stepIDs := telemetryJSONRows(a.agent, rp.agentRecords(a), now, readCtx)
+		perAgent[ai] = paired{a, rows, stepIDs}
+	})
+	type at struct{ agent, row int }
+	var index []at
+	for ai, p := range perAgent {
+		for i := range p.rows {
+			index = append(index, at{ai, i})
+		}
+	}
+	keep := make([]bool, len(index))
+	costParallel(len(index), func(n int) {
+		p := perAgent[index[n].agent]
+		i := index[n].row
+		r, c, ok := rp.rowOf(p.a, p.rows[i].InstanceID, p.stepIDs[i])
+		if !ok {
+			return // a filter left it out
+		}
+		rp.decorateJSONRow(&p.rows[i], r, c)
+		keep[n] = true
+	})
+	out.Rows = make([]telemetryReportRowJSON, 0, len(index))
+	for n, x := range index {
+		if keep[n] {
+			out.Rows = append(out.Rows, perAgent[x.agent].rows[x.row])
+		}
+	}
+	<-filled
+
+	stats := rp.readStats()
 	out.Stats = telemetryReadStatsJSON{
 		Malformed:         stats.Malformed,
 		Dropped:           stats.Dropped,
@@ -329,12 +713,11 @@ func telemetryReportDTO(factoryRoot, agentFilter, instanceFilter string, now tim
 	}
 	// Accounted for independently of whether any rows survived. A log whose every line is corrupt
 	// produces no rows, and reporting that as a plain success would tell an operator "no records
-	// yet" about records that exist and cannot be read.
-	if stats.Malformed > 0 || stats.Dropped > 0 {
-		out.State = telemetryStateDegraded
-	} else {
-		out.State = telemetryStateOK
-	}
+	// yet" about records that exist and cannot be read. A read that overran its bound is degraded
+	// too, and coverage.read_finished is what tells it apart from lost records.
+	// An unreadable retention record is a record that exists and cannot be read: what retention
+	// deleted is unknown, and its zeros in coverage.retention would read as "nothing deleted".
+	out.State = rp.reportState()
 	return out, nil
 }
 
@@ -346,7 +729,9 @@ func telemetryReportDTO(factoryRoot, agentFilter, instanceFilter string, now tim
 // identical: an unfinished step becomes an open row with elapsed-so-far rather than being dropped,
 // a re-primed step does not become a second row, and a close whose start was never recorded is
 // shown with an unknown start rather than discarded.
-func telemetryJSONRows(agent string, records []telemetry.StepEvent, now time.Time, readCtx reportReadContext) []telemetryReportRowJSON {
+//
+// The second result is each row's step id, the other half of the key the fold joins its row by.
+func telemetryJSONRows(agent string, records []telemetry.StepEvent, now time.Time, readCtx reportReadContext) ([]telemetryReportRowJSON, []string) {
 	type key struct{ instance, step string }
 	index := map[key]int{}
 	rows := make([]telemetryReportRowJSON, 0, len(records))
@@ -355,7 +740,9 @@ func telemetryJSONRows(agent string, records []telemetry.StepEvent, now time.Tim
 	// and cum_tokens, and a row index carries neither.
 	pairs := make([]stepPair, 0, len(records))
 
-	for _, r := range records {
+	// A pair points into records rather than at a copy of each record.
+	for ri := range records {
+		r := &records[ri]
 		k := key{r.InstanceID, r.StepID}
 		switch r.Event {
 		case telemetry.EventStepStart:
@@ -367,7 +754,7 @@ func telemetryJSONRows(agent string, records []telemetry.StepEvent, now time.Tim
 			index[k] = len(rows)
 			rows = append(rows, telemetryReportRowJSON{
 				Agent:      agent,
-				Step:       telemetryStepLabel(r),
+				Step:       telemetryStepLabel(*r),
 				Status:     "open",
 				DurationMS: elapsedMSSinceRecord(r.TS, now),
 				Started:    startedRFC3339(r.TS),
@@ -375,7 +762,7 @@ func telemetryJSONRows(agent string, records []telemetry.StepEvent, now time.Tim
 				VerbMS:     r.VerbMS,
 				InstanceID: r.InstanceID,
 			})
-			pairs = append(pairs, stepPair{start: &r})
+			pairs = append(pairs, stepPair{start: r})
 		case telemetry.EventStepEnd:
 			i, seen := index[k]
 			if !seen {
@@ -385,7 +772,7 @@ func telemetryJSONRows(agent string, records []telemetry.StepEvent, now time.Tim
 				index[k] = i
 				rows = append(rows, telemetryReportRowJSON{
 					Agent:      agent,
-					Step:       telemetryStepLabel(r),
+					Step:       telemetryStepLabel(*r),
 					InstanceID: r.InstanceID,
 				})
 				pairs = append(pairs, stepPair{})
@@ -399,11 +786,14 @@ func telemetryJSONRows(agent string, records []telemetry.StepEvent, now time.Tim
 				rows[i].Model = r.Model
 			}
 			rows[i].VerbMS = r.VerbMS
-			pairs[i].end = &r
+			pairs[i].end = r
 		}
 	}
 
+	// One call over the agent: DeriveWindows is linear, so the per-instance split it once needed
+	// would only copy every record again.
 	spans := telemetry.SessionSpans(records)
+	stepIDs := make([]string, len(rows))
 	for i := range rows {
 		attachStepContextJSON(&rows[i], pairs[i], readCtx)
 		if pairs[i].end != nil {
@@ -415,12 +805,13 @@ func telemetryJSONRows(agent string, records []telemetry.StepEvent, now time.Tim
 		} else if pairs[i].start != nil {
 			stepID = pairs[i].start.StepID
 		}
+		stepIDs[i] = stepID
 		if n, ok := spans[telemetry.StepRunKey{InstanceID: rows[i].InstanceID, StepID: stepID}]; ok {
 			sessions := int64(n)
 			rows[i].Sessions = &sessions
 		}
 	}
-	return rows
+	return rows, stepIDs
 }
 
 // attachStepContextJSON projects the same derived facts the table renders, as comparable numbers.
@@ -491,19 +882,73 @@ func emitTelemetryStateJSON(factoryRoot string) error {
 	return emitTelemetryJSONDocument(telemetryStateDTO(factoryRoot))
 }
 
-// emitTelemetryReportJSON honours --agent and --instance, which are the two filters the console
-// relays. It deliberately does NOT honour --export: draining the backlog prints a line of its own
-// to stdout, which would put prose in front of the payload and produce output no parser accepts.
-// This is a read surface; the export verb remains available on the human path.
+// emitTelemetryReportJSON honours the report's filters and --requests. It deliberately does NOT
+// honour --export: draining the backlog prints a line of its own to stdout, which would put prose
+// in front of the payload and produce output no parser accepts. This is a read surface; the
+// export verb remains available on the human path.
+//
+// The self-bound starts here, at verb entry, and covers the read trigger, the fold and the
+// payload's encoding: the trigger and the fold end by reportReadDeadline, and the rest of
+// the bound is the encoding's. It reads the gate once, for the trigger alone.
 func emitTelemetryReportJSON(cmd *cobra.Command, factoryRoot string) error {
-	agentFilter, _ := cmd.Flags().GetString("agent")
-	instanceFilter, _ := cmd.Flags().GetString("instance")
-
-	dto, err := telemetryReportDTO(factoryRoot, agentFilter, instanceFilter, time.Now().UTC())
+	deadline := reportReadDeadline(time.Now())
+	f, requests, err := telemetryReportFilterFromFlags(cmd)
 	if err != nil {
 		return emitTelemetryJSONError(err)
 	}
-	return emitTelemetryJSONDocument(dto)
+	settleReportRead(factoryRoot, f, telemetryFactoryEnabled(factoryRoot), deadline)
+
+	dto, err := telemetryReportDTOWithin(factoryRoot, f, telemetryReadClock().UTC(), deadline, costFoldOpts{requests: requests})
+	if err != nil {
+		return emitTelemetryJSONError(err)
+	}
+	return emitTelemetryReportDocument(dto)
+}
+
+// emitTelemetryReportDocument is emitTelemetryJSONDocument for the report, with its rows encoded
+// in parallel chunks: at the retained size the rows are hundreds of MB of output and one encoder
+// over them took a quarter of the report's budget. The bytes are those
+// json.Marshal gives the whole document: the rows array is the chunks joined by commas, spliced
+// where the document's empty rows array is.
+func emitTelemetryReportDocument(dto telemetryReportJSON) error {
+	rows := dto.Rows
+	dto.Rows = make([]telemetryReportRowJSON, 0)
+	head, err := json.Marshal(dto)
+	if err != nil {
+		return emitTelemetryJSONError(err)
+	}
+	const empty = `"rows":[]`
+	at := bytes.Index(head, []byte(empty))
+	if at < 0 {
+		return emitTelemetryJSONError(fmt.Errorf("report rows key not found in the encoded payload"))
+	}
+	const chunk = 2048
+	parts := make([][]byte, (len(rows)+chunk-1)/chunk)
+	errs := make([]error, len(parts))
+	costParallel(len(parts), func(i int) {
+		end := min((i+1)*chunk, len(rows))
+		b, err := json.Marshal(rows[i*chunk : end])
+		parts[i], errs[i] = b, err
+	})
+	for _, e := range errs {
+		if e != nil {
+			return emitTelemetryJSONError(e)
+		}
+	}
+	w := bufio.NewWriterSize(os.Stdout, 1<<20)
+	w.Write(head[:at+len(empty)-1])
+	for i, p := range parts {
+		if i > 0 {
+			w.WriteByte(',')
+		}
+		w.Write(p[1 : len(p)-1])
+	}
+	w.Write(head[at+len(empty)-1:])
+	w.WriteByte('\n')
+	// As fmt.Println's error is in emitTelemetryJSONDocument: a stdout that cannot be written has
+	// no reader to report to, and the verb exits 0 in every state.
+	_ = w.Flush()
+	return nil
 }
 
 // emitTelemetryJSONError reports an infrastructure failure as data and returns nil, so a consumer

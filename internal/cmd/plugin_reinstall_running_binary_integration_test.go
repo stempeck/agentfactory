@@ -13,8 +13,8 @@ import (
 	"github.com/stempeck/agentfactory/internal/config"
 )
 
-// PR #539 T1/T6: af plugin install run AS ~/.local/bin/af must survive make install's
-// plain `cp` over its own inode (ETXTBSY without the relink).
+// PR #539 T1/T6: af plugin install run AS ~/.local/bin/af must survive an install recipe that
+// copies over its own inode, as the Makefile did before it installed by rename (ETXTBSY without the relink).
 func TestPluginInstallBehavioral_ReinstallsTheRunningBinary(t *testing.T) {
 	requirePython3WithServerDeps(t)
 	for _, tool := range []string{"git", "tar", "make"} {
@@ -60,7 +60,7 @@ func TestPluginInstallBehavioral_ReinstallsTheRunningBinary(t *testing.T) {
 	behavioralArchiveInto(t, afSrc)
 	behavioralTrimInstallFormulas(t, afSrc)
 	behavioralWriteFile(t, filepath.Join(afSrc, "quickstart.sh"), "#!/usr/bin/env bash\nexit 0\n", 0o755)
-	// Mirrors the real Makefile: a plain cp over ~/.local/bin/af.
+	// A plain cp over ~/.local/bin/af, as the Makefile did before it installed by rename: the case the relink exists for.
 	behavioralWriteFile(t, filepath.Join(afSrc, "Makefile"),
 		"install:\n\tmkdir -p $(HOME)/.local/bin\n\tCGO_ENABLED=0 go build -o $(HOME)/.af-side-build ./cmd/af\n\tcp $(HOME)/.af-side-build $(HOME)/.local/bin/af\n", 0o644)
 

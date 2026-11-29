@@ -102,7 +102,8 @@ gateway's own error text (`internal/cmd/config_models.go:925-1060`).
 - Superseded lead: `.designs/686/data.md:142` told the seed to use a
   LiteLLM-registry id; the backend rejects `gpt-5.3-codex` and serves the
   seeded `gpt-5.6-sol` and `gpt-5.6-luna`.
-- Related ADRs: [ADR-009](ADR-009-package-var-seams.md) (the probe's transport
+- Related ADRs: [ADR-030](ADR-030-pins-move-to-the-lowest-advisory-free-version-and-hold-while-they-meet-the-bar.md)
+  (when the pin moves and to which version), [ADR-009](ADR-009-package-var-seams.md) (the probe's transport
   seam), [ADR-012](ADR-012-python-preflight.md) (runtime-dependency precedent),
   [ADR-017](ADR-017-no-customer-repo-mutations.md) (save-aside, never delete),
   [ADR-018](ADR-018-tests-never-disturb-running-factory.md) (why the 1.88.1

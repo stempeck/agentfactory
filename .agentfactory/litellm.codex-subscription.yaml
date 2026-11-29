@@ -17,6 +17,9 @@ model_list:
   - model_name: claude-opus-5
     litellm_params:
       model: chatgpt/responses/gpt-5.6-sol
+  - model_name: claude-sonnet-5
+    litellm_params:
+      model: chatgpt/responses/gpt-5.6-sol
   - model_name: claude-sonnet-5-5
     litellm_params:
       model: chatgpt/responses/gpt-5.6-sol
@@ -32,14 +35,19 @@ model_list:
   - model_name: claude-opus-5-5
     litellm_params:
       model: chatgpt/responses/gpt-5.6-sol
+  - model_name: claude-haiku-4-5
+    litellm_params:
+      model: chatgpt/responses/gpt-5.6-luna
   - model_name: claude-haiku-5-5
     litellm_params:
       model: chatgpt/responses/gpt-5.6-luna
 
 litellm_settings:
   # af_codex_compat.py sits next to this file and is rewritten by every bootstrap: it flattens
-  # Claude Code's block-array system prompt to a string before translation, because the Codex
-  # backend rejects system-role items ("System messages are not allowed", BerriAI/litellm#21420).
+  # Claude Code's block-array system prompt to a string before translation, so it reaches the Codex
+  # backend as Responses `instructions` rather than as a separate input item (`developer`-role on
+  # the pinned LiteLLM; system-role, which the backend rejects, on earlier releases —
+  # BerriAI/litellm#21420).
   # Drop this line only when `af config models check codex-subscription --first` passes without it.
   callbacks: af_codex_compat.proxy_handler_instance
   drop_params: true          # drop Anthropic-only params instead of 400ing

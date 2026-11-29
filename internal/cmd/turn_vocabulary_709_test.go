@@ -4,6 +4,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -206,7 +207,7 @@ func TestWithEffortLevelExportsAttestationOnEveryPath(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fx := setup(t, tc.arm, tc.seed)
-			got := withEffortLevel(fx.root, fx.workDir, launchEnv(tc.declared), nextStep, "")
+			got := withEffortLevel(context.Background(), fx.root, fx.workDir, launchEnv(tc.declared), nextStep, "")
 			for _, key := range attestation {
 				if !modelEnvHasKey(got, key) || modelEnvValue(got, key) != "" {
 					t.Errorf("%s must be exported empty on a non-selecting launch: %v", key, got)
@@ -220,7 +221,7 @@ func TestWithEffortLevelExportsAttestationOnEveryPath(t *testing.T) {
 
 	t.Run("selecting", func(t *testing.T) {
 		fx := setup(t, true, true)
-		got := withEffortLevel(fx.root, fx.workDir, launchEnv(""), nextStep, "")
+		got := withEffortLevel(context.Background(), fx.root, fx.workDir, launchEnv(""), nextStep, "")
 		for key, want := range map[string]string{
 			config.EnvEffortLevel:     "medium",
 			config.EnvEffortObjective: string(tokenomics.ObjectiveEfficiency),

@@ -20,7 +20,8 @@ import (
 const k14StubClaude = "#!/bin/bash\nenv > \"$K14_OUT/env\"\nprintf '%s\\n' \"$@\" > \"$K14_OUT/args\"\n"
 
 // k14GoldenLine is af up's launch line for the (a) fixture, captured before the composer existed:
-// moving where the line's values come from must not move a single byte of it.
+// moving where the line's values come from must not move a single byte of it. The renderer pin
+// (#788) is the one deliberate addition since.
 const k14GoldenLine = "export AF_ROOT='<ROOT>' AF_ROLE='manager' AF_ACTOR='manager' " +
 	"AF_WORKTREE='<ROOT>/.agentfactory/worktrees/wt-k14par' AF_WORKTREE_ID='wt-k14par' " +
 	"CLAUDE_CODE_ENABLE_TELEMETRY='' OTEL_METRICS_EXPORTER='' OTEL_LOGS_EXPORTER='' OTEL_EXPORTER_OTLP_PROTOCOL='' " +
@@ -31,6 +32,7 @@ const k14GoldenLine = "export AF_ROOT='<ROOT>' AF_ROLE='manager' AF_ACTOR='manag
 	"GIT_COMMITTER_NAME='agentfactory-cli' GIT_COMMITTER_EMAIL='293373236+agentfactory-cli@users.noreply.github.com' " +
 	"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0='core.hooksPath' GIT_CONFIG_VALUE_0='<ROOT>/.agentfactory/githooks' " +
 	"AF_COAUTHOR_NAME='agentfactory-cli' AF_COAUTHOR_EMAIL='293373236+agentfactory-cli@users.noreply.github.com' " +
+	"CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN='1' CLAUDE_CODE_SESSION_KIND='' " +
 	"&& claude --dangerously-skip-permissions"
 
 type k14Fixture struct {

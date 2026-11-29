@@ -301,12 +301,14 @@ func durationOf(r StepEvent) *int64 {
 // evidence, and it is evidence a grader can never manufacture: af prime and af done write those
 // records, a grader session runs neither.
 func sessionsPerStep(records []StepEvent) map[stepRun]int {
-	byInstance := map[string][]StepEvent{}
-	for _, r := range records {
-		if r.SessionID == "" {
+	// Grouped by reference: a copy of every record per instance was most of this function's
+	// allocation at the retained size.
+	byInstance := map[string][]*StepEvent{}
+	for i := range records {
+		if records[i].SessionID == "" {
 			continue
 		}
-		byInstance[r.InstanceID] = append(byInstance[r.InstanceID], r)
+		byInstance[records[i].InstanceID] = append(byInstance[records[i].InstanceID], &records[i])
 	}
 
 	out := map[stepRun]int{}

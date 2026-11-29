@@ -120,8 +120,11 @@ branch **MODE**, which governs branch-setup, your push target, and PR handling l
   PR_NUM=$(printf '%s' "<bead-input>" | grep -oE '/pull/[0-9]+' | grep -oE '[0-9]+' | head -1)
   SRC_BRANCH=$(gh pr view "$PR_NUM" --json headRefName --jq '.headRefName')
   gh pr view "$PR_NUM" --json title,body --jq '.title, .body'   # requirements
-  gh pr diff "$PR_NUM"                                          # spec doc carried by the PR
+  mkdir -p todos/fable-implement
+  gh pr diff "$PR_NUM" --allow-escape-sequences > todos/fable-implement/pr.diff   # spec doc carried by the PR
+  [ -s todos/fable-implement/pr.diff ] || echo "WARNING: todos/fable-implement/pr.diff is EMPTY -- gh printed why above; an empty diff is NOT evidence of no spec"
   ```
+  Read `todos/fable-implement/pr.diff` (the PR's carried spec) with your Read tool, not `cat`, which would print its raw bytes.
   **Phased-plan disambiguation (CRITICAL — MODE=pr only).** If the PR carries a reviewed
   `implementation_plan_outline.md` AND one or more `IMPLREADME_PHASE{N}.md` files, multiple
   phase specs exist on the branch. You MUST implement the **most recent** one (highest phase

@@ -273,7 +273,7 @@ func writeTurnRecords(b *strings.Builder, root, agent, since string) {
 	if err != nil {
 		return
 	}
-	records, _, err := telemetry.ReadEvents(config.TelemetryDir(root), telemetry.Filter{Agent: agent})
+	records, _, err := telemetry.ReadEvents(config.TelemetryDir(root), telemetry.Filter{Agent: agent, Since: boundary})
 	if err != nil {
 		return
 	}

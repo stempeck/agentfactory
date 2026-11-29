@@ -4,9 +4,13 @@
 package web
 
 import (
+	"bytes"
 	"embed"
+	"fmt"
+	"html"
 	"io/fs"
 	"net/http"
+	"time"
 )
 
 //go:embed static
@@ -22,7 +26,31 @@ func Static() fs.FS {
 	return sub
 }
 
-// Handler serves the embedded Floor view (index.html, styles, app.js, assets) over HTTP.
-func Handler() http.Handler {
-	return http.FileServerFS(Static())
+const buildMetaPlaceholder = `<meta name="af-build" content="">`
+
+// Handler serves the embedded Floor view (index.html, styles, app.js, assets) over HTTP. The shell
+// document at / carries build in its af-build meta, because a page cannot read the headers of its
+// own document and must know which build served it.
+func Handler(build string) http.Handler {
+	files := http.FileServerFS(Static())
+	shell := shellDocument(build)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+			http.ServeContent(w, r, "index.html", time.Time{}, bytes.NewReader(shell))
+			return
+		}
+		files.ServeHTTP(w, r)
+	})
+}
+
+func shellDocument(build string) []byte {
+	doc, err := fs.ReadFile(Static(), "index.html")
+	if err != nil {
+		panic(err)
+	}
+	if n := bytes.Count(doc, []byte(buildMetaPlaceholder)); n != 1 {
+		panic(fmt.Sprintf("index.html carries %d %s placeholders, want exactly 1", n, buildMetaPlaceholder))
+	}
+	meta := `<meta name="af-build" content="` + html.EscapeString(build) + `">`
+	return bytes.Replace(doc, []byte(buildMetaPlaceholder), []byte(meta), 1)
 }

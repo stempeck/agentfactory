@@ -40,6 +40,18 @@
     return tok;
   }
 
+  // The server writes its build into the shell's meta as it serves it. A page cannot read its own
+  // document's headers, and learning the build from the first API response would be wrong if the
+  // console was replaced before that response.
+  var PAGE_BUILD = (function () {
+    var m = document.querySelector('meta[name="af-build"]');
+    return (m && m.getAttribute('content')) || '';
+  })();
+  // The build this tab last reloaded for, not a flag: a flag would block the next upgrade, and
+  // comparing against it is what makes a reload loop impossible.
+  var BUILD_RELOAD_KEY = 'af-build-reloaded-for';
+  var BUILD_ROUTE_KEY = 'af-build-route';
+
   // ---- API layer ----
   // sendWrite issues one state-changing request carrying the current token; writeReq wraps it with a
   // single first-write retry: a 401 prompts the operator for the token and retries once. Reads never
@@ -52,13 +64,14 @@
   function sendWrite(method, path, body, extra) {
     var h = { 'Content-Type': 'application/json' };
     var t = authToken(); if (t) h['X-AF-Token'] = t;
+    h['X-AF-Build'] = PAGE_BUILD;
     if (extra) {
       for (var k in extra) { if (Object.prototype.hasOwnProperty.call(extra, k)) h[k] = extra[k]; }
     }
     return fetch(path, {
       method: method, headers: h, credentials: 'same-origin',
       body: body ? JSON.stringify(body) : '{}'
-    }).then(parse);
+    }).then(function (res) { observeBuild(res, false); return parse(res); });
   }
   function writeReq(method, path, body, extra) {
     return sendWrite(method, path, body, extra).then(function (env) {
@@ -69,10 +82,14 @@
     });
   }
   var API = {
-    get: function (path) {
+    // opts.background marks a request no operator started (a timer's); its response never reloads.
+    get: function (path, opts) {
       var h = {};
       var t = authToken(); if (t) h['X-AF-Token'] = t;
-      return fetch(path, { headers: h, credentials: 'same-origin' }).then(parse);
+      h['X-AF-Build'] = PAGE_BUILD;
+      var background = !!(opts && opts.background === true);
+      return fetch(path, { headers: h, credentials: 'same-origin' })
+        .then(function (res) { observeBuild(res, background); return parse(res); });
     },
     post: function (path, body) { return writeReq('POST', path, body); },
     // put sends the COMPLETE edited document as the request body (settings: fed to `af config <file>
@@ -82,6 +99,72 @@
   function parse(res) {
     return res.json().catch(function () { return { ok: false, message: 'bad response' }; })
       .then(function (env) { env._status = res.status; return env; });
+  }
+
+  // ---- build change: reload once, only on the operator's own request ----
+  // A timer's response never reloads: reloading under an operator who is reading the page would be
+  // an action they never asked for. A 401 belongs to the token prompt, and a
+  // reload would not fix it because the token outlives the reload in sessionStorage.
+  function observeBuild(res, background) {
+    if (!(res && res.headers && res.headers.get)) return;
+    var serverBuild = res.headers.get('X-AF-Build') || '';
+    if (background) return;
+    if (res.status === 401) return;
+    reloadForBuild(serverBuild);
+  }
+  function reloadForBuild(serverBuild) {
+    if (!serverBuild || serverBuild === PAGE_BUILD) return;
+    try {
+      if (serverBuild === window.sessionStorage.getItem(BUILD_RELOAD_KEY)) return;
+      if (pageHoldsUnsavedInput()) return;
+      window.sessionStorage.setItem(BUILD_RELOAD_KEY, serverBuild);
+      window.sessionStorage.setItem(BUILD_ROUTE_KEY, AppViewModel.currentRoute);
+    } catch (e) { return; }   // without sessionStorage nothing would stop the next response reloading again
+    window.location.reload();
+  }
+  // pageHoldsUnsavedInput answers whether a reload would destroy anything the operator typed. When it
+  // cannot tell, it answers yes: a held-back reload happens on a later request, lost input is gone.
+  function pageHoldsUnsavedInput() {
+    try {
+      // Settings never loaded has no baselines to diff against, and nothing in it to lose.
+      if (SettingsViewModel.data && SETTINGS_WRITABLE.some(function (f) { return settingsDiff(f).length > 0; })) return true;
+      var held = ['agent-mail-subject', 'agent-mail-body', 'proto-notes'].some(function (id) {
+        var box = byId(id);
+        return !!(box && String(box.value || '').trim());
+      });
+      if (held) return true;
+      if (document.querySelector('input[name="proto-verdict"]:checked')) return true;
+      // A var field the form filled with its default holds no operator input: the reloaded form fills
+      // in the same default. Anything else in it, an emptied default included, was the operator's.
+      var schema = SlingViewModel.schema;
+      if (schema) {
+        var primary = schema.primary || '';
+        var task = byId('sling-field-' + (primary || '__task__'));
+        if (task && String(task.value || '').trim()) return true;
+        var fields = schema.fields || [];
+        for (var i = 0; i < fields.length; i++) {
+          if (fields[i].name === primary) continue;
+          var ctl = byId('sling-field-' + fields[i].name);
+          var filled = fields[i].default ? String(fields[i].default) : '';
+          if (ctl && String(ctl.value == null ? '' : ctl.value) !== filled) return true;
+        }
+      }
+      var frame = byId('formulaFrame');
+      if (!frame || !frame.getAttribute('src')) return false;
+      // The frame survives route changes, so leaving the formulas view does not make its edits safe.
+      // The wizard registers no beforeunload guard, so its fields are read directly.
+      var doc = frame.contentWindow.document;
+      var lineName = doc.getElementById('lineName');
+      var lineDesc = doc.getElementById('lineDesc');
+      if ((lineName && lineName.value.trim()) || (lineDesc && lineDesc.value.trim())) return true;
+      // editor.html must stay byte-identical, so its own beforeunload guard is asked, with an event
+      // built in the frame's realm: the shape RL-151 (5) was proven with.
+      var probe = new frame.contentWindow.Event('beforeunload', { cancelable: true });
+      frame.contentWindow.dispatchEvent(probe);
+      return probe.defaultPrevented;
+    } catch (e) {
+      return true;
+    }
   }
 
   // ---- status → look (honest mapping; never invents "working") ----
@@ -249,13 +332,18 @@
     statusFilter: 'all',
     query: '',
     loading: false,
+    readFailed: false,
+    starting: Object.create(null),
+    startQueue: [],
+    startBusy: false,
 
-    refresh: function () {
+    refresh: function (background) {
       this.loading = true;
       var self = this;
-      return API.get('/api/agents').then(function (env) {
+      return API.get('/api/agents', { background: background }).then(function (env) {
         self.loading = false;
-        if (!env.ok) { showError(env.message || 'read failed'); return; }
+        if (!env.ok) { self.readFailed = true; showError(env.message || 'read failed'); renderDarkGroup(self.query); return; }
+        self.readFailed = false;
         byId('errbox').hidden = true;
         self.agents = env.data || [];
         if (self.agents.length && self.agents[0].assembled_at) {
@@ -264,7 +352,7 @@
         }
         render();
         tickStale();
-      }).catch(function (e) { self.loading = false; showError(String(e)); });
+      }).catch(function (e) { self.loading = false; self.readFailed = true; showError(String(e)); renderDarkGroup(self.query); });
     },
     search: function (q) { this.query = (q || '').toLowerCase(); render(); },
     filterByStatus: function (f) { this.statusFilter = f || 'all'; syncFilterButtons(); render(); },
@@ -279,7 +367,42 @@
           .then(report(name + ' was reset — work-in-progress discarded'))
           .then(function () { FloorViewModel.refresh(); });
       });
-    }
+    },
+    // Starts are sent one at a time: two that both need a new worktree contend on its creation lock,
+    // which fails at once when held, while typed at a shell the same two run one after the other.
+    upAgent: function (name) {
+      var self = this;
+      if (self.starting[name]) return Promise.resolve();
+      self.starting[name] = 'queued';
+      var reported = new Promise(function (resolve) { self.startQueue.push({ name: name, resolve: resolve }); });
+      renderDarkGroup(self.query);
+      self.sendNextStart();
+      return reported;
+    },
+    // Every stage turns a rejection into a value and the last one always runs, so a failed request,
+    // refresh or report never leaves the queued cards disabled until a reload.
+    sendNextStart: function () {
+      var self = this;
+      if (self.startBusy || !self.startQueue.length) return;
+      var job = self.startQueue.shift();
+      self.startBusy = true;
+      self.starting[job.name] = 'starting';
+      renderDarkGroup(self.query);
+      toast('Starting ' + job.name + '…');
+      API.post('/api/agents/' + encodeURIComponent(job.name) + '/up')
+        .then(function (env) { return { env: env }; }, function (e) { return { error: e }; })
+        .then(function (reply) { return self.refresh().then(function () { return reply; }, function () { return reply; }); })
+        .then(function (reply) { showStartReport(job.name, reply); })
+        .catch(function () {})
+        .then(function () {
+          delete self.starting[job.name];
+          self.startBusy = false;
+          renderDarkGroup(self.query);
+          job.resolve();
+          self.sendNextStart();
+        });
+    },
+    dismissStartReport: function () { var r = byId('start-report'); if (r) r.hidden = true; }
   };
 
   // =========================================================================
@@ -616,9 +739,9 @@
     lastUpdated: '',
 
     activate: function () { showDispatch(); return this.refresh(); },
-    refresh: function () {
+    refresh: function (background) {
       var self = this;
-      return API.get('/api/dispatch').then(function (env) {
+      return API.get('/api/dispatch', { background: background }).then(function (env) {
         if (!env || !env.ok) { toast((env && env.message) || 'dispatch read failed'); return; }
         var data = env.data || {};
         self.dispatcherRunning = !!data.dispatcher_running;
@@ -1736,11 +1859,11 @@
       renderAgentDetail(); // paint the loading shell immediately
       return this.refresh();
     },
-    refresh: function () {
+    refresh: function (background) {
       var self = this;
       var name = this.name;
       if (!name) return;
-      return API.get('/api/agents/' + encodeURIComponent(name) + '/detail').then(function (env) {
+      return API.get('/api/agents/' + encodeURIComponent(name) + '/detail', { background: background }).then(function (env) {
         if (self.name !== name) return; // a newer navigation won
         if (!env || !env.ok) {
           self.stale = true;   // keep the last snapshot; the freshness line flips to the explicit warning
@@ -1922,7 +2045,33 @@
   // signals sequentially at a 10s ceiling each, while report is 5s and usage 15s. Status is the
   // SLOWEST read, and it is slowest precisely when the backend is dead, which is the case this
   // panel exists to serve. Chaining would blank the view for half a minute.
+  //
+  // Every pane reads the report. The usage payload is fetched for the banner's backend lines only.
   // =========================================================================
+  var TEL_REASON_LABELS = {
+    transcript_expired: 'not measurable: its transcript is no longer on the host',
+    no_opening: 'not measurable: its opening was never recorded',
+    opened_before_recording: 'covers this step only from when recording was turned on',
+    unverified_shape: 'measured on a transcript shape this release does not know',
+    forced_horizon: 'unverified: settled at the time limit before all of its records were written',
+    transcript_not_found: 'not measured yet: its transcript was not found from this process',
+    history_expired: 'no figure: its cost record was deleted with history older than 13 months'
+  };
+
+  var TEL_STATE_LABELS = {
+    exact: 'exact',
+    settling: "settling: can still grow until the step's grading is in",
+    open: 'open',
+    before_upgrade: 'recorded before the upgrade',
+    partial: 'partial: part of it covers its step only from when recording was turned on',
+    unverified: 'unverified: part of it was settled without proof that every record was complete, or on a shape this release does not know',
+    unmeasured: 'incomplete: part of it has no figure'
+  };
+
+  var TEL_PART_WORDS = { own: 'own work', subagent: 'sub-agents', nested: 'nested sessions', grading: 'grading' };
+
+  var TEL_RUNLINE_WORDS = { before_first_step: 'before the first step', between_steps: 'between steps', after_last_step: 'after the last step', improvement: 'improvement session' };
+
   var TelemetryViewModel = {
     seq: 0,            // monotonic request token; a response from an older seq is dropped
     status: null,      // last successful StateDTO
@@ -1931,11 +2080,17 @@
     statusFail: '',    // relay/transport failure text, per pane — never blanks the pane
     reportFail: '',
     usageFail: '',
-    filterFail: '',    // a 400 from the filter validators
+    filterFail: '',    // a 400 from the filter validators, or a from/to value that is not a date
     receivedAt: 0,     // Date.now() at the most recent successful receipt
     agent: '',
     instance: '',
-    options: null,     // option sets frozen at the last UNFILTERED response
+    model: '',
+    step: '',
+    since: '',         // the UTC instants sent, exactly as sent; '' is no bound
+    until: '',
+    preset: 'all',
+    olderAf: false,
+    options: null,
 
     activate: function () {
       showTelemetry();
@@ -1947,9 +2102,6 @@
       var self = this;
       this.seq += 1;
       var mine = this.seq;
-      var q = '';
-      if (this.agent) { q += (q ? '&' : '?') + 'agent=' + encodeURIComponent(this.agent); }
-      if (this.instance) { q += (q ? '&' : '?') + 'instance=' + encodeURIComponent(this.instance); }
 
       var fresh = function (env, kind) {
         if (self.seq !== mine) { return null; }   // a newer refresh won; drop this response
@@ -1969,12 +2121,34 @@
         renderTelemetry();
       }, function () { if (self.seq === mine) { self.statusFail = 'the console could not reach its own telemetry route'; renderTelemetry(); } });
 
-      var r = API.get('/api/telemetry/report' + q).then(function (env) {
-        var d = fresh(env, 'reportFail'); if (d) { self.report = d; self.freezeOptions(d); }
+      var r = API.get('/api/telemetry/report' + telQuery([['agent', this.agent], ['instance', this.instance], ['model', this.model], ['step', this.step], ['since', this.since], ['until', this.until]])).then(function (env) {
+        var d = fresh(env, 'reportFail');
+        if (d) {
+          self.report = d;
+          // A 400, a relay failure and an error envelope carry no filters key either, and none of
+          // them is an older af — so only a fresh, non-error report may decide the options and the
+          // older-af flag.
+          if (d.state !== 'error') {
+            if ('filters' in d) {
+              self.options = d.filters.options;
+              self.olderAf = false;
+            } else {
+              // An older af refuses the four new flags. Sending them again would turn every refresh
+              // into a relay failure, and this branch would never be reached again.
+              self.olderAf = true;
+              self.model = '';
+              self.step = '';
+              self.since = '';
+              self.until = '';
+              self.preset = 'all';
+              self.freezeOptions(d);
+            }
+          }
+        }
         renderTelemetry();
       }, function () { if (self.seq === mine) { self.reportFail = 'the console could not reach its own telemetry route'; renderTelemetry(); } });
 
-      var u = API.get('/api/telemetry/usage' + q).then(function (env) {
+      var u = API.get('/api/telemetry/usage' + telQuery([['agent', this.agent], ['instance', this.instance]])).then(function (env) {
         var d = fresh(env, 'usageFail'); if (d) { self.usage = d; }
         renderTelemetry();
       }, function () { if (self.seq === mine) { self.usageFail = 'the console could not reach its own telemetry route'; renderTelemetry(); } });
@@ -1982,9 +2156,10 @@
       return Promise.all([s, r, u]);
     },
 
-    // The option sets are frozen at the last UNFILTERED response. Once a filter is applied the
-    // response only contains that filter's values, so deriving options from it would collapse the
-    // list to the single selected entry.
+    // The older-af fallback: an af with no filter options gets its agent and run lists from the
+    // rows of the last UNFILTERED response. Once a filter is applied the response only contains
+    // that filter's values, so deriving options from it would collapse the list to the single
+    // selected entry.
     freezeOptions: function (rep) {
       if (this.agent || this.instance) { return; }
       var agents = [], runs = [];
@@ -1995,12 +2170,150 @@
       this.options = { agents: agents.sort(), runs: runs.sort() };
     },
 
-    setFilter: function (agent, instance) {
-      this.agent = agent;
-      this.instance = instance;
+    // patch is null when a typed from/to value is not a date: nothing is sent, and the filter line
+    // says why.
+    setFilter: function (patch) {
+      var self = this;
+      if (patch === null) {
+        this.filterFail = 'the from/to time is not a valid date';
+        renderTelemetry();
+        return Promise.resolve();
+      }
+      Object.keys(patch).forEach(function (k) { self[k] = patch[k]; });
+      return this.refresh();
+    },
+
+    // The one place a preset reads the clock. Both instants come from that one reading, Refresh
+    // re-sends them unchanged, and choosing the preset again re-anchors it.
+    choosePreset: function (id) {
+      var range = telPresetRange(id, Date.now());
+      this.since = range.since;
+      this.until = range.until;
+      this.preset = id;
       return this.refresh();
     }
   };
+
+  function telQuery(pairs) {
+    var parts = [];
+    pairs.forEach(function (p) {
+      if (p[1] !== '') { parts.push(p[0] + '=' + encodeURIComponent(p[1])); }
+    });
+    return parts.length === 0 ? '' : '?' + parts.join('&');
+  }
+
+  function telPresetRange(preset, nowMs) {
+    var day = 86400000;
+    var spans = { '24h': day, '7d': 7 * day, '30d': 30 * day };
+    if (preset === 'all' || !spans.hasOwnProperty(preset)) { return { since: '', until: '' }; }
+    return { since: new Date(nowMs - spans[preset]).toISOString(), until: new Date(nowMs).toISOString() };
+  }
+
+  // A datetime-local value is the browser's local wall time; the request carries the UTC instant.
+  function telInstantPatch(key, local) {
+    var patch = { preset: 'custom' };
+    if (local === '') { patch[key] = ''; return patch; }
+    var d = new Date(local);
+    if (isNaN(d.getTime())) { return null; }
+    patch[key] = d.toISOString();
+    return patch;
+  }
+
+  // Shows a sent instant in the browser's zone, to the minute, without rewriting what is sent.
+  function telLocalInput(iso) {
+    if (iso === '') { return ''; }
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) { return ''; }
+    var pad = function (n) { return (n < 10 ? '0' : '') + String(n); };
+    return String(d.getFullYear()) + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+  }
+
+  function telOlderAf(vm) {
+    return vm.reportFail === '' && !!vm.report && vm.report.state !== 'error' && vm.olderAf === true;
+  }
+
+  function telStateLabel(cost) {
+    if (cost.reason !== null && cost.reason !== undefined) {
+      if (TEL_REASON_LABELS.hasOwnProperty(cost.reason)) { return TEL_REASON_LABELS[cost.reason]; }
+      return cost.state + ' (reason ' + cost.reason + ')';
+    }
+    return TEL_STATE_LABELS.hasOwnProperty(cost.state) ? TEL_STATE_LABELS[cost.state] : cost.state;
+  }
+
+  // The dollar figure is the payload's string, printed as given. A figure with an unpriced part has
+  // no sum at all: a partial dollar amount would read as the whole.
+  function telUSD(fig, names) {
+    if (fig.usd !== null) { return '$' + fig.usd; }
+    if (fig.rate_state === 'no_rate') { return fig.via_gateway ? 'no rate: ran through a gateway' : 'no rate'; }
+    if (fig.rate_state === 'partial') {
+      var why = names.length > 0 ? names.map(function (m) { return 'no rate for ' + m; }).join(', ') : 'part of it has no rate';
+      return 'no sum: ' + why + (fig.via_gateway ? '; ran through a gateway' : '');
+    }
+    return '—';
+  }
+
+  // The models a partial figure can name: its entries that have no rate and did not run through a
+  // gateway (a gateway's own wording is carried by telUSD).
+  function telUnpriced(entries) {
+    var names = [];
+    (entries || []).forEach(function (e) {
+      if (e.rate_state === 'no_rate' && !e.via_gateway && names.indexOf(e.reported_model) < 0) { names.push(e.reported_model); }
+    });
+    return names;
+  }
+
+  function telAsOfTag(fig, rates) {
+    if (!fig || fig.after_as_of !== true) { return ''; }
+    return '; priced at the rates of ' + (rates && rates.as_of ? rates.as_of : 'an unknown date') + '; made after them';
+  }
+
+  function telNum(n) {
+    return n === null || n === undefined ? '—' : String(n);
+  }
+
+  // One figure's token cells, in the order every cost table uses: In, Out, Cache read, Cache write,
+  // Requests. Each pane writes the dollar cell beside them itself. A null figure prints "—" in each,
+  // never a zero.
+  function telTokenCells(tr, fig) {
+    ['in_tokens', 'out_tokens', 'cache_read_tokens', 'cache_write_tokens', 'requests'].forEach(function (k) {
+      tr.appendChild(el('td', '', fig === null ? '—' : telNum(fig[k])));
+    });
+  }
+
+  function telFigText(fig, names) {
+    return 'in ' + telNum(fig.in_tokens) + ' · out ' + telNum(fig.out_tokens) + ' · cache read ' + telNum(fig.cache_read_tokens)
+      + ' · cache write ' + telNum(fig.cache_write_tokens) + ' · ' + telNum(fig.requests) + ' requests · ' + telUSD(fig, names);
+  }
+
+  function telHead(table, headings) {
+    var head = el('tr');
+    headings.forEach(function (h) { head.appendChild(el('th', '', h)); });
+    table.appendChild(head);
+  }
+
+  // decisions.md D29 (escalated): the date figures are exact from is each agent's oldest retained
+  // cost record — the first settle after the upgrade. No minimum is taken across agents.
+  function telExactFrom(cov) {
+    var dates = [];
+    (cov.retention || []).forEach(function (r) {
+      if (r.cost && r.cost.oldest_retained_ts !== null && r.cost.oldest_retained_ts !== undefined) { dates.push(r.agent + ': ' + r.cost.oldest_retained_ts); }
+    });
+    return dates.length > 0 ? dates.join('; ') : 'no step has been settled since the upgrade yet';
+  }
+
+  function telCoverSince(cov) {
+    if (cov && cov.oldest_retained_ts) { return 'figures cover records since ' + cov.oldest_retained_ts; }
+    return 'figures cover records since — no record is retained yet';
+  }
+
+  function telRangeText(vm) {
+    if (vm.since === '' && vm.until === '') {
+      var cov = vm.report && vm.report.coverage;
+      if (!cov) { return 'all retained records'; }
+      return cov.oldest_retained_ts ? 'all retained records, since ' + cov.oldest_retained_ts : 'all retained records (none retained yet)';
+    }
+    return (vm.since || 'the oldest record') + ' to ' + (vm.until || 'now');
+  }
 
   // sev distinguishes a MEASURED failure from a state that was never measured and from a positive
   // verdict. Collapsing the three would put "we looked and it is broken" and "we never looked" in
@@ -2130,7 +2443,7 @@
           + 'configured address is up and reachable from here.';
       // Correlated-failure dedup (contributing gap #7): connection-refused on every signal is ONE
       // upstream fact (the backend is down), not three independent ones — collapsing it to one line
-      // is the banner's half of the same fix the steps table's rowSpan stamp is the other half of.
+      // keeps one remedy on screen instead of N copies of it.
       // Per-signal lines stay for any MIXED combination, which is the case the per-signal design
       // was built for and the only shape where each line still carries distinct information.
       var allRefused = (backend.signals || []).length > 0
@@ -2181,7 +2494,7 @@
     var usageBroken = usage && usage.state !== 'ok' && usage.state !== 'not_installed';
     if (ep !== '' && !loopback && usageBroken) {
       telLine(host, "The console's telemetry views expect the bundled backend; your endpoint is external, which may be why this query failed.",
-        "Next: use that backend's own UI for token usage and session metrics.", 'unknown');
+        "Next: Token usage and session metrics are read from local records; use that backend's own UI for its dashboards.", 'unknown');
     }
 
     // Healthy-empty is a banner-level verdict, and "healthy" means NO axis emitted a line — not
@@ -2194,7 +2507,8 @@
     // DroppedUnexported is a SUBSET of Dropped (internal/telemetry/store.go:56-64), so testing it
     // separately would be redundant; it is carried in the sentence, not in the predicate.
     var lossy = st.malformed > 0 || st.dropped > 0;
-    var filtered = vm.agent !== '' || vm.instance !== '';
+    // Truthiness, not !== '': a view model without the newer filter fields must not read as filtered.
+    var filtered = !!(vm.agent || vm.instance || vm.model || vm.step || vm.since || vm.until);
     if (axisLines === 0 && rep && (rep.rows || []).length === 0 && !lossy && !filtered) {
       telLine(host, "No step records yet. Enable telemetry with 'af telemetry on' and run a formula.",
         'Everything is wired — this factory simply has not recorded a step yet.', 'ok');
@@ -2212,15 +2526,9 @@
     }
   }
 
-  // renderTelemetrySteps renders the step-timing rows and each row's token verdict.
-  //
-  // The join is RUN-LEVEL, on instance_id <-> formula_run plus agent, and that is not a shortcut.
-  // The report row's `step` is the step TITLE when the step has one, falling back to its id; the
-  // usage row's `step_bucket` is always the step ID, optionally suffixed "-tail". The report payload
-  // carries no step id at all, so comparing the two fields marks every titled step as having no
-  // token data — firing the honesty copy universally and falsely. What the run-level key does prove
-  // is one-directional and sufficient: the backend view builds every token row by joining on
-  // (formula_run, agent), so no rows for that pair means no rows for any step of it.
+  // renderTelemetrySteps renders one row per step, each with its own settled cost and cost state.
+  // Its figures are the row's cost — never the flat at-close keys, which are taken inside af done
+  // and are not the settled figure.
   function renderTelemetrySteps(vm) {
     var host = byId('tel-steps'); if (!host) return;
     var note = byId('tel-steps-note');
@@ -2239,8 +2547,11 @@
       return;
     }
 
-    var rows = rep.rows || [];
+    // A row with no kind is an older af's step row. Only kind step is listed: the run_line row's
+    // cost is its run line's, which Token usage lists.
+    var rows = (rep.rows || []).filter(function (r) { return !('kind' in r) || r.kind === 'step'; });
     var rst = rep.stats || {};
+    var cov = rep.coverage || {};
     // Loss is reported BEFORE the empty check, never after it — a log whose every line is corrupt
     // renders no rows, and "no records yet" is exactly the wrong thing to tell an operator whose
     // records exist and cannot be read. DroppedUnexported is a SUBSET of Dropped
@@ -2249,59 +2560,25 @@
     if (lost) {
       host.appendChild(el('p', 'tel-empty', rst.malformed + ' unreadable lines skipped; ' + rst.dropped + ' records dropped (' + rst.dropped_unexported + ' never reached a backend).'));
     }
+    if (rep.state === 'degraded' && cov.read_finished === false && cov.roster_read === true) {
+      host.appendChild(el('p', 'tel-note', 'This read was cut short by its time or size budget; the figures below cover part of the records.'));
+    }
+    var filtered = !!(vm.agent || vm.instance || vm.model || vm.step || vm.since || vm.until);
     if (rows.length === 0) {
       if (lost) {
         host.appendChild(el('p', 'tel-empty', 'No readable step records — this is not an empty factory. The records above could not be read.'));
-      } else if (vm.agent || vm.instance) {
-        host.appendChild(el('p', 'tel-empty', 'No step records match the filter you applied (agent "' + (vm.agent || 'any') + '", run "' + (vm.instance || 'any') + '").'));
+      } else if (filtered) {
+        host.appendChild(el('p', 'tel-empty', 'No step records match the filters you applied (agent "' + (vm.agent || 'any') + '", model "' + (vm.model || 'any') + '", run "' + (vm.instance || 'any') + '", step "' + (vm.step || 'any') + '", range ' + telRangeText(vm) + ').'));
       } else {
         host.appendChild(el('p', 'tel-empty', "No step records yet. Enable telemetry with 'af telemetry on' and run a formula."));
       }
       return;
     }
 
-    // "Not measured yet" is not "measured, and empty". The three reads are concurrent with very
-    // different budgets (report 5s, usage 15s, status 35s), so the report reliably lands first;
-    // treating an absent usage payload as an empty one would assert "no token data arrived for this
-    // step" against every row before the token query has even returned — an explicit unknown stated
-    // before the measurement exists, which is the same defect class as a zero.
-    var usageKnown = vm.usage !== null && vm.usageFail === '';
-    // usageKnown is a TRANSPORT predicate, and transport is not measurement. The relay carries
-    // degradation as data — every dark state arrives at HTTP 200 with ok:true, and ok:false is
-    // reserved for a relay failure where nothing was measured at all — so usageKnown is true for
-    // not_installed, backend_down, credential_rejected and query_failed alike, with rows [] in
-    // every one of them. Deciding the column from transport alone therefore reports a measured
-    // negative about a query that never ran: on a default local-recording factory the Tokens pane
-    // says nothing was queried while this column asserts data was expected and did not arrive.
-    // The payload states its own verdict; read that, exactly as the Tokens and Metrics panes do.
-    //
-    // The TOKENS half is the right axis, not the top-level state: that one is the worst of the two
-    // halves, so a dark metrics half would suppress token rows that did arrive.
-    var tok = (usageKnown && vm.usage.tokens) || {};
-    var usageUsable = usageKnown && vm.usage.state !== 'error' && tok.state === 'ok';
-    var tokenRows = usageUsable ? (tok.rows || []) : [];
     var table = el('table', 'tel-table');
-    var head = el('tr');
-    ['Agent', 'Step', 'Status', 'Duration', 'Model', 'Token data'].forEach(function (h) { head.appendChild(el('th', '', h)); });
-    table.appendChild(head);
-
-    // Dark-state — nothing was measured for ANY step, because nothing was measured at all. This
-    // is a fact about the whole query, not about any one row, so it is decided ONCE here rather
-    // than re-derived per row: one upstream fact stamped N times is the same correlated-failure
-    // repetition contributing gap #7 names for the banner, one column over. usageKnown is checked
-    // first (state check before the joinless arm — the same ordering checkJoinlessRenderer pins),
-    // and only the usageUsable half gets the shared sentence: telUsageStateText is the generator
-    // the Tokens and Metrics panes already use for the same five states, so the three panes on
-    // screen keep agreeing instead of offering three accounts of one fact.
-    var stepsDark = !usageKnown || !usageUsable;
-    var stepsDarkClass = !usageKnown ? 'tel-pending' : 'tel-unknown';
-    var stepsDarkText = !usageKnown
-      ? (vm.usageFail !== '' ? 'token usage could not be read' : 'token usage still loading')
-      : telUsageStateText(tok.state, vm.usage.cause || tok.detail);
-    var darkStamped = false;
-
+    telHead(table, ['Agent', 'Step', 'Status', 'Duration', 'Model', 'Configured profile', 'In', 'Out', 'Cache read', 'Cache write', 'Requests', 'List-price equivalent (USD)', 'Cost state']);
     rows.forEach(function (r) {
-      var tr = el('tr');
+      var tr = el('tr', 'tel-step-row');
       tr.appendChild(el('td', '', r.agent));
       tr.appendChild(el('td', '', r.step));
       tr.appendChild(el('td', '', r.status));
@@ -2312,166 +2589,280 @@
       tr.appendChild(el('td', '', r.status === 'open' || r.status === 'INTERRUPTED'
         ? formatMs(r.duration_ms) + ' so far'
         : formatMs(r.duration_ms)));
-      tr.appendChild(el('td', '', r.model === '' ? '—' : r.model));
-
-      if (stepsDark) {
-        if (!darkStamped) {
-          var dark = el('td', stepsDarkClass, stepsDarkText);
-          dark.rowSpan = rows.length;
-          tr.appendChild(dark);
-          darkStamped = true;
-        }
-        // Every row after the first spans under the stamp above — appending a cell here would
-        // widen the table by one column past what rowSpan already covers.
+      tr.appendChild(el('td', '', (r.models || []).length > 0 ? r.models.join(', ') : '—'));
+      // An older af's row has no profile key; its model key is the same datum under the old name.
+      tr.appendChild(el('td', '', 'profile' in r ? (r.profile === null ? '—' : r.profile) : (r.model ? r.model : '—')));
+      if (!r.cost) {
+        var none = el('td', 'tel-state tel-unknown', 'this af reports no cost');
+        none.colSpan = 7;
+        tr.appendChild(none);
         table.appendChild(tr);
         return;
       }
-
-      // An empty key on either side is not a match. Two un-hooked records both carrying "" would
-      // otherwise join one session's steps to another's tokens.
-      var runMatch = [];
-      tokenRows.forEach(function (t) {
-        if (t.formula_run !== '' && r.instance_id !== '' && t.formula_run === r.instance_id && t.agent === r.agent) { runMatch.push(t); }
-      });
-
-      if (runMatch.length === 0) {
-        tr.appendChild(el('td', 'tel-unknown', 'no token data arrived for this step'));
+      var t = r.cost.total;
+      telTokenCells(tr, t);
+      tr.appendChild(el('td', 'tel-usd', t === null ? '—' : telUSD(t, telUnpriced(r.cost.parts))));
+      var label = telStateLabel(r.cost) + telAsOfTag(t, rep.rates);
+      var cell = el('td', 'tel-state');
+      if (r.cost.parts.length > 0) {
+        var det = el('details');
+        det.appendChild(el('summary', '', label));
+        r.cost.parts.forEach(function (p) {
+          det.appendChild(el('div', 'tel-part', TEL_PART_WORDS[p.part] + ' · ' + p.reported_model + ' · ' + telFigText(p, [])));
+        });
+        cell.appendChild(det);
       } else {
-        tr.appendChild(el('td', 'tel-unknown', 'recorded for this run, not attributable to a step'));
+        cell.textContent = label;
       }
+      tr.appendChild(cell);
       table.appendChild(tr);
     });
     host.appendChild(table);
-
-    if (note) {
-      note.textContent = 'Token counts are attributed per run, not per step: the timing records carry a step title while the backend buckets tokens by step id, so no per-step figure can be derived honestly. Token data for a run may also exist unattributed — attributes are stamped at launch, so a formula hooked mid-session reports under a stale or empty instance until the agent respawns.';
-    }
+    if (note) { note.textContent = "list-price equivalent at the provider's published rates as of " + (rep.rates && rep.rates.as_of ? rep.rates.as_of : 'an unknown date') + '; not your bill'; }
   }
 
+  // renderTelemetryBreakdowns renders the report's four breakdowns side by side. Every figure is
+  // the payload's own: the browser sums nothing.
+  function renderTelemetryBreakdowns(vm) {
+    var host = byId('tel-breakdowns'); if (!host) return;
+    var note = byId('tel-breakdowns-note');
+    host.innerHTML = '';
+    if (note) { note.textContent = ''; }
+    if (vm.reportFail) { host.appendChild(el('p', 'tel-empty', 'The console could not read the breakdowns: ' + vm.reportFail)); return; }
+    var rep = vm.report;
+    if (!rep) { host.appendChild(el('p', 'tel-empty', 'Breakdowns still loading…')); return; }
+    if (rep.state === 'error') {
+      host.appendChild(el('p', 'tel-empty', "The console could not read this factory's telemetry: " + (rep.error || 'the factory could not be resolved')));
+      return;
+    }
+    if (telOlderAf(vm) || !rep.breakdowns) { host.appendChild(el('p', 'tel-empty', 'this af reports no cost — see the note under the filters above.')); return; }
+
+    var bd = rep.breakdowns;
+    var cov = rep.coverage || {};
+    if (rep.state === 'degraded' && cov.read_finished === false && cov.roster_read === true) {
+      host.appendChild(el('p', 'tel-note', 'This read was cut short by its time or size budget; the figures below cover part of the records.'));
+    }
+    if (cov.before_upgrade_steps > 0) {
+      host.appendChild(el('p', 'tel-meta', String(cov.before_upgrade_steps) + ' steps recorded before the upgrade are left out; figures are exact from ' + telExactFrom(cov)));
+    }
+    if (rep.totals) {
+      host.appendChild(el('p', 'tel-meta', 'Total (' + telStateLabel(rep.totals) + telAsOfTag(rep.totals.total, rep.rates) + '): '
+        + (rep.totals.total === null ? 'no figure' : telFigText(rep.totals.total, (rep.rates && rep.rates.no_rate_models) || [])) + '; ' + telCoverSince(cov)));
+    } else {
+      host.appendChild(el('p', 'tel-meta', telCoverSince(cov)));
+    }
+    if (bd.by_agent.length === 0) { host.appendChild(el('p', 'tel-empty', 'No cost figure in the selected range.')); return; }
+
+    var figHeads = ['In', 'Out', 'Cache read', 'Cache write', 'Requests', 'List-price equivalent (USD)'];
+    var grid = el('div', 'tel-bd-grid');
+
+    var byAgent = el('table', 'tel-table tel-bd-agent');
+    telHead(byAgent, ['Agent'].concat(figHeads, ['Active time', 'Sessions']));
+    bd.by_agent.forEach(function (e) {
+      var tr = el('tr', 'tel-bd-row');
+      tr.appendChild(el('td', '', e.agent));
+      telTokenCells(tr, e);
+      tr.appendChild(el('td', 'tel-usd', telUSD(e, telUnpriced(e.models))));
+      tr.appendChild(el('td', '', formatMs(e.active_ms)));
+      tr.appendChild(el('td', '', telNum(e.pane_sessions)));
+      byAgent.appendChild(tr);
+    });
+
+    var byModel = el('table', 'tel-table tel-bd-model');
+    telHead(byModel, ['Model'].concat(figHeads, ['Active time']));
+    bd.by_model.forEach(function (e) {
+      var tr = el('tr', 'tel-bd-row');
+      tr.appendChild(el('td', '', e.reported_model));
+      telTokenCells(tr, e);
+      tr.appendChild(el('td', 'tel-usd', telUSD(e, [])));
+      tr.appendChild(el('td', '', formatMs(e.active_ms)));
+      byModel.appendChild(tr);
+    });
+
+    // A run's lines are listed beneath it and are not summed into anything here: its total is the
+    // payload's own.
+    var byRun = el('table', 'tel-table tel-bd-run');
+    telHead(byRun, ['Run'].concat(figHeads));
+    bd.by_run.forEach(function (e) {
+      var tr = el('tr', 'tel-bd-row');
+      tr.appendChild(el('td', '', e.instance_id + ' (' + e.agent + ')'));
+      telTokenCells(tr, e);
+      tr.appendChild(el('td', 'tel-usd', telUSD(e, telUnpriced(e.models))));
+      byRun.appendChild(tr);
+      if (e.steps) {
+        var st = el('tr', 'tel-bd-line');
+        st.appendChild(el('td', '', 'steps'));
+        telTokenCells(st, e.steps);
+        st.appendChild(el('td', 'tel-usd', telUSD(e.steps, [])));
+        byRun.appendChild(st);
+      }
+      (e.lines || []).forEach(function (l) {
+        var ln = el('tr', 'tel-bd-line');
+        ln.appendChild(el('td', '', TEL_RUNLINE_WORDS.hasOwnProperty(l.scope) ? TEL_RUNLINE_WORDS[l.scope] : l.scope));
+        telTokenCells(ln, l);
+        ln.appendChild(el('td', 'tel-usd', telUSD(l, [])));
+        byRun.appendChild(ln);
+      });
+      if (e.grading) {
+        var gr = el('tr', 'tel-bd-grading');
+        gr.appendChild(el('td', '', 'grading'));
+        telTokenCells(gr, e.grading);
+        gr.appendChild(el('td', 'tel-usd', telUSD(e.grading, [])));
+        byRun.appendChild(gr);
+      }
+    });
+
+    var byStep = el('table', 'tel-table tel-bd-step');
+    telHead(byStep, ['Step'].concat(figHeads, ['Wall clock']));
+    bd.by_step.forEach(function (e) {
+      var tr = el('tr', 'tel-bd-row');
+      tr.appendChild(el('td', '', e.formula + '/' + e.step_label));
+      telTokenCells(tr, e);
+      tr.appendChild(el('td', 'tel-usd', telUSD(e, [])));
+      tr.appendChild(el('td', '', formatMs(e.duration_ms) + ' (sum over ' + telNum(e.count) + ' closed steps)'));
+      byStep.appendChild(tr);
+    });
+
+    grid.appendChild(byAgent);
+    grid.appendChild(byModel);
+    grid.appendChild(byRun);
+    grid.appendChild(byStep);
+    host.appendChild(grid);
+    host.appendChild(el('p', 'tel-note', "Active time: working time summed over the agent's sessions, sub-agents, nested sessions and graders; idle excluded; can exceed elapsed time when sub-agents run in parallel"));
+    if (note) { note.textContent = "list-price equivalent at the provider's published rates as of " + (rep.rates && rep.rates.as_of ? rep.rates.as_of : 'an unknown date') + '; not your bill'; }
+  }
+
+  // renderTelemetryTokens lists tokens and requests per part and reported model of every step row,
+  // run line and unattributed worktree, then the report's own total.
   function renderTelemetryTokens(vm) {
     var host = byId('tel-tokens'); if (!host) return;
     var note = byId('tel-tokens-note');
     var win = byId('tel-window');
     host.innerHTML = '';
     if (note) { note.textContent = ''; }
+    if (win) { win.textContent = telRangeText(vm); }
 
-    if (vm.usageFail) {
-      host.appendChild(el('p', 'tel-empty', 'The console could not read token usage: ' + vm.usageFail));
+    if (vm.reportFail) { host.appendChild(el('p', 'tel-empty', 'The console could not read token usage: ' + vm.reportFail)); return; }
+    var rep = vm.report;
+    if (!rep) { host.appendChild(el('p', 'tel-empty', 'Token usage still loading…')); return; }
+    if (rep.state === 'error') {
+      host.appendChild(el('p', 'tel-empty', "The console could not read this factory's telemetry: " + (rep.error || 'the factory could not be resolved')));
       return;
     }
-    var u = vm.usage;
-    if (!u) { host.appendChild(el('p', 'tel-empty', 'Token usage still loading…')); return; }
-    if (win) { win.textContent = (u.window && u.window.limit > 0) ? ('rows capped at ' + u.window.limit) : 'no query window — nothing was queried'; }
-
-    if (u.state === 'error') {
-      host.appendChild(el('p', 'tel-empty', "The console could not read this factory's telemetry: " + (u.error || 'the factory could not be resolved')));
-      return;
-    }
-    var tok = u.tokens || {};
-    var rows = tok.rows || [];
-    if (tok.state !== 'ok') {
-      host.appendChild(el('p', 'tel-empty', telUsageStateText(tok.state, u.cause || tok.detail)));
-      return;
-    }
-    if (rows.length === 0) {
-      host.appendChild(el('p', 'tel-empty', (u.filters && (u.filters.agent || u.filters.instance))
-        ? 'No token rows for agent "' + (u.filters.agent || 'any') + '", run "' + (u.filters.instance || 'any') + '".'
-        : 'No token rows in this window.'));
-      return;
-    }
+    if (telOlderAf(vm) || !rep.totals) { host.appendChild(el('p', 'tel-empty', 'this af reports no cost — see the note under the filters above.')); return; }
+    if (note) { note.textContent = 'steps and run lines that closed in this range'; }
 
     var table = el('table', 'tel-table');
-    var head = el('tr');
-    ['Run', 'Agent', 'Model', 'Step bucket', 'Requests', 'Input', 'Output', 'Total'].forEach(function (h) { head.appendChild(el('th', '', h)); });
-    table.appendChild(head);
-    rows.forEach(function (t) {
-      var tr = el('tr');
-      tr.appendChild(el('td', '', t.formula_run === '' ? '(unattributed)' : t.formula_run));
-      tr.appendChild(el('td', '', t.agent));
-      tr.appendChild(el('td', '', t.model));
-      // The "-tail" split is the product, not an artifact: it is the work a step's closing turn
-      // finished after the step formally ended. Merging it would hide real cost.
-      var bucket = String(t.step_bucket);
-      if (bucket.length > 5 && bucket.slice(-5) === '-tail') {
-        tr.appendChild(el('td', '', bucket.slice(0, -5) + ' (tail — work that continued after the step closed)'));
-      } else {
-        tr.appendChild(el('td', '', bucket));
+    telHead(table, ['Run', 'Agent', 'Step or run line', 'Part', 'Model', 'Configured profile', 'In', 'Out', 'Cache read', 'Cache write', 'Requests', 'List-price equivalent (USD)']);
+    var lines = 0;
+    var list = function (run, agent, scope, profile, cost) {
+      if (!cost || cost.parts.length === 0) {
+        var tr = el('tr', 'tel-tok-row');
+        [run, agent, scope, cost ? telStateLabel(cost) : 'this af reports no cost', '—', profile].forEach(function (c) { tr.appendChild(el('td', '', c)); });
+        telTokenCells(tr, null);
+        tr.appendChild(el('td', 'tel-usd', '—'));
+        table.appendChild(tr);
+        lines += 1;
+        return;
       }
-      tr.appendChild(el('td', '', String(t.requests)));
-      tr.appendChild(el('td', '', String(t.input_tokens)));
-      tr.appendChild(el('td', '', String(t.output_tokens)));
-      tr.appendChild(el('td', '', String(t.total_tokens)));
-      table.appendChild(tr);
+      cost.parts.forEach(function (p) {
+        var tr = el('tr', 'tel-tok-row');
+        [run, agent, scope, TEL_PART_WORDS[p.part], p.reported_model, profile].forEach(function (c) { tr.appendChild(el('td', '', c)); });
+        telTokenCells(tr, p);
+        tr.appendChild(el('td', 'tel-usd', telUSD(p, [])));
+        table.appendChild(tr);
+        lines += 1;
+      });
+    };
+    (rep.rows || []).filter(function (r) { return !('kind' in r) || r.kind === 'step'; }).forEach(function (r) {
+      list(r.instance_id || '—', r.agent, r.step, r.profile === null || r.profile === undefined ? '—' : r.profile, r.cost);
     });
-    host.appendChild(table);
+    (rep.run_lines || []).forEach(function (l) {
+      list(l.instance_id || '—', l.agent, TEL_RUNLINE_WORDS.hasOwnProperty(l.scope) ? TEL_RUNLINE_WORDS[l.scope] : l.scope, '—', l.cost);
+    });
+    (rep.unattributed || []).forEach(function (u) {
+      list('unattributed: ' + u.worktree, '—', '—', '—', u.cost);
+    });
+    if (lines === 0) { host.appendChild(el('p', 'tel-empty', 'No step or run line closed in the selected range.')); return; }
 
-    if (note && tok.truncated === true) {
-      note.textContent = 'Showing ' + rows.length + ' of ' + tok.total + ' rows (capped at ' + ((u.window && u.window.limit) || 'the configured limit') + '). This list is not the total.';
-    }
+    var tot = el('tr', 'tel-total');
+    var label = el('td', '', 'Total — ' + telStateLabel(rep.totals) + telAsOfTag(rep.totals.total, rep.rates) + '; ' + telCoverSince(rep.coverage));
+    label.colSpan = 6;
+    tot.appendChild(label);
+    telTokenCells(tot, rep.totals.total);
+    tot.appendChild(el('td', 'tel-usd', rep.totals.total === null ? '—' : telUSD(rep.totals.total, (rep.rates && rep.rates.no_rate_models) || [])));
+    table.appendChild(tot);
+    host.appendChild(table);
+    host.appendChild(el('p', 'tel-note', "list-price equivalent at the provider's published rates as of " + (rep.rates && rep.rates.as_of ? rep.rates.as_of : 'an unknown date') + '; not your bill'));
   }
 
+  // renderTelemetryMetrics renders the session metrics per agent and per run from the report's
+  // breakdowns.
   function renderTelemetryMetrics(vm) {
     var host = byId('tel-metrics'); if (!host) return;
     var note = byId('tel-metrics-note');
     host.innerHTML = '';
     if (note) { note.textContent = ''; }
 
-    if (vm.usageFail) { host.appendChild(el('p', 'tel-empty', 'The console could not read session metrics: ' + vm.usageFail)); return; }
-    var u = vm.usage;
-    if (!u) { host.appendChild(el('p', 'tel-empty', 'Session metrics still loading…')); return; }
-
-    if (u.state === 'error') {
-      host.appendChild(el('p', 'tel-empty', "The console could not read this factory's telemetry: " + (u.error || 'the factory could not be resolved')));
+    if (vm.reportFail) { host.appendChild(el('p', 'tel-empty', 'The console could not read session metrics: ' + vm.reportFail)); return; }
+    var rep = vm.report;
+    if (!rep) { host.appendChild(el('p', 'tel-empty', 'Session metrics still loading…')); return; }
+    if (rep.state === 'error') {
+      host.appendChild(el('p', 'tel-empty', "The console could not read this factory's telemetry: " + (rep.error || 'the factory could not be resolved')));
       return;
     }
-    var m = u.metrics || {};
-    if (m.state !== 'ok') { host.appendChild(el('p', 'tel-empty', telUsageStateText(m.state, u.cause || m.detail))); return; }
-    var rows = m.rows || [];
-    if (rows.length === 0) {
-      // Every metric was queried and every one succeeded — the rows are absent, not unmeasured.
-      // Saying "no session metrics" here would report an idle factory, when the same shape is what
-      // a renamed metric produces: the names this factory asks for no longer match the ones being
-      // recorded, with recording on and the backend healthy.
-      //
-      // The condition is derived here rather than taken on trust: the CLI appends one state per
-      // metric QUERIED, so state 'ok' with no rows means every query succeeded and none returned a
-      // series. Deriving it keeps this honest when an older console fronts a newer af — which the
-      // rendezvous no-op makes routine — and m.detail names which metrics went silent when it is
-      // there. It is appended, never used as the condition, so a payload without it still gets the
-      // truthful sentence rather than falling back to the misleading one.
-      var quiet = 'No session metric returned a value, though every one was queried. This factory may simply be idle, or the metric names it asks for may no longer match the ones being recorded — the two look identical from here.';
-      host.appendChild(el('p', 'tel-empty', m.detail ? quiet + ' (' + m.detail + ')' : quiet));
+    if (telOlderAf(vm) || !rep.breakdowns) { host.appendChild(el('p', 'tel-empty', 'this af reports no cost — see the note under the filters above.')); return; }
+
+    var bd = rep.breakdowns;
+    var cov = rep.coverage || {};
+    host.appendChild(el('p', 'tel-meta', telCoverSince(cov)));
+    if (bd.by_agent.length === 0) {
+      // "Nothing closed" and "everything closed before the upgrade" are different facts, and
+      // neither is an idle factory.
+      var sbs = cov.scopes_by_state || {};
+      var closed = ['exact', 'settling', 'before_upgrade', 'partial', 'unverified', 'unmeasured'].filter(function (k) { return sbs[k] > 0; });
+      if (closed.length === 0) {
+        host.appendChild(el('p', 'tel-empty', 'No step closed in the selected range'));
+      } else if (closed.length === 1 && closed[0] === 'before_upgrade') {
+        host.appendChild(el('p', 'tel-empty', 'Every step in this range was recorded before the upgrade; figures are exact from ' + telExactFrom(cov)));
+      } else {
+        var nf = cov.no_figure_by_reason || {};
+        var why = Object.keys(nf).filter(function (k) { return nf[k] > 0; }).map(function (k) {
+          return (TEL_REASON_LABELS.hasOwnProperty(k) ? TEL_REASON_LABELS[k] : k) + ' (' + String(nf[k]) + ')';
+        });
+        host.appendChild(el('p', 'tel-empty', 'No step in this range has a figure yet' + (why.length > 0 ? ': ' + why.join('; ') : '.')));
+      }
       return;
     }
 
-    var table = el('table', 'tel-table');
-    var head = el('tr');
-    ['Metric', 'Agent', 'Instance', 'Value'].forEach(function (h) { head.appendChild(el('th', '', h)); });
-    table.appendChild(head);
-    rows.forEach(function (row) {
-      var tr = el('tr');
-      tr.appendChild(el('td', '', row.metric));
-      tr.appendChild(el('td', '', row.agent === '' ? '—' : row.agent));
-      tr.appendChild(el('td', '', row.instance === '' ? '—' : row.instance));
-      tr.appendChild(el('td', '', row.value));       // a STRING on the wire; never coerced
-      table.appendChild(tr);
+    [['Agent', bd.by_agent], ['Run', bd.by_run]].forEach(function (group) {
+      var table = el('table', 'tel-table');
+      telHead(table, [group[0], 'Pane sessions', 'Nested sessions', 'Grader runs', 'Active time', 'In', 'Out', 'Cache read', 'Cache write', 'Requests', 'List-price equivalent (USD)']);
+      group[1].forEach(function (e) {
+        var tr = el('tr', 'tel-met-row');
+        tr.appendChild(el('td', '', e.instance_id ? e.instance_id + ' (' + e.agent + ')' : e.agent));
+        tr.appendChild(el('td', '', telNum(e.pane_sessions)));
+        tr.appendChild(el('td', '', telNum(e.nested_sessions)));
+        tr.appendChild(el('td', '', e.grader_runs === null ? 'unknown' : telNum(e.grader_runs)));
+        tr.appendChild(el('td', '', formatMs(e.active_ms)));
+        telTokenCells(tr, e);
+        tr.appendChild(el('td', 'tel-usd', telUSD(e, telUnpriced(e.models))));
+        table.appendChild(tr);
+        (e.models || []).forEach(function (m) {
+          var mr = el('tr', 'tel-model-row');
+          mr.appendChild(el('td', '', 'Model'));
+          var name = el('td', '', m.reported_model);
+          name.colSpan = 4;
+          mr.appendChild(name);
+          telTokenCells(mr, m);
+          mr.appendChild(el('td', 'tel-usd', telUSD(m, [])));
+          table.appendChild(mr);
+        });
+      });
+      host.appendChild(table);
     });
-    host.appendChild(table);
-    if (note) {
-      note.textContent = 'Session metrics are an instant reading and do not honour the window above.';
-    }
-  }
-
-  // The usage enum is closed at five values and carries only conditions that actually prevented or
-  // degraded a query. Recording-off is deliberately absent: the gate never short-circuits the query,
-  // so historical backend data stays readable after `af telemetry off`.
-  function telUsageStateText(state, detail) {
-    var tail = detail ? ' (' + detail + ')' : '';
-    if (state === 'not_installed') { return 'No telemetry endpoint is configured, so nothing was queried' + tail + '.'; }
-    if (state === 'backend_down') { return 'The backend did not answer the query' + tail + '.'; }
-    if (state === 'credential_rejected') { return 'The backend was reachable but the credential was rejected' + tail + '.'; }
-    if (state === 'query_failed') { return 'The query reached the backend and failed' + tail + '.'; }
-    return 'The query did not complete' + tail + '.';
+    host.appendChild(el('p', 'tel-note', "Active time: working time summed over the agent's sessions, sub-agents, nested sessions and graders; idle excluded; can exceed elapsed time when sub-agents run in parallel"));
+    if (note) { note.textContent = "list-price equivalent at the provider's published rates as of " + (rep.rates && rep.rates.as_of ? rep.rates.as_of : 'an unknown date') + '; not your bill'; }
   }
 
   function formatMs(ms) {
@@ -2504,6 +2895,27 @@
       err.textContent = vm.filterFail;
       err.hidden = !vm.filterFail;
     }
+    // The new controls stay off until a report has offered filter options: a flag sent to an older
+    // af is refused, and the refusal would hide the very report that says the af is older. A later
+    // 400, relay failure or error envelope does not turn them off again.
+    var older = telOlderAf(vm);
+    var live = !vm.olderAf && !!(vm.options && vm.options.steps);
+    ['tel-model', 'tel-step', 'tel-since', 'tel-until', 'tel-range-24h', 'tel-range-7d', 'tel-range-30d', 'tel-range-all'].forEach(function (id) {
+      var c = byId(id);
+      if (c) { c.disabled = !live; }
+    });
+    var compat = byId('tel-compat');
+    if (compat) {
+      compat.hidden = !older;
+      compat.textContent = older ? 'This af is older than the console: it reports no filter options or cost figures, so the model, step and time-range filters are turned off. Upgrade af to use them.' : '';
+    }
+    var mn = byId('tel-model-note');
+    if (mn) { mn.textContent = vm.model ? "A step matches when any of its requests reported this model; its figures then count only that model's requests, so a row shows less than the step's full total." : ''; }
+    // A response that lands while the operator is typing a time must not overwrite the entry.
+    var since = byId('tel-since');
+    if (since && document.activeElement !== since) { since.value = telLocalInput(vm.since); }
+    var until = byId('tel-until');
+    if (until && document.activeElement !== until) { until.value = telLocalInput(vm.until); }
     telSyncOptions(vm);
   }
 
@@ -2512,6 +2924,8 @@
     if (!opts) { return; }
     telFillSelect(byId('tel-agent'), opts.agents, vm.agent, 'All agents');
     telFillSelect(byId('tel-instance'), opts.runs, vm.instance, 'All runs');
+    if (opts.models) { telFillSelect(byId('tel-model'), opts.models, vm.model, 'All models'); }
+    if (opts.steps) { telFillStepSelect(byId('tel-step'), opts.steps, opts.run_lines || [], vm.step); }
   }
 
   function telFillSelect(sel, values, current, allLabel) {
@@ -2534,11 +2948,40 @@
     }
   }
 
+  // A step is selected by its formula/label value and shown by its title, with the value beside it
+  // because two formulas can share a title.
+  function telFillStepSelect(sel, steps, runLines, current) {
+    if (!sel) { return; }
+    sel.innerHTML = '';
+    sel.appendChild(el('option', '', 'All steps'));
+    sel.firstChild.value = '';
+    var seen = false;
+    steps.forEach(function (s) {
+      var o = el('option', '', (s.title !== '' ? s.title : s.label) + ' (' + s.value + ')');
+      o.value = s.value;
+      if (s.value === current) { o.selected = true; seen = true; }
+      sel.appendChild(o);
+    });
+    runLines.forEach(function (n) {
+      var o = el('option', '', TEL_RUNLINE_WORDS.hasOwnProperty(n) ? TEL_RUNLINE_WORDS[n] : n);
+      o.value = n;
+      if (n === current) { o.selected = true; seen = true; }
+      sel.appendChild(o);
+    });
+    if (current && !seen) {
+      var u = el('option', '', current + ' (unknown)');
+      u.value = current;
+      u.selected = true;
+      sel.appendChild(u);
+    }
+  }
+
   function renderTelemetry() {
     var vm = TelemetryViewModel;
     renderTelemetryChrome(vm);
     renderTelemetryBanner(vm);
     renderTelemetrySteps(vm);
+    renderTelemetryBreakdowns(vm);
     renderTelemetryTokens(vm);
     renderTelemetryMetrics(vm);
   }
@@ -2657,7 +3100,7 @@
     renderDarkGroup(q); // additive pass, AFTER the untouched lit pipeline above
   }
 
-  // The dimmed "Dark" group (#500): stopped agents rendered as View-only cards, appended AFTER the
+  // The dimmed "Dark" group: stopped agents as dimmed cards, appended AFTER the
   // lit pipeline. Keyed on !a.running — NEVER status === "stopped", which diverges on the
   // liveness-probe-failure path. It honors the "Stopped" segment itself: visible only under the All
   // or Stopped filters.
@@ -2677,8 +3120,23 @@
     darkGrid.hidden = dark.length === 0;
   }
 
-  // darkCard is the stopped-agent card variant: dimmed, name + "Stopped" badge + last-known formula,
-  // and a View button ONLY — no Down/Reset menu, since a stopped agent has nothing to stop.
+  // openStepOf is the one test of "does the row name an open step" for both the line and Up. It
+  // never falls back to step_id: a ready step can belong to another agent.
+  function openStepOf(a) {
+    if (!a || !a.open_step_id) return null;
+    return { id: a.open_step_id, title: a.open_step_title };
+  }
+
+  // af sling prefixes every step bead's title with "Step: "; the strip is display only.
+  function openStepLabel(s) {
+    var t = s.title || '';
+    if (t.indexOf('Step: ') === 0) t = t.slice('Step: '.length);
+    return t || s.id;
+  }
+
+  // darkCard is the stopped-agent card variant: dimmed, name + "Stopped" badge + last-known formula
+  // and View, plus the open step and Up when the row names one. It never has a Down/Reset menu,
+  // since a stopped agent has nothing to stop.
   function darkCard(a) {
     var li = el('li', 'sign s-idle dark');
     li.setAttribute('data-name', a.name);
@@ -2699,13 +3157,58 @@
     step.appendChild(el('span', 'tt', a.formula ? ('last: ' + a.formula) : 'no recorded formula'));
     li.appendChild(step);
 
+    // A step and a button taken from data the Floor could not refresh would be presented as current fact.
+    var open = FloorViewModel.readFailed || a.step_state === 'error' ? null : openStepOf(a);
+    if (!FloorViewModel.readFailed && a.step_state === 'error') {
+      var unknown = el('div', 'step');
+      unknown.appendChild(el('span', 'tt', 'step unknown: the issue store could not be read'));
+      li.appendChild(unknown);
+    }
+    if (open) {
+      var current = el('div', 'step');
+      current.appendChild(el('span', 'nm', 'Current Step:'));
+      current.appendChild(el('span', 'tt', openStepLabel(open)));
+      li.appendChild(current);
+    }
+
     var acts = el('div', 'acts');
     var view = el('button', 'btn primary', 'View');
     view.type = 'button';
     view.addEventListener('click', function () { FloorViewModel.viewAgent(a.name); });
     acts.appendChild(view);
+    if (open) {
+      var up = el('button', 'btn', 'Up');
+      up.type = 'button';
+      // The group is rebuilt on every poll, so the in-flight state lives in the view-model.
+      var st = FloorViewModel.starting[a.name];
+      if (st) { up.disabled = true; up.textContent = st === 'queued' ? 'Queued' : 'Starting…'; }
+      up.addEventListener('click', function () { FloorViewModel.upAgent(a.name); });
+      acts.appendChild(up);
+    }
     li.appendChild(acts);
     return li;
+  }
+
+  // showStartReport is read after the refresh. No title says this click started the agent: exit 0
+  // also covers one that was already running, and a request with no reply may still have started it.
+  function showStartReport(name, reply) {
+    var box = byId('start-report'); if (!box) return;
+    var title, text;
+    if (reply.error) {
+      title = 'Up ' + name + ': no reply from the console';
+      text = String(reply.error);
+    } else {
+      text = (reply.env && reply.env.message) || '';
+      if (!reply.env || !reply.env.ok) title = 'Up ' + name + ': the start did not complete';
+      else if (FloorViewModel.readFailed) title = 'Up ' + name + ': af up exited 0; the Floor could not be re-read';
+      else if (FloorViewModel.agents.some(function (a) { return a.name === name && a.running; })) {
+        title = 'Up ' + name + ': af up exited 0, and ' + name + ' is running';
+      } else title = 'Up ' + name + ': af up exited 0, and ' + name + ' is not running';
+    }
+    byId('start-report-title').textContent = title;
+    byId('start-report-text').textContent = text;
+    box.hidden = false;
+    box.scrollIntoView({ block: 'nearest' });
   }
 
   function el(tag, cls, text) {
@@ -2817,6 +3320,7 @@
     byId('pwr-shutdown').addEventListener('click', function () { PowerBarViewModel.shutDown(); });
     byId('pwr-shutdown-reset').addEventListener('click', function () { PowerBarViewModel.shutDownReset(); });
     var es = byId('empty-start'); if (es) es.addEventListener('click', function () { PowerBarViewModel.startFactory(); });
+    var srd = byId('start-report-dismiss'); if (srd) srd.addEventListener('click', function () { FloorViewModel.dismissStartReport(); });
     byId('refresh').addEventListener('click', function () { AppViewModel.refresh(); toast('Floor refreshed'); });
 
     byId('floor-search').addEventListener('input', function (e) { FloorViewModel.search(e.target.value); });
@@ -2836,8 +3340,16 @@
     // route-aware — its #refresh is hardcoded to the Floor — so reusing it here would refresh the
     // wrong view.
     var tr = byId('tel-refresh'); if (tr) tr.addEventListener('click', function () { TelemetryViewModel.refresh().then(function () { toast('Telemetry refreshed'); }); });
-    var ta = byId('tel-agent'); if (ta) ta.addEventListener('change', function () { TelemetryViewModel.setFilter(ta.value, TelemetryViewModel.instance); });
-    var ti = byId('tel-instance'); if (ti) ti.addEventListener('change', function () { TelemetryViewModel.setFilter(TelemetryViewModel.agent, ti.value); });
+    var ta = byId('tel-agent'); if (ta) ta.addEventListener('change', function () { TelemetryViewModel.setFilter({ agent: ta.value }); });
+    var ti = byId('tel-instance'); if (ti) ti.addEventListener('change', function () { TelemetryViewModel.setFilter({ instance: ti.value }); });
+    var tm = byId('tel-model'); if (tm) tm.addEventListener('change', function () { TelemetryViewModel.setFilter({ model: tm.value }); });
+    var tsp = byId('tel-step'); if (tsp) tsp.addEventListener('change', function () { TelemetryViewModel.setFilter({ step: tsp.value }); });
+    var tsi = byId('tel-since'); if (tsi) tsi.addEventListener('change', function () { TelemetryViewModel.setFilter(telInstantPatch('since', tsi.value)); });
+    var tun = byId('tel-until'); if (tun) tun.addEventListener('change', function () { TelemetryViewModel.setFilter(telInstantPatch('until', tun.value)); });
+    var r24 = byId('tel-range-24h'); if (r24) r24.addEventListener('click', function () { TelemetryViewModel.choosePreset('24h'); });
+    var r7 = byId('tel-range-7d'); if (r7) r7.addEventListener('click', function () { TelemetryViewModel.choosePreset('7d'); });
+    var r30 = byId('tel-range-30d'); if (r30) r30.addEventListener('click', function () { TelemetryViewModel.choosePreset('30d'); });
+    var rall = byId('tel-range-all'); if (rall) rall.addEventListener('click', function () { TelemetryViewModel.choosePreset('all'); });
     document.querySelectorAll('.seg button').forEach(function (b) {
       b.addEventListener('click', function () { FloorViewModel.filterByStatus(b.getAttribute('data-filter')); });
     });
@@ -2851,14 +3363,23 @@
   function boot() {
     wire();
     syncNav(AppViewModel.currentRoute);                            // JS owns the initial highlight (not the frozen HTML attr)
-    FloorViewModel.refresh();
+    // The first refresh is no operator request either, and the page's build was minted moments ago.
+    FloorViewModel.refresh(true);
+    // A build reload lands the operator on the route they asked for; the key is consumed so a later
+    // manual reload starts at the Floor as before.
+    var route = '';
+    try {
+      route = window.sessionStorage.getItem(BUILD_ROUTE_KEY) || '';
+      window.sessionStorage.removeItem(BUILD_ROUTE_KEY);
+    } catch (e) { /* no sessionStorage — no build reload stored a route */ }
+    if (route) { AppViewModel.navigate(route); }
     setInterval(function () {
-      FloorViewModel.refresh();
+      FloorViewModel.refresh(true);
       // Poll the dispatch feed too while its view is active (same 5s cadence).
-      if (AppViewModel.currentRoute === 'dispatch') { DispatchViewModel.refresh(); }
+      if (AppViewModel.currentRoute === 'dispatch') { DispatchViewModel.refresh(true); }
       // Poll the open agent-detail view too (poll-ONLY-while-open) — keyed on the
       // parameterized "agent/" route so the snapshot refreshes every 5s exactly while it is visible.
-      if (AppViewModel.currentRoute.indexOf('agent/') === 0) { AgentDetailViewModel.refresh(); }
+      if (AppViewModel.currentRoute.indexOf('agent/') === 0) { AgentDetailViewModel.refresh(true); }
     }, 5000);
     setInterval(tickStale, 1000);                                  // honest staleness clock
     window.setTimeout(function () { document.body.classList.remove('boot'); }, 1400);

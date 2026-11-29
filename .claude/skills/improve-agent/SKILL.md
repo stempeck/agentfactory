@@ -49,7 +49,9 @@ Phase 2 already knows which steps are suspect.
 
     Read the JSON body, not the exit code: this command reports infrastructure failure as data and
     still exits 0. Branch on the `state` VALUE, which every payload carries: `"error"` means the
-    read failed, `"ok"` and `"degraded"` both mean the payload is the report.
+    read failed, `"ok"` and `"degraded"` both mean the payload is the report. The same rows carry
+    each step's tokens and dollars in `rows[].cost`, which Phase 1.5b reads; this phase reads the
+    context figures beside it.
 
 3. **Select the steps worth reviewing.** From `rows[]`, take every step matching any of:
 
@@ -112,24 +114,33 @@ then not running the efficiency objective, and a ranking nobody will act on is s
     af telemetry band --instance <instance_id> --json
     ```
 
-    Branch on the `state` VALUE in each, exactly as Phase 1.5 does. `band` answers with no rows
-    when the formula has not been run often enough to have learned medians; that is an answer, not
-    a failure, and it means step 3 below is the whole review.
+    Branch on the `state` VALUE in each, exactly as Phase 1.5 does. The report is where tokens
+    and dollars come from (`rows[].cost`); `band` is read for direction only. `band` answers with
+    no rows when the formula has not been run often enough to have learned medians; that is an
+    answer, not a failure, and it means step 3 below is the whole review.
 
-2. **Rank the steps by what they generated.** Score each of the report's `rows[]` as
-   `out_tokens + subagent_tokens` and take the top three.
+2. **Rank the steps by what they cost.** Take the report's `rows[]` whose `kind` is `step` (a
+   `run_line` row, such as this improvement session, is not a step) and score each by its
+   `rows[].cost.total`: by `usd` when every scored step has a dollar figure, otherwise every step
+   by its tokens (`in_tokens + out_tokens + cache_read_tokens + cache_write_tokens`). One sort key
+   for the whole ranking: never rank one step by dollars and another by tokens. Take the top three.
 
-    **Both keys are `null` on any step the run did not measure.** `null` is not `0`. An unmeasured
-    step must never rank as a cheap one — say it was not measured and leave it out of the ranking.
+    **A step with no figure is not a cheap step.** `cost.total` is `null` when `cost.state` is
+    `open`, `before_upgrade` or `unmeasured`, and `usd` is `null` where a model has no rate.
+    `null` is not `0`. Say the step was not measured (with its `cost.state`) and leave it out of
+    the ranking. A figure whose `cost.state` is `settling`, `partial` or `unverified` is ranked,
+    and its state is quoted beside it.
 
     Then read, on the same rows:
 
     | Figure | What it tells you |
     |--------|-------------------|
+    | `cost.parts[]` with `part` `subagent` | what the step's sub-agents spent — often the larger half of its cost |
+    | `cost.parts[]` with `part` `grading` | what the gates' graders spent judging the step's turns |
+    | `cost.total.out_tokens`, `cost.total.think_tokens` | what the step generated, and how much of it the host reports as thinking |
     | `thinking_share` | the fraction of `out_tokens` attributed to thinking; high means the step deliberated rather than produced |
     | `think_tokens_est` | the estimate that share is computed from |
     | `peak_ctx_tokens` | the fullest the window got while the step ran |
-    | `subagent_tokens` | what the step's sub-agents spent — often the larger half of its cost |
 
     From `band`'s `rows[].figures[]`, read the figures named `out_tokens`, `subagent_tokens` and
     `think_tokens` — that last one is the host's EXACT thinking figure, not the estimate above —
@@ -158,8 +169,9 @@ gate steps, the artifact paths named in step text, and the protected capture dir
 mail, so an edit that buys tokens by dropping a gate is not a saving — it is a finding against you.
 
 **Output** — state explicitly:
-- **Measured?**: "no generation figures for instance `<id>`", or the top three steps with their
-  `out_tokens + subagent_tokens` scores
+- **Measured?**: "no cost figures for instance `<id>`", or the top three steps with their
+  `rows[].cost.total` scores (dollars, or tokens when a scored step has no dollar figure, saying
+  which) and the steps left out with their `cost.state`
 - **Per ranked step**: step id, the authoring pattern named (or "task-inherent"), and the band
   `direction` where `band` returned data
 
@@ -185,7 +197,7 @@ Before designing any fix, categorize the gap. State which type:
 | **Wrong output location** | Artifacts written to wrong path (relative vs absolute, variable resolution) | `## Wrong Output Location` |
 | **Signal/ordering failure** | Agent didn't send required signal, steps ran out of order, race condition | `## Signal Ordering` |
 | **Enforcement gap** | Step instructions exist but agent can bypass without consequence | `## Enforcement Gap` |
-| **Authoring-artifact waste** | Step re-reads, re-copies or re-derives something the run already produced; high `out_tokens`/`subagent_tokens` for little new output | `## Authoring-Artifact Waste` |
+| **Authoring-artifact waste** | Step re-reads, re-copies or re-derives something the run already produced; a high `rows[].cost` (tokens and dollars, its `subagent` part included) for little new output | `## Authoring-Artifact Waste` |
 
 State: "This is a **<category>** failure because <one sentence>."
 

@@ -207,8 +207,8 @@ func appendTelemetryRecord(factoryRoot string, ev telemetry.StepEvent) {
 // A missing start (telemetry switched on mid-formula) yields zeroes, which is honest: the
 // encoder then produces a zero-length span rather than a fabricated duration.
 //
-// This reads the agent's log on the lifecycle path, which is a real cost — bounded by the log's
-// rotation cap, and narrowed to one instance by the filter, but a parse nonetheless. It is paid
+// This reads the agent's log on the lifecycle path, which is a real cost — every generation the
+// store retains, narrowed to one instance by the filter, but a parse nonetheless. It is paid
 // deliberately: the alternative is a second derivation of step_seq that could disagree with af
 // prime's, and two numbers that disagree are worse than one number that costs a file read.
 //

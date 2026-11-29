@@ -119,9 +119,21 @@ description = """
 Take the top {{falsify_budget}} notes from the inherit step, highest-consequence first, and
 genuinely try to disprove each one against present reality.
 
+First confirm your base. A worktree is cut from the factory root's checkout without a
+fetch, so it can lag the remote, and a code verdict from a stale base is wrong:
+
+    git fetch -q origin && git rev-list --count HEAD..origin/HEAD
+
+Non-zero means judge code claims against `origin/HEAD` (`git show origin/HEAD:<path>`),
+not against your checkout.
+
 Attempt to break it, not to confirm it. Re-run the command. Re-read the file at
 the cited line. Resolve the issue link. Check whether the file still exists.
 Looking for confirmation will find it every time and is worth nothing.
+
+A verdict in your own earlier dispatch record or handoff is inherited too. Re-derive
+it before sending it again: a copied-forward verdict can tell an owner to expire a
+note that still holds.
 
 For each:
 - **Held under attack** → `af memory graduate <id> --to <where it now belongs>`
@@ -144,6 +156,10 @@ For each:
   Before sending, check whether the owner has run since: its status in
   `af agents list --json`, and the date of the newest note in its vault. A stopped
   owner with no newer note is dormant; it has not seen any earlier mail either.
+  Send anyway, because only the owner has standing, but expect the mail to be lost:
+  `af sling --reset` and `af down --reset` close every bead assigned to the agent,
+  mail included, so a stopped owner usually loses it unread. Judge whether an owner
+  acted by its note's status in the vault, never by the mail.
 
   State plainly that the agent should re-check before expiring. You may have tested
   from the wrong worktree or branch, and it holds local context you do not. You are
@@ -159,7 +175,7 @@ For each:
   ```
 
 - **Evidence no longer resolves, owning agent unknown or not in `agents.json`** →
-  nobody can act but the operator; carry it to the handoff under UNACTIONED
+  nobody has standing to retire it; list it in the handoff under UNACTIONED, for the record
 - **Untestable from here** → leave it, and record explicitly that it went untested
 
 An untestable note is NOT a surviving note. It is a note nobody has checked. Say
@@ -244,35 +260,25 @@ Sections, in this order:
    found a live session. This is a log. It needs nothing from the operator, and
    the manager should not escalate it.
 
-4. **UNACTIONED** — the section that earns a human's attention. Any note you have
-   now dispatched **twice or more** — check your own vault for prior
-   "dispatched stale-note" entries before writing this section. An agent told twice
-   that still serves the note is either dormant or not reading its mail. Say which:
-   the liveness check from the falsify step answers it, and a dormant owner has not
-   seen the mail at all. A hand edit is the remedy at that point, so give it complete:
-
-   ```
-   id:     <note id>
-   agent:  <owning agent>
-   owner:  <running|stopped>, newest note <date>
-   file:   .agentfactory/memory/<agent>/<note-id>.md
-   sweeps: dispatched <n> times, first on <date>
-   retire: sed -i 's/^status: active$/status: expired/' <file>
-   ```
-
-   The file stays on disk and the read path honours the mark, so this is reversible
-   and destroys nothing — say so. A human unsure whether a change is safe defers it,
-   and deferred rot is what this patrol exists to catch.
+4. **UNACTIONED** — two parts:
+   - **Outside the vault**: a formula, code or config defect you found while testing
+     a note that would misdirect work already in flight. This is the part that earns
+     a human's attention. Give the file:line and the probe that shows it.
+   - **For the record**: notes you have now dispatched **twice or more** (check your
+     own vault for prior "dispatched stale-note" entries), and stale notes with no
+     owning agent. One line each: note id, agent, owner running|stopped with its
+     newest note date, times dispatched. Request nothing. Nobody hand-edits another
+     agent's vault on lineage's behalf; the owner retires its own notes when it runs.
 
 5. **UNCHECKED** — inherited notes that went untested this run, and why they could
    not be tested from here
 6. **NEW** — notes you recorded, flagged `UNVERIFIED` where they are
 7. **NEXT** — the single claim the next run should attack first
 
-**Guidance for the manager**, state it in the mail: surface section 4 to the
-operator immediately when a stale note would misdirect work already in flight;
-otherwise batch it into the next digest. Sections 1, 2, 3 and 6 are a log — do not
-escalate them.
+**Guidance for the manager**, state it in the mail: surface section 4's
+outside-the-vault items to the operator immediately when they would misdirect work
+already in flight; otherwise batch them into the next digest. Section 4's record and
+sections 1, 2, 3 and 6 are a log — do not escalate or carry them.
 
 Section 5 is the one that will be tempting to omit and must not be. Silence about
 what went unchecked is how an untested claim gets promoted to fact by attrition.

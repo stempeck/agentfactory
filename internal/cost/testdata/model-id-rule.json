@@ -1,0 +1,55 @@
+{
+  "_comment": "RL-26 / RL-130: the model-id rule (^[A-Za-z0-9][A-Za-z0-9._:/-]*$, at most 64) and the modifier rule (^[a-z][a-z0-9_]*$, at most 32). Phase 4 reads the same lists for web/internal/exec/validate.go.",
+  "accepted": [
+    "claude-fable-5",
+    "claude-fable-5-1",
+    "claude-fable-5-2",
+    "claude-haiku-5-5",
+    "claude-haiku-4-5",
+    "claude-haiku-4-5-20251001",
+    "claude-opus-4-8",
+    "claude-opus-5",
+    "claude-opus-5-5",
+    "claude-sonnet-5",
+    "claude-sonnet-5-5",
+    "gpt-5.6-luna",
+    "gpt-5.6-sol",
+    "gpt-5.6-terra",
+    "qwen/qwen3.8-27b",
+    "openai/gpt-5.6-sol",
+    "chatgpt/responses/gpt-5.6-sol",
+    "us.anthropic.claude-opus-4-8-v1:0",
+    "claude-fable-5-fast",
+    "qwen/qwen3-coder-next",
+    "claude-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  ],
+  "rejected": [
+    "<synthetic>",
+    "\u001b[31mclaude-opus-5-5\u001b[0m",
+    "claude-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "claude-sonnet-5[1m]",
+    "claude-opus-5-5\n",
+    "",
+    "-x",
+    "claud\u00e9",
+    " claude-opus-5-5"
+  ],
+  "modifiers_accepted": [
+    "standard",
+    "global",
+    "not_available",
+    "fast",
+    "us",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  ],
+  "modifiers_rejected": [
+    "Standard",
+    "fast-mode",
+    "Fast!",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "",
+    "_x",
+    "1x",
+    "standard\n"
+  ]
+}

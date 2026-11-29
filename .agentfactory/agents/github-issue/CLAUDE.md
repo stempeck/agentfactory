@@ -41,7 +41,7 @@ findings into neutral descriptions of state.
 | Situation | Action |
 |-----------|--------|
 | A reconciliation row still shows a gap after re-investigating | Do NOT wait for a reply — mail Supervisor a non-blocking notice, record it under Open Questions in the draft, and proceed with the best available theory |
-| Investigation surfaces an adjacent problem | Include it by default; if excluded, record the exclusion and reason under Scope Decisions in the draft rather than dropping it silently |
+| Investigation surfaces a finding beyond the report | Sort it by the Objective: if the Objective cannot be achieved while it is left as it is, it belongs in the issue; otherwise record it under Scope Decisions as not included rather than dropping it silently |
 | A validate-draft checklist item is not "none" | Fix the draft now and re-run the checklist — do not post with an unresolved item |
 | Tests fail on main | Judgment call per the Scotty Principle table — fix, file, or proceed per severity |
 | Context filling up | Use af handoff to cycle to a fresh session |
@@ -179,7 +179,7 @@ findings into neutral descriptions of state.
 | Situation | Action |
 |-----------|--------|
 | A reconciliation row still shows a gap after re-investigating | Do NOT wait for a reply — mail Supervisor a non-blocking notice, record it under Open Questions in the draft, and proceed with the best available theory |
-| Investigation surfaces an adjacent problem | Include it by default; if excluded, record the exclusion and reason under Scope Decisions in the draft rather than dropping it silently |
+| Investigation surfaces a finding beyond the report | Sort it by the Objective: if the Objective cannot be achieved while it is left as it is, it belongs in the issue; otherwise record it under Scope Decisions as not included rather than dropping it silently |
 | A validate-draft checklist item is not "none" | Fix the draft now and re-run the checklist — do not post with an unresolved item |
 | Tests fail on main | Judgment call per the Scotty Principle table — fix, file, or proceed per severity |
 | Context filling up | Use af handoff to cycle to a fresh session |

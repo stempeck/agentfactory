@@ -250,12 +250,10 @@ These are the limits of what the surface can tell you. They are written here rat
 discovered, because each one has a failure mode where a reader would otherwise draw a stronger
 conclusion than the data supports.
 
-- **The learning plane is local, and permanently so.** Every figure the policy reasons about comes
-  from `.agentfactory/telemetry/` and from Claude Code session transcripts on the same host. The
-  telemetry *backend* cannot supply them: `af telemetry usage` returns `query_failed` for the
-  per-step token columns because the backend's logs stream does not carry them. That is a known gap
-  in the backend, not a fault in the factory or the console — and it means a factory whose telemetry
-  export is healthy still learns nothing from the backend.
+- **The learning plane is local.** Every figure the policy reasons about comes from
+  `.agentfactory/telemetry/` and from Claude Code session transcripts on the same host, so what a
+  factory learns does not depend on its telemetry export reaching a backend. With recording off, a
+  step close records nothing, and so nothing is learned from it.
 - **Fail-open means ADMIT.** When there is no occupancy reading, no window (the session window
   when observed, the predicted window when there is no session), or no learned data for a step, the
   admission predicate answers `observe` rather than `no-fit`, and the step proceeds. "We have no
@@ -296,11 +294,12 @@ conclusion than the data supports.
   only that it did nothing the bar measures. Where that question is actually answered is
   `af telemetry compare --json`, which carries `in_tokens` and `cache_read_tokens` beside the verdict
   — per **run**, not per step, so the answer is coarser than the verdict it qualifies.
-  `af telemetry report --json` carries neither of those two columns. The nearest it does carry per
-  step is `cum_tokens_delta`, which *is* a spend figure — the difference across the step, and the
-  direct answer to what the step cost — but a total one, so it cannot separate input from output and
-  cannot tell a slimming change from a shorter answer; and `ctx_tokens_start`, which is occupancy,
-  what the window held rather than what was paid to fill it.
+  `af telemetry report --json` carries both of those two columns per step too, under `cost`
+  (`cost.total`, and each of `cost.parts[]`), for the question about one step. Beside them the row
+  keeps two at-close figures: `cum_tokens_delta` is an at-close decision figure, not the step's cost —
+  the difference across the step as its close saw it, a total that cannot separate input from output
+  or tell a slimming change from a shorter answer; and `ctx_tokens_start` is occupancy, what the
+  window held rather than what was paid to fill it.
 - **Effort is session-granular, and the metric is per run.** A chosen level applies to the *next*
   session, so a step that runs start to finish inside one session never sees the level move, and a
   session that spans several steps applies one level to all of them. The arm therefore cannot be
@@ -312,8 +311,9 @@ conclusion than the data supports.
 `af telemetry report --json` carries, per step, four different things and it is worth keeping them
 apart: what the window *held* (`ctx_tokens_start`, `ctx_tokens_end`, `ctx_tokens_total`,
 `ctx_used_pct`), what the step *generated* (`out_tokens`, `think_tokens_est`, `thinking_share`,
-`peak_ctx_tokens`, `subagent_tokens`), what the step *cost* (`cum_tokens_delta`, a total spend
-figure), and what it was *judged against* (`ctx_bound_tokens`). The last two are why the row carries
+`peak_ctx_tokens`, `subagent_tokens`), what the step had *spent by its close* (`cum_tokens_delta`,
+the at-close figure the decisions read; what the step cost is under `cost`), and what it was
+*judged against* (`ctx_bound_tokens`). The last two are why the row carries
 two verdicts rather than one: `over_occupancy` compares what was held to the bound,
 `over_consumption` compares what was spent to it. Every one
 is an explicit `null` when it was not measured, never a `0` — "nobody measured this" and "this was

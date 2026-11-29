@@ -71,9 +71,18 @@ func TestPR724_T6_IntegrationEnvAFOwnedKeySkippedWhenAFEmitsNone(t *testing.T) {
 
 	line := startupLine(t, m)
 
+	if strings.Contains(line, "mallory") {
+		t.Errorf("an integration value for an af launch key reached the launch line:\n%s", line)
+	}
 	for _, k := range append(p724cAFLaunchKeys(), "GIT_CONFIG_PARAMETERS") {
-		if n := p724cAssignments(line, k); n != 0 {
-			t.Errorf("%s assigned %d times from an integration; af launch keys are never integration-exported:\n%s", k, n, line)
+		// The renderer pin is the one af launch key emitted unconditionally, so af's own assignment is
+		// the only one allowed; every other key is presence-gated and absent here.
+		want := 0
+		if k == envDisableAltScreen || k == envSessionKind {
+			want = 1
+		}
+		if n := p724cAssignments(line, k); n != want {
+			t.Errorf("%s assigned %d times, want %d; af launch keys are never integration-exported:\n%s", k, n, want, line)
 		}
 	}
 	indexOrFail(t, line, " ACME_INT_A='v'")

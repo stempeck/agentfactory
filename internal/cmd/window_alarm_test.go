@@ -491,20 +491,10 @@ func waPlantMismatch(t *testing.T, root string, x waFixture, mutate func(*window
 const waManagerHead = `agent "manager": profile "fable-5-2" declares a 1000000-token window, but Claude Code 2.1.308` + "\n" +
 	`    applied 200000 to model "claude-fable-5-2" (first seen 2026-11-10, 44 sessions).`
 
-func TestWindowAlarm_OneReadThreeRenderings(t *testing.T) {
+func TestWindowAlarm_OneReadTwoRenderings(t *testing.T) {
 	x, root := newWaFixture(), t.TempDir()
 	waRoster(t, root, "manager")
 	waPlantMismatch(t, root, x, nil)
-
-	if note := recoveryAlarmNote(root, x.now); note != "⚠ WINDOW manager" {
-		t.Errorf("pane token = %q, want %q", note, "⚠ WINDOW manager")
-	} else {
-		for _, leaked := range []string{"1000000", "200000", "fable-5-2", "claude-"} {
-			if strings.Contains(note, leaked) {
-				t.Errorf("the pane token carries %q: %q", leaked, note)
-			}
-		}
-	}
 
 	sess := session.SessionName("manager")
 	for name, alerts := range map[string]string{
@@ -613,9 +603,6 @@ func TestWindowAlarm_RanksAfterRecoveryClassesAheadOfWdog(t *testing.T) {
 		waStaleHeartbeat(t, root, x.now)
 		waWrite(t, filepath.Join(recoveryStateDir(root), "bravo.json"), []byte(`{"v":1,"halted":true,"halt_reason":"max_attempts"}`))
 
-		if note := recoveryAlarmNote(root, x.now); !strings.HasPrefix(note, "⚠ HALT bravo") || !strings.Contains(note, "+2") {
-			t.Errorf("pane = %q, want it to lead with HALT bravo and count the WINDOW and WDOG as +2", note)
-		}
 		alerts := recoveryAlertsNote(root, x.now)
 		if h, w, d := waLineIndex(t, alerts, "HALT"), waLineIndex(t, alerts, "WINDOW"), waLineIndex(t, alerts, "WDOG"); !(h < w && w < d) {
 			t.Errorf("order HALT < WINDOW < WDOG broken (lines %d, %d, %d):\n%s", h, w, d, alerts)
@@ -628,8 +615,9 @@ func TestWindowAlarm_RanksAfterRecoveryClassesAheadOfWdog(t *testing.T) {
 		waPlantMismatch(t, root, x, nil)
 		waStaleHeartbeat(t, root, x.now)
 
-		if note := recoveryAlarmNote(root, x.now); note != "⚠ WINDOW manager +1" {
-			t.Errorf("pane = %q, want %q", note, "⚠ WINDOW manager +1")
+		alerts := recoveryAlertsNote(root, x.now)
+		if w, d := waLineIndex(t, alerts, "WINDOW manager (mismatch)"), waLineIndex(t, alerts, "WDOG"); !(w < d) {
+			t.Errorf("order WINDOW < WDOG broken (lines %d, %d):\n%s", w, d, alerts)
 		}
 	})
 
@@ -646,9 +634,6 @@ func TestWindowAlarm_RanksAfterRecoveryClassesAheadOfWdog(t *testing.T) {
 			waPlantMismatch(t, root, x, tc.mutate)
 			waStaleHeartbeat(t, root, x.now)
 
-			if note := recoveryAlarmNote(root, x.now); !strings.HasPrefix(note, "⚠ WDOG") || !strings.Contains(note, "+1") {
-				t.Errorf("pane = %q, want WDOG leading and the standing WINDOW counted as +1", note)
-			}
 			alerts := recoveryAlertsNote(root, x.now)
 			d, w := waLineIndex(t, alerts, "WDOG"), waLineIndex(t, alerts, "WINDOW manager ("+tc.reason+")")
 			if !(d < w) {
@@ -712,7 +697,6 @@ func TestWindowAlarm_SpeaksOnlyBoundedValues(t *testing.T) {
 	badName := windowLaunchFact{Profile: "aprof", ModelID: hostileModel, Declared: 1000000, HarnessVersion: "2.1.308", LaunchedAt: x.launched}
 	waPlantFact(t, root, "9bad name", badName)
 
-	pane := recoveryAlarmNote(root, x.now)
 	alerts := recoveryAlertsNote(root, x.now) + recoveryLaunchAlertsNote(root, x.now)
 	if !strings.Contains(alerts, "WINDOW alpha (mismatch)") || !strings.Contains(alerts, "WINDOW delta (mismatch)") {
 		t.Fatalf("want WINDOW for alpha (hostile model id, printed quoted) and delta (hostile file profile, ignored), got:\n%s", alerts)
@@ -727,9 +711,6 @@ func TestWindowAlarm_SpeaksOnlyBoundedValues(t *testing.T) {
 	}
 	if r, bad := waHasControlRune(alerts); bad {
 		t.Errorf("control rune %U reached the loud surface:\n%q", r, alerts)
-	}
-	if r, bad := waHasControlRune(pane); bad || strings.Contains(pane, "PWNED") || strings.Contains(pane, "prof") {
-		t.Errorf("a planted byte (%U) reached the pane: %q", r, pane)
 	}
 }
 
@@ -777,7 +758,6 @@ func TestWindowAlarm_ReaderWritesNothing(t *testing.T) {
 	_, _, _ = windowJoin(root, "manager", x.now)
 	_, _, _ = windowAgentFigures(root, "manager", x.now)
 	_, _ = recoveryAlarms(root, x.now)
-	_ = recoveryAlarmNote(root, x.now)
 	_ = recoveryAlertsNote(root, x.now)
 	_ = recoveryLaunchAlertsNote(root, x.now)
 

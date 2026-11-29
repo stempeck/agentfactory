@@ -2,18 +2,23 @@ package cmd
 
 import (
 	"bytes"
+	"encoding/json"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/spf13/cobra"
 	"github.com/stempeck/agentfactory/internal/config"
+	"github.com/stempeck/agentfactory/internal/cost"
 	"github.com/stempeck/agentfactory/internal/issuestore"
 	"github.com/stempeck/agentfactory/internal/issuestore/memstore"
 	"github.com/stempeck/agentfactory/internal/telemetry"
@@ -677,7 +682,30 @@ func TestReportRendersOpenStep(t *testing.T) {
 			}
 		}
 		if !strings.Contains(lower, "backend") {
-			t.Errorf("report does not state that token data lives in the backend:\n%s", out)
+			t.Errorf("report no longer says where the backend's own figures come from:\n%s", out)
+		}
+
+		// Exact fields, never lowercase substrings: "in" and "out" occur inside any English line.
+		costColumns := []string{"COST", "IN", "OUT", "CACHE_READ", "CACHE_WRITE", "USD"}
+		header := strings.Fields(lineContaining(t, out, "AGENT"))
+		for _, col := range costColumns {
+			if !slices.Contains(header, col) {
+				t.Errorf("report header is missing the %q cost column: %q", col, header)
+			}
+		}
+		lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+		footer := lines[len(lines)-1]
+		footerWords := strings.FieldsFunc(footer, func(r rune) bool {
+			return !(r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r))
+		})
+		for _, col := range costColumns[1:] {
+			if !slices.Contains(footerWords, col) {
+				t.Errorf("the footer does not name the %q column it explains: %q", col, footer)
+			}
+		}
+		if strings.Contains(footer, "Latency only") {
+			t.Errorf("the footer still says the table is latency only, beside %d cost columns: %q",
+				len(costColumns), footer)
 		}
 	})
 
@@ -859,6 +887,19 @@ func resetReportFlags(t *testing.T) {
 		set("after", "")
 		set("verify-input-digest", "")
 		set("fidelity", "")
+		// #780 Phase 3 (G3.1): the report's filters and --requests. Each is reset only when it is
+		// registered, so this helper keeps working for its ~60 callers before the flags land;
+		// TestResetReportFlags_CoversEveryRegisteredFlag is what fails on a flag missing here.
+		setIfRegistered := func(name, value string) {
+			if telemetryCmd.Flags().Lookup(name) != nil {
+				set(name, value)
+			}
+		}
+		setIfRegistered("model", "")
+		setIfRegistered("step", "")
+		setIfRegistered("since", "")
+		setIfRegistered("until", "")
+		setIfRegistered("requests", "false")
 	}
 	clear()
 	t.Cleanup(clear)
@@ -951,4 +992,565 @@ func TestCorrelationKeysDerivablePerVerb(t *testing.T) {
 			t.Errorf("FactoryID = %q, want the root base name %q", keys.FactoryID, filepath.Base(bare))
 		}
 	})
+}
+
+// ltcTableHeader is the report table's header after #780 Phase 3: the 15 columns of today, in
+// their order (RL-105, DD:563), then the cost columns.
+var ltcTableHeader = []string{
+	"AGENT", "STEP", "STATUS", "DURATION", "STARTED", "MODEL", "VERB_MS", "CTX_START", "CTX_END",
+	"CTX_PCT", "DELTA", "BOUND", "OCCUPANCY", "CONSUMPTION", "NOTES",
+	"COST", "IN", "OUT", "CACHE_READ", "CACHE_WRITE", "USD",
+}
+
+// ltcPricedCell builds a cost_cell under a rate key the compiled table prices for the cell's
+// model (standard speed and tier); costfx's own cell leaves the tier empty, which no row covers.
+func ltcPricedCell(r *costfxRun, ts time.Time, stepID, part, settleID, model string, tok costfxTokens) telemetry.StepEvent {
+	ev := r.cell(ts, telemetry.ScopeStep, stepID, part, settleID, tok)
+	ev.ReportedModel, ev.Speed, ev.ServiceTier = model, "standard", "standard"
+	return ev
+}
+
+// ltcFigure is the test's own sum of a set of committed cells: tokens by the table's classes and
+// the dollars priced cell by cell through the compiled table, rounded once.
+type ltcFigure struct {
+	In, Out, CacheRead, CacheWrite int64
+	priced                         []cost.Priced
+}
+
+func (x *ltcFigure) add(ev telemetry.StepEvent) {
+	v := func(p *int64) int64 {
+		if p == nil {
+			return 0
+		}
+		return *p
+	}
+	x.In += v(ev.InTokens)
+	x.Out += v(ev.OutTokens)
+	x.CacheRead += v(ev.CacheReadTokens)
+	x.CacheWrite += v(ev.CacheCreationTokens)
+	key := cost.RateKey{Model: ev.ReportedModel, Speed: ev.Speed, ServiceTier: ev.ServiceTier,
+		InferenceGeo: ev.InferenceGeo, CtxBand: ev.CtxBand, Credited: ev.Credited, RateDay: ev.RateDay, Endpoint: ev.Endpoint}
+	use := cost.Usage{Input: v(ev.InTokens), Output: v(ev.OutTokens), CacheRead: v(ev.CacheReadTokens),
+		CacheWrite5m: v(ev.CacheCreationTokens) - v(ev.CacheCreation1hTokens), CacheWrite1h: v(ev.CacheCreation1hTokens)}
+	x.priced = append(x.priced, cost.Rates.Price(key, use))
+}
+
+// usd is what the table prints for the figure: six places for a priced
+// total, "partial" when some model has no rate, "no rate" when none has.
+func (x ltcFigure) usd() string {
+	p := cost.Total(x.priced...)
+	switch p.State {
+	case telemetry.RateStatePriced:
+		return cost.FormatUSD(p, 6)
+	case telemetry.RateStatePartial:
+		return "partial"
+	default:
+		return "no rate"
+	}
+}
+
+// ltcFieldStarts returns the byte offset of each whitespace-separated token of a line. The
+// header's tokens hold no spaces, so on tabwriter output they are the column starts of every row.
+func ltcFieldStarts(line string) []int {
+	var starts []int
+	for i := 0; i < len(line); i++ {
+		if line[i] != ' ' && (i == 0 || line[i-1] == ' ') {
+			starts = append(starts, i)
+		}
+	}
+	return starts
+}
+
+// ltcCell is the trimmed text of column col of a tabwriter row, given the header's column starts.
+func ltcCell(row string, starts []int, col int) string {
+	if col >= len(starts) || starts[col] >= len(row) {
+		return ""
+	}
+	end := len(row)
+	if col+1 < len(starts) && starts[col+1] < end {
+		end = starts[col+1]
+	}
+	return strings.TrimSpace(row[starts[col]:end])
+}
+
+var (
+	ltcTotalLine = regexp.MustCompile(`^total (agent|model|run) (\S+)(\s|$)`)
+	ltcTotalUSD  = regexp.MustCompile(`\busd=(.*)$`)
+)
+
+// ltcTotalTokens reads one key=<integer> figure off a totals line; -1 when it is absent.
+func ltcTotalTokens(line, key string) int64 {
+	m := regexp.MustCompile(`(^|\s)` + regexp.QuoteMeta(key) + `=(\d+)(\s|$)`).FindStringSubmatch(line)
+	if m == nil {
+		return -1
+	}
+	n, err := strconv.ParseInt(m[2], 10, 64)
+	if err != nil {
+		return -1
+	}
+	return n
+}
+
+// TestReportTableCostColumnsAndTotals pins #780 Phase 3's human report (RL-105): the cost columns
+// after the 15 of today, the totals block after the rows, and that the table's figures are the
+// JSON's (one fold, C-14). Every figure is also checked against the test's own sum of the seeded
+// commits, priced through the compiled table, so the table and the JSON cannot agree on a wrong
+// number.
+func TestReportTableCostColumnsAndTotals(t *testing.T) {
+	f := newCostfxFactory(t, "alpha", "beta")
+	t.Chdir(f.Root)
+	resetReportFlags(t)
+	const noRateModel = "no-rate-model"
+	T := costfxT0
+
+	// alpha a-1: two closed steps, each committed with cells of two models.
+	a := f.run("alpha", "a-1")
+	a.step(T, T.Add(10*time.Minute), "s1", 1, "sess-a")
+	a.step(T.Add(20*time.Minute), T.Add(30*time.Minute), "s2", 2, "sess-a")
+	// beta b-1: one closed step committed with a priced cell and a cell of a model with no rate.
+	b := f.run("beta", "b-1")
+	b.step(T.Add(5*time.Minute), T.Add(15*time.Minute), "s1", 1, "sess-b")
+
+	cA1 := []telemetry.StepEvent{
+		ltcPricedCell(a, T.Add(40*time.Minute), "s1", telemetry.PartOwn, "set-a1", costfxModel,
+			costfxTokens{In: 1000, Out: 200, CacheRead: 5000, CacheCreation: 300, Requests: 3, Transcripts: 1, ActiveMS: 4000}),
+		ltcPricedCell(a, T.Add(40*time.Minute), "s1", telemetry.PartSubagent, "set-a1", costfxGraderModel,
+			costfxTokens{In: 400, Out: 50, CacheRead: 700, CacheCreation: 20, Requests: 2, Transcripts: 1, ActiveMS: 1500}),
+	}
+	cA2 := []telemetry.StepEvent{
+		ltcPricedCell(a, T.Add(41*time.Minute), "s2", telemetry.PartOwn, "set-a2", costfxModel,
+			costfxTokens{In: 111, Out: 22, CacheRead: 333, CacheCreation: 44, Requests: 1, Transcripts: 1, ActiveMS: 900}),
+	}
+	cB1 := []telemetry.StepEvent{
+		ltcPricedCell(b, T.Add(42*time.Minute), "s1", telemetry.PartOwn, "set-b1", costfxModel,
+			costfxTokens{In: 2000, Out: 300, CacheRead: 9000, CacheCreation: 500, Requests: 4, Transcripts: 1, ActiveMS: 6000}),
+		ltcPricedCell(b, T.Add(42*time.Minute), "s1", telemetry.PartOwn, "set-b1", noRateModel,
+			costfxTokens{In: 70, Out: 7, Requests: 1, Transcripts: 1, ActiveMS: 300}),
+	}
+	f.seedCost(append(cA1, a.settleRec(T.Add(40*time.Minute), telemetry.ScopeStep, "s1", "set-a1", T, T.Add(10*time.Minute), len(cA1), ""))...)
+	f.seedCost(append(cA2, a.settleRec(T.Add(41*time.Minute), telemetry.ScopeStep, "s2", "set-a2", T.Add(20*time.Minute), T.Add(30*time.Minute), len(cA2), ""))...)
+	f.seedCost(append(cB1, b.settleRec(T.Add(42*time.Minute), telemetry.ScopeStep, "s1", "set-b1", T.Add(5*time.Minute), T.Add(15*time.Minute), len(cB1), ""))...)
+
+	// The reference: per row, per agent, per model, per run.
+	sum := func(cells ...[]telemetry.StepEvent) ltcFigure {
+		var x ltcFigure
+		for _, cs := range cells {
+			for _, c := range cs {
+				x.add(c)
+			}
+		}
+		return x
+	}
+	byModel := map[string]*ltcFigure{}
+	for _, cs := range [][]telemetry.StepEvent{cA1, cA2, cB1} {
+		for _, c := range cs {
+			if byModel[c.ReportedModel] == nil {
+				byModel[c.ReportedModel] = &ltcFigure{}
+			}
+			byModel[c.ReportedModel].add(c)
+		}
+	}
+	wantTotals := map[string]ltcFigure{
+		"agent alpha": sum(cA1, cA2), "agent beta": sum(cB1),
+		"run a-1": sum(cA1, cA2), "run b-1": sum(cB1),
+	}
+	for m, x := range byModel {
+		wantTotals["model "+m] = *x
+	}
+	// Guard the fixture itself: the dimensions must exercise every display state.
+	if got := wantTotals["agent alpha"].usd(); !strings.HasPrefix(got, "$") {
+		t.Fatalf("fixture: alpha's cells do not price (%q); the priced leg of this test would be vacuous", got)
+	}
+	if got := wantTotals["agent beta"].usd(); got != "partial" {
+		t.Fatalf("fixture: beta's total prices as %q, want partial", got)
+	}
+	if got := wantTotals["model "+noRateModel].usd(); got != "no rate" {
+		t.Fatalf("fixture: %s prices as %q, want no rate", noRateModel, got)
+	}
+
+	render := func() string {
+		return captureStdout(t, func() {
+			if err := runTelemetry(telemetryCmd, []string{"report"}); err != nil {
+				t.Fatalf("af telemetry report: %v", err)
+			}
+		})
+	}
+	out := render()
+	// (f) The read trigger must not change a second render (B2-14).
+	if second := render(); second != out {
+		t.Errorf("the report is not byte-identical on a second render:\n--- first ---\n%s\n--- second ---\n%s", out, second)
+	}
+	// (e) The footer still names the backend's own figures (RL-173).
+	if !strings.Contains(strings.ToLower(out), "backend") {
+		t.Errorf("the footer no longer names the backend's own figures (RL-173):\n%s", out)
+	}
+
+	lines := strings.Split(out, "\n")
+	headerAt := -1
+	for i, l := range lines {
+		if strings.HasPrefix(l, "AGENT") {
+			headerAt = i
+			break
+		}
+	}
+	if headerAt < 0 {
+		t.Fatalf("no header line in:\n%s", out)
+	}
+	header := lines[headerAt]
+	fields := strings.Fields(header)
+	// (a) The 15 columns of today keep their names and order (protective), and the cost columns
+	// follow NOTES.
+	if len(fields) < 15 || strings.Join(fields[:15], " ") != strings.Join(ltcTableHeader[:15], " ") {
+		t.Errorf("the header's first 15 columns changed:\n got %v\nwant %v", fields, ltcTableHeader[:15])
+	}
+	if strings.Join(fields, " ") != strings.Join(ltcTableHeader, " ") {
+		t.Errorf("header columns = %v\nwant %v (X-1: COST IN OUT CACHE_READ CACHE_WRITE USD after NOTES)", fields, ltcTableHeader)
+	}
+	starts := ltcFieldStarts(header)
+	col := map[string]int{}
+	for i, name := range fields {
+		col[name] = i
+	}
+
+	// The rows: one per closed step, read by agent-name prefix the way TestReportRendersOpenStep does.
+	type rowWant struct {
+		agent string
+		fig   ltcFigure
+	}
+	rowWants := map[string]rowWant{
+		"alpha Step s1": {"alpha", sum(cA1)}, "alpha Step s2": {"alpha", sum(cA2)}, "beta Step s1": {"beta", sum(cB1)},
+	}
+	lastRow := -1
+	seenRows := map[string]bool{}
+	for i := headerAt + 1; i < len(lines); i++ {
+		l := lines[i]
+		for key, w := range rowWants {
+			if !strings.HasPrefix(l, w.agent) || !strings.Contains(l, strings.TrimPrefix(key, w.agent+" ")) {
+				continue
+			}
+			seenRows[key] = true
+			lastRow = i
+			if _, ok := col["USD"]; !ok {
+				continue // the header assertion already failed
+			}
+			check := func(name, want string) {
+				if got := ltcCell(l, starts, col[name]); got != want {
+					t.Errorf("row %q column %s = %q, want %q:\n%s", key, name, got, want, l)
+				}
+			}
+			check("COST", "exact")
+			check("IN", strconv.FormatInt(w.fig.In, 10))
+			check("OUT", strconv.FormatInt(w.fig.Out, 10))
+			check("CACHE_READ", strconv.FormatInt(w.fig.CacheRead, 10))
+			check("CACHE_WRITE", strconv.FormatInt(w.fig.CacheWrite, 10))
+			check("USD", w.fig.usd())
+		}
+	}
+	for key := range rowWants {
+		if !seenRows[key] {
+			t.Errorf("no table row for %q in:\n%s", key, out)
+		}
+	}
+
+	// (b) A line "Totals" after the rows, then lines that all start with "total " and name the
+	// dimension and its value (RL-105).
+	totalsAt := -1
+	for i, l := range lines {
+		if strings.TrimSpace(l) == "Totals" {
+			totalsAt = i
+			break
+		}
+	}
+	if totalsAt < 0 {
+		t.Fatalf("no \"Totals\" line in the report (RL-105):\n%s", out)
+	}
+	if totalsAt <= lastRow {
+		t.Errorf("the Totals line (line %d) does not follow the rows (last row at line %d):\n%s", totalsAt, lastRow, out)
+	}
+	gotTotals := map[string]string{}
+	for i := totalsAt + 1; i < len(lines) && strings.TrimSpace(lines[i]) != ""; i++ {
+		l := lines[i]
+		m := ltcTotalLine.FindStringSubmatch(l)
+		if m == nil {
+			t.Errorf("totals block line %q does not read `total agent|model|run <name> …` (X-4)", l)
+			continue
+		}
+		gotTotals[m[1]+" "+m[2]] = l
+	}
+
+	// (c) Each total equals the JSON's breakdown entry of the same store, and the test's own sum.
+	jsonOut := ltcReportJSON(t)
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(strings.TrimSpace(jsonOut)), &payload); err != nil {
+		t.Fatalf("report --json: %v\n%s", err, jsonOut)
+	}
+	var breakdowns map[string][]map[string]json.RawMessage
+	if raw, ok := payload["breakdowns"]; !ok {
+		t.Errorf("report --json has no breakdowns, so no table total can be checked against it (C-14)")
+	} else if err := json.Unmarshal(raw, &breakdowns); err != nil {
+		t.Errorf("breakdowns does not decode as lists of entries: %v\n%s", err, raw)
+	}
+
+	for key, want := range wantTotals {
+		line, ok := gotTotals[key]
+		if !ok {
+			t.Errorf("no totals line for %q (X-4); totals block:\n%v", key, gotTotals)
+			continue
+		}
+		for _, c := range []struct {
+			name string
+			want int64
+		}{{"in", want.In}, {"out", want.Out}, {"cache_read", want.CacheRead}, {"cache_write", want.CacheWrite}} {
+			if got := ltcTotalTokens(line, c.name); got != c.want {
+				t.Errorf("totals %q %s = %d, want %d (the sum of the committed cells):\n%s", key, c.name, got, c.want, line)
+			}
+		}
+		usd := ""
+		if m := ltcTotalUSD.FindStringSubmatch(line); m != nil {
+			usd = strings.TrimSpace(m[1])
+		}
+		// (d) An unpriced model prints "no rate" or "partial", never a dollar figure.
+		if usd != want.usd() {
+			t.Errorf("totals %q usd = %q, want %q:\n%s", key, usd, want.usd(), line)
+		}
+
+		if breakdowns == nil {
+			continue
+		}
+		dim, name, _ := strings.Cut(key, " ")
+		entry := ltcBreakdownEntry(breakdowns["by_"+dim], name)
+		if entry == nil {
+			t.Errorf("breakdowns.by_%s has no entry naming %q, so the table's total has no JSON twin", dim, name)
+			continue
+		}
+		for _, c := range []struct{ table, json string }{
+			{"in", "in_tokens"}, {"out", "out_tokens"}, {"cache_read", "cache_read_tokens"}, {"cache_write", "cache_write_tokens"},
+		} {
+			var n int64
+			if err := json.Unmarshal(entry[c.json], &n); err != nil {
+				t.Errorf("breakdowns.by_%s[%s].%s = %s, not an integer", dim, name, c.json, ltcShow(entry[c.json]))
+				continue
+			}
+			if got := ltcTotalTokens(line, c.table); got != n {
+				t.Errorf("table total %q %s = %d but the JSON's by_%s entry says %d (one fold, C-14)", key, c.table, got, dim, n)
+			}
+		}
+		var jsonUSD *string
+		_ = json.Unmarshal(entry["usd"], &jsonUSD)
+		if jsonUSD != nil && usd != "$"+*jsonUSD {
+			t.Errorf("table total %q usd = %q but the JSON's by_%s entry says %q", key, usd, dim, *jsonUSD)
+		}
+		if jsonUSD == nil && strings.HasPrefix(usd, "$") {
+			t.Errorf("table total %q prints %q where the JSON's by_%s entry has no dollar figure", key, usd, dim)
+		}
+	}
+	for key, line := range gotTotals {
+		if _, ok := wantTotals[key]; !ok {
+			t.Errorf("unexpected totals line %q: no seeded cell belongs to it", line)
+		}
+	}
+}
+
+// ltcBreakdownEntry finds the breakdown entry one of whose string values is name: the agent of a
+// by_agent entry, the model of a by_model entry, the instance of a by_run entry.
+func ltcBreakdownEntry(entries []map[string]json.RawMessage, name string) map[string]json.RawMessage {
+	for _, e := range entries {
+		for _, v := range e {
+			var s string
+			if json.Unmarshal(v, &s) == nil && s == name {
+				return e
+			}
+		}
+	}
+	return nil
+}
+
+// ltcReportJSON runs `af telemetry report --json` on the current factory and puts --json back.
+func ltcReportJSON(t *testing.T) string {
+	t.Helper()
+	if err := telemetryCmd.Flags().Set("json", "true"); err != nil {
+		t.Fatalf("set --json: %v", err)
+	}
+	defer func() {
+		if err := telemetryCmd.Flags().Set("json", "false"); err != nil {
+			t.Fatalf("restore --json: %v", err)
+		}
+	}()
+	out, err := runTelemetryJSON(t, "report")
+	if err != nil {
+		t.Fatalf("report --json: %v", err)
+	}
+	return out
+}
+
+// ltcStatus runs `af telemetry status`, human or --json, and puts --json back.
+func ltcStatus(t *testing.T, asJSON bool) string {
+	t.Helper()
+	if asJSON {
+		if err := telemetryCmd.Flags().Set("json", "true"); err != nil {
+			t.Fatalf("set --json: %v", err)
+		}
+		defer func() {
+			if err := telemetryCmd.Flags().Set("json", "false"); err != nil {
+				t.Fatalf("restore --json: %v", err)
+			}
+		}()
+	}
+	return captureStdout(t, func() {
+		if err := runTelemetry(telemetryCmd, []string{"status"}); err != nil {
+			t.Fatalf("af telemetry status: %v", err)
+		}
+	})
+}
+
+// ltcWord matches a figure as a whole number, so "4" does not match inside "14" or "2026-04".
+func ltcWord(n int) *regexp.Regexp {
+	return regexp.MustCompile(`(^|[^0-9.:-])` + strconv.Itoa(n) + `([^0-9.:-]|$)`)
+}
+
+// TestStatusPrintsPendingAndRetention pins RL-99 and RL-110 on the human status: with the gate on
+// it prints the scopes not yet final and the age of the oldest, the scopes with no figure by
+// reason, one line per agent with any deletion holding its retention figures, and one line naming
+// the oldest retained record. They print after the step context line and before the config
+// layer's early returns, so they show on a factory with no telemetry.json. `status --json`
+// is unchanged (RL-99). The test reads figures and names only, so the wording can change freely.
+func TestStatusPrintsPendingAndRetention(t *testing.T) {
+	f := newCostfxFactory(t, "retainer", "bystander")
+	t.Chdir(f.Root)
+	resetReportFlags(t)
+	if _, err := os.Stat(config.TelemetryConfigPath(f.Root)); !os.IsNotExist(err) {
+		t.Fatalf("fixture: telemetry.json exists (stat err = %v); this test needs the config: none return", err)
+	}
+	baseline := ltcStatus(t, false)
+	now := time.Now().UTC()
+
+	// Retention, for real (Phase 2's recipe, cost_isolation_test.go): three 14-month-old records
+	// in a closed generation, a live file padded past rotateAtBytes, then one append. The append
+	// is the oldest record that survives (20 days old).
+	dir := f.TelemetryDir
+	live := filepath.Join(dir, "steps", "retainer.jsonl")
+	oldGen := live + ".g000001"
+	old := now.AddDate(0, -14, 0)
+	for i := 0; i < 3; i++ {
+		if err := telemetry.AppendEvent(dir, telemetry.StepEvent{
+			V: telemetry.SchemaVersion, Event: telemetry.EventStepEnd, TS: costfxStamp(old.Add(time.Duration(i) * time.Minute)),
+			Agent: "retainer", Formula: costfxFormula, InstanceID: "r-old", StepID: "old-" + strconv.Itoa(i),
+			StepLabel: "label-old", Verb: "done", Status: telemetry.StatusClosed, DurationMS: 60_000,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Rename(live, oldGen); err != nil {
+		t.Fatal(err)
+	}
+	costfxSetMtime(t, oldGen, old.Add(time.Hour))
+	if err := os.WriteFile(live, bytes.Repeat([]byte("\n"), 10<<20+1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldestKept := now.Add(-20 * 24 * time.Hour)
+	if err := telemetry.AppendEvent(dir, telemetry.StepEvent{
+		V: telemetry.SchemaVersion, Event: telemetry.EventSessionStart, TS: costfxStamp(oldestKept),
+		Agent: "retainer", InstanceID: "r-pad", SessionID: "sess-pad", Verb: "prime",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(oldGen); !os.IsNotExist(err) {
+		t.Fatalf("fixture: the 14-month-old generation survived (stat err = %v); the age rule never ran", err)
+	}
+	rec, err := telemetry.ReadRetention(dir, "retainer")
+	if err != nil || rec.Steps.DeletedByAgeRecords != 3 {
+		t.Fatalf("fixture: retention record = %+v (err %v), want 3 steps records deleted by age", rec, err)
+	}
+
+	// One run, recorded with the cost rule. Its steps are numbered with gaps, so no between-steps
+	// scope lies between them, and its last step closes without the rule, so no after-last-step
+	// scope is owed: the owed scopes are exactly the six cost-rule steps. Four have no commit
+	// (pending; the oldest closed three hours ago) and two are committed with no cell and reason
+	// transcript_expired (no figure).
+	r := f.run("retainer", "r-1")
+	r.step(now.Add(-3*time.Hour-2*time.Minute), now.Add(-3*time.Hour), "s1", 1, "sess-r")
+	r.step(now.Add(-40*time.Minute), now.Add(-35*time.Minute), "s3", 3, "sess-r")
+	r.step(now.Add(-30*time.Minute), now.Add(-25*time.Minute), "s5", 5, "sess-r")
+	r.step(now.Add(-20*time.Minute), now.Add(-15*time.Minute), "s7", 7, "sess-r")
+	r.step(now.Add(-12*time.Minute), now.Add(-11*time.Minute), "s9", 9, "sess-r")
+	r.step(now.Add(-10*time.Minute), now.Add(-9*time.Minute), "s11", 11, "sess-r")
+	r.step(now.Add(-8*time.Minute), now.Add(-7*time.Minute), "s13", 13, "sess-r", costfxNoCostRule())
+	// bystander: one pre-upgrade close and no deletion.
+	by := f.run("bystander", "b-1")
+	by.Legacy = true
+	by.step(now.Add(-time.Hour), now.Add(-59*time.Minute), "s1", 1, "sess-b")
+
+	jsonBefore := ltcStatus(t, true)
+	f.seedCost(
+		r.settleRec(now.Add(-5*time.Minute), telemetry.ScopeStep, "s9", "set-s9",
+			now.Add(-12*time.Minute), now.Add(-11*time.Minute), 0, telemetry.CostReasonTranscriptExpired),
+		r.settleRec(now.Add(-5*time.Minute), telemetry.ScopeStep, "s11", "set-s11",
+			now.Add(-10*time.Minute), now.Add(-9*time.Minute), 0, telemetry.CostReasonTranscriptExpired),
+	)
+	if jsonAfter := ltcStatus(t, true); jsonAfter != jsonBefore {
+		t.Errorf("status --json changed with the cost records (RL-99: it is unchanged):\n--- before ---\n%s\n--- after ---\n%s", jsonBefore, jsonAfter)
+	}
+
+	out := ltcStatus(t, false)
+	lines := strings.Split(out, "\n")
+	configAt := -1
+	for i, l := range lines {
+		if strings.HasPrefix(l, "config: none") {
+			configAt = i
+		}
+	}
+	if configAt < 0 {
+		t.Fatalf("fixture: the status did not reach the config: none line:\n%s", out)
+	}
+	inBaseline := map[string]bool{}
+	for _, l := range strings.Split(baseline, "\n") {
+		inBaseline[l] = true
+	}
+	var added []string
+	for i, l := range lines {
+		if strings.TrimSpace(l) == "" || inBaseline[l] {
+			continue
+		}
+		added = append(added, l)
+		if i > configAt {
+			t.Errorf("status line %q prints after the config layer; X-5 puts the cost lines before its early returns", l)
+		}
+	}
+	find := func(what string, match func(string) bool) {
+		t.Helper()
+		for _, l := range added {
+			if match(l) {
+				return
+			}
+		}
+		t.Errorf("status prints no line with %s; lines added by the records:\n%s\nfull output:\n%s",
+			what, strings.Join(added, "\n"), out)
+	}
+	// Age of the oldest pending scope: about three hours, in any of the usual renderings.
+	age := regexp.MustCompile(`3h|18\dm|1[01]\d{3}(\.\d+)?\s?s`)
+	find("the 4 scopes not yet final and the oldest one's age (about 3h)", func(l string) bool {
+		return ltcWord(4).MatchString(l) && age.MatchString(l)
+	})
+	find("the 2 scopes with no figure for reason transcript_expired", func(l string) bool {
+		return strings.Contains(l, telemetry.CostReasonTranscriptExpired) && ltcWord(2).MatchString(l)
+	})
+	find("retainer's retention figures (3 step records deleted by age)", func(l string) bool {
+		return strings.Contains(l, "retainer") && ltcWord(3).MatchString(l)
+	})
+	find("the oldest retained record ("+oldestKept.Format("2006-01-02")+")", func(l string) bool {
+		return strings.Contains(l, oldestKept.Format("2006-01-02"))
+	})
+	for _, l := range added {
+		if strings.Contains(l, "bystander") {
+			t.Errorf("status prints a retention line for bystander, which had no deletion (RL-110: per agent with any deletion):\n%s", l)
+		}
+	}
+
+	// Gate off: the human path is exactly the one line it is today.
+	if err := os.Remove(telemetryGateFile(f.Root)); err != nil {
+		t.Fatal(err)
+	}
+	if off := ltcStatus(t, false); off != "telemetry: off\n" {
+		t.Errorf("gate-off status = %q, want exactly %q", off, "telemetry: off\n")
+	}
 }

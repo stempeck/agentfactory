@@ -14,10 +14,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/stempeck/agentfactory-web/internal/exec"
 	"github.com/stempeck/agentfactory-web/internal/telemetryview"
 )
 
@@ -29,7 +31,10 @@ type fakeTelemetry struct {
 
 	gotAgent    string
 	gotInstance string
+	gotFilter   exec.TelemetryFilter
 	calls       int
+	reportCalls int
+	usageCalls  int
 }
 
 func (f *fakeTelemetry) Status(ctx context.Context) (json.RawMessage, error) {
@@ -37,14 +42,17 @@ func (f *fakeTelemetry) Status(ctx context.Context) (json.RawMessage, error) {
 	return f.raw, f.err
 }
 
-func (f *fakeTelemetry) Report(ctx context.Context, agent, instance string) (json.RawMessage, error) {
+func (f *fakeTelemetry) Report(ctx context.Context, filter exec.TelemetryFilter) (json.RawMessage, error) {
 	f.calls++
-	f.gotAgent, f.gotInstance = agent, instance
+	f.reportCalls++
+	f.gotFilter = filter
+	f.gotAgent, f.gotInstance = filter.Agent, filter.Instance
 	return f.raw, f.err
 }
 
 func (f *fakeTelemetry) Usage(ctx context.Context, agent, instance string) (json.RawMessage, error) {
 	f.calls++
+	f.usageCalls++
 	f.gotAgent, f.gotInstance = agent, instance
 	return f.raw, f.err
 }
@@ -145,7 +153,8 @@ func TestTelemetryRoutes_NotInstalledRendersDesignedResponse(t *testing.T) {
 					t.Error("status: state ok — nothing was measured, so health must not be claimed")
 				}
 			case "report":
-				for _, k := range []string{"rows", "stats"} {
+				// #780 RL-2: NotInstalledReport gains filters (and every other report key).
+				for _, k := range []string{"rows", "stats", "filters"} {
 					if _, ok := m[k]; !ok {
 						t.Errorf("%s: report payload is missing key %q", rt.path, k)
 					}
@@ -166,12 +175,99 @@ func TestTelemetryRoutes_NotInstalledRendersDesignedResponse(t *testing.T) {
 				}
 			}
 
-			// Arrays are never null, in any state — a consumer iterates them without a guard.
-			if strings.Contains(string(data), ":null") {
-				t.Errorf("%s: payload carries a null where an array is promised: %s", rt.path, data)
+			// Arrays are never null, in any state — a consumer iterates them without a guard. #780
+			// RL-103: the report may carry null at exactly the shared list's paths, the other two
+			// routes nowhere; a walk over the decoded payload replaces the ":null" substring match.
+			allowed := map[string]bool{}
+			if rt.name == "report" {
+				allowed = srvLoadNullable(t)
+				for p := range allowed {
+					if v, present := srvLookup(m, p); !present || v != nil {
+						t.Errorf("%s: the shared nullable list names %s, but the payload carries %v there (present %v)",
+							rt.path, p, v, present)
+					}
+				}
+			}
+			for _, p := range srvWalkNulls(m, "", allowed) {
+				t.Errorf("%s: payload carries a null at %s, which is not on its allow list: %s", rt.path, p, data)
 			}
 		})
 	}
+}
+
+// srvNullablePaths is the not-installed report's shared nullable-path list (#780 RL-103), owned by
+// the telemetryview package's testdata.
+const srvNullablePaths = "../telemetryview/testdata/not-installed-nullable-paths.txt"
+
+// srvLoadNullable reads the shared list. Copied from the telemetryview test helper rather than
+// shared, for the reason repoRoot is copied there: test helpers cannot be imported across packages.
+func srvLoadNullable(t *testing.T) map[string]bool {
+	t.Helper()
+	b, err := os.ReadFile(srvNullablePaths)
+	if err != nil {
+		t.Fatalf("reading %s: %v", srvNullablePaths, err)
+	}
+	out := map[string]bool{}
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		out[line] = true
+	}
+	if len(out) == 0 {
+		t.Fatalf("%s lists no path", srvNullablePaths)
+	}
+	return out
+}
+
+// srvWalkNulls returns every path of v holding a JSON null that allowed does not list; array
+// indices are written [].
+func srvWalkNulls(v interface{}, path string, allowed map[string]bool) []string {
+	switch x := v.(type) {
+	case nil:
+		if allowed[path] {
+			return nil
+		}
+		if path == "" {
+			return []string{"(document root)"}
+		}
+		return []string{path}
+	case map[string]interface{}:
+		var out []string
+		for k, e := range x {
+			p := k
+			if path != "" {
+				p = path + "." + k
+			}
+			out = append(out, srvWalkNulls(e, p, allowed)...)
+		}
+		return out
+	case []interface{}:
+		var out []string
+		for _, e := range x {
+			out = append(out, srvWalkNulls(e, path+"[]", allowed)...)
+		}
+		return out
+	}
+	return nil
+}
+
+// srvLookup resolves a dot path (no []) in a generic decode.
+func srvLookup(v interface{}, path string) (interface{}, bool) {
+	cur := v
+	for _, seg := range strings.Split(path, ".") {
+		m, ok := cur.(map[string]interface{})
+		if !ok {
+			return nil, false
+		}
+		next, present := m[seg]
+		if !present {
+			return nil, false
+		}
+		cur = next
+	}
+	return cur, true
 }
 
 // TestTelemetryHandlers_NoSecretInAnyState — acceptance criterion #6, the web half of AC-6.
@@ -368,6 +464,123 @@ func TestTelemetryFilterRejectionIsClientError(t *testing.T) {
 			})
 		}
 	}
+
+	// The four #780 filters exist on the report route only: usage keeps its two (RL-113), so these
+	// rows cannot join the loop above, which also drives usage.
+	reportOnly := []struct {
+		name  string
+		query string
+		echo  string
+	}{
+		{name: "model with a space", query: "?model=has+space", echo: "has space"},
+		{name: "model leading dash", query: "?model=-x", echo: "-x"},
+		{name: "model script tag", query: "?model=%3Cscript%3E", echo: "<script>"},
+		{name: "step without a slash", query: "?step=load-context", echo: "load-context"},
+		{name: "step with two slashes", query: "?step=a%2Fb%2Fc", echo: "a/b/c"},
+		{name: "since not an instant", query: "?since=yesterday", echo: "yesterday"},
+		{name: "until lower-case z", query: "?until=2026-11-21T00%3A00%3A00z", echo: "2026-11-21T00:00:00z"},
+		{name: "since over-long", query: "?since=2026-11-20T00%3A00%3A00.0000000000000000000000Z", echo: "0000000000000000000000Z"},
+	}
+	for _, h := range reportOnly {
+		t.Run("report "+h.name, func(t *testing.T) {
+			seam := &fakeTelemetry{raw: json.RawMessage(`{"v":1,"state":"ok"}`)}
+			s := telemetryServer(t, seam)
+			rec := serve(s, httptest.NewRequest(http.MethodGet, "/api/telemetry/report"+h.query, nil))
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("report%s: code = %d, want 400; body=%s", h.query, rec.Code, rec.Body.String())
+			}
+			if seam.calls != 0 {
+				t.Errorf("report%s: the seam was reached despite an invalid filter", h.query)
+			}
+			if body := rec.Body.String(); strings.Contains(body, h.echo) {
+				t.Errorf("report%s: the response echoes the rejected value %q: %s", h.query, h.echo, body)
+			}
+		})
+	}
+}
+
+// TestTelemetryReport_SixFiltersReachTheSeam is the positive half for the report route: each of the
+// six parameters must arrive in the one filter value the seam receives, trimmed, or the panel's
+// filtering silently does nothing for that control.
+func TestTelemetryReport_SixFiltersReachTheSeam(t *testing.T) {
+	want := exec.TelemetryFilter{
+		Agent:    "solver",
+		Instance: "af-1234abcd",
+		Model:    "qwen/qwen3.8-27b",
+		Step:     "fable-implement/load-context",
+		Since:    "2026-11-20T00:00:00.000Z",
+		Until:    "2026-11-21T00:00:00+05:30",
+	}
+	q := "?agent=solver&instance=af-1234abcd&model=qwen%2Fqwen3.8-27b&step=fable-implement%2Fload-context" +
+		"&since=2026-11-20T00%3A00%3A00.000Z&until=2026-11-21T00%3A00%3A00%2B05%3A30"
+	seam := &fakeTelemetry{raw: json.RawMessage(`{"v":1,"state":"ok"}`)}
+	rec := serve(telemetryServer(t, seam), httptest.NewRequest(http.MethodGet, "/api/telemetry/report"+q, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	if seam.reportCalls != 1 {
+		t.Fatalf("report seam calls = %d, want 1", seam.reportCalls)
+	}
+	if seam.gotFilter != want {
+		t.Errorf("filter = %+v, want %+v", seam.gotFilter, want)
+	}
+
+	// Each value alone, padded with whitespace: the handler trims before validating, as it does for
+	// agent and instance.
+	for name, c := range map[string]struct {
+		query string
+		want  exec.TelemetryFilter
+	}{
+		"model": {"?model=%20claude-opus-5-5%20", exec.TelemetryFilter{Model: "claude-opus-5-5"}},
+		"step":  {"?step=%20between_steps", exec.TelemetryFilter{Step: "between_steps"}},
+		"since": {"?since=2026-11-20T00%3A00%3A00Z%20", exec.TelemetryFilter{Since: "2026-11-20T00:00:00Z"}},
+		"until": {"?until=2026-11-21T00%3A00%3A00Z", exec.TelemetryFilter{Until: "2026-11-21T00:00:00Z"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			seam := &fakeTelemetry{raw: json.RawMessage(`{"v":1,"state":"ok"}`)}
+			rec := serve(telemetryServer(t, seam), httptest.NewRequest(http.MethodGet, "/api/telemetry/report"+c.query, nil))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("code = %d, want 200; body=%s", rec.Code, rec.Body.String())
+			}
+			if seam.gotFilter != c.want {
+				t.Errorf("filter = %+v, want %+v", seam.gotFilter, c.want)
+			}
+		})
+	}
+
+	// Empty new parameters are "no filter", exactly as for the two old ones.
+	seam = &fakeTelemetry{raw: json.RawMessage(`{"v":1,"state":"ok"}`)}
+	rec = serve(telemetryServer(t, seam), httptest.NewRequest(http.MethodGet, "/api/telemetry/report?model=&step=&since=&until=", nil))
+	if rec.Code != http.StatusOK || seam.gotFilter != (exec.TelemetryFilter{}) {
+		t.Errorf("empty new filters: code = %d, filter = %+v; want 200 and an empty filter", rec.Code, seam.gotFilter)
+	}
+}
+
+// TestTelemetryUsage_KeepsTwoFilters pins that the usage route reads, validates and forwards only
+// agent and instance. A MALFORMED model, step or instant on usage is the probe: a usage path that read
+// the new parameters would validate them and answer 400, and one routed through the report seam
+// would show a report call. The same model on the report route answering 400 proves the value would
+// have been visible.
+func TestTelemetryUsage_KeepsTwoFilters(t *testing.T) {
+	q := "?agent=solver&instance=af-1234abcd&model=-x&step=a%20b&since=yesterday&until=2026"
+
+	seam := &fakeTelemetry{raw: json.RawMessage(`{"v":1,"state":"ok"}`)}
+	rec := serve(telemetryServer(t, seam), httptest.NewRequest(http.MethodGet, "/api/telemetry/usage"+q, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("usage%s: code = %d, want 200 — the usage route must ignore the four report-only filters; body=%s", q, rec.Code, rec.Body.String())
+	}
+	if seam.usageCalls != 1 || seam.reportCalls != 0 {
+		t.Errorf("usage%s: usage calls = %d, report calls = %d; want 1 and 0", q, seam.usageCalls, seam.reportCalls)
+	}
+	if seam.gotAgent != "solver" || seam.gotInstance != "af-1234abcd" {
+		t.Errorf("usage%s: filters = (%q,%q), want (solver, af-1234abcd)", q, seam.gotAgent, seam.gotInstance)
+	}
+
+	control := &fakeTelemetry{raw: json.RawMessage(`{"v":1,"state":"ok"}`)}
+	rec = serve(telemetryServer(t, control), httptest.NewRequest(http.MethodGet, "/api/telemetry/report"+q, nil))
+	if rec.Code != http.StatusBadRequest || control.calls != 0 {
+		t.Errorf("report%s: code = %d, seam calls = %d; want 400 and 0 — without this the usage assertion above could not fail", q, rec.Code, control.calls)
+	}
 }
 
 // TestTelemetryFilters_EmptyMeansUnfiltered pins that a cleared filter is an ordinary request.
@@ -504,7 +717,8 @@ func jsonEqual(a, b interface{}) bool {
 //	usage:  the CLI holds ONE budget for the whole verb, ceilinged at 10s
 //	        (internal/cmd/telemetry_usage.go usageTimeout), and every request it makes derives from
 //	        that context, so the total cannot exceed it => 10s.
-//	report: local file scan, no CLI-side ceiling; the design names 5s.
+//	report: local file scan, self-bounded by the CLI at 4s (internal/cmd reportSelfBound), after
+//	        which it returns a degraded payload; the design names 5s.
 func TestTelemetryBudgets_CoverTheBackingCLIWorstCase(t *testing.T) {
 	const (
 		probeCeiling = 10 * time.Second // probe.go probeTimeout ceiling

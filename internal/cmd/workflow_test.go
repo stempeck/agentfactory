@@ -121,13 +121,13 @@ func TestWorkflowAdvisoryDecaySchedule(t *testing.T) {
 
 const (
 	adRecordEnv    = "ADVISORY_AUDIT_RECORD: ${{ runner.temp }}/advisory-record.json"
-	adFilingStepIf = "        if: failure() && github.repository == 'stempeck/agentfactory-pro' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.advisory_dry_run))"
+	adFilingStepIf = "        if: failure() && github.repository == 'stempeck/agentfactory-pro' && (github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && inputs.advisory_dry_run))"
 	adAuditStep    = "name: advisory audit (every pin against OSV, the vendor advisories and the exception register)\n" +
 		"        env:\n          " + adRecordEnv + "\n        run: .github/advisory-audit.sh"
 )
 
-// The filing step turns a red daily run into healing issues; these are the properties that keep it
-// from filing on a PR run, from losing the audit's record, or from widening the token's scope.
+// The filing step turns a red run of main into healing issues; these are the properties that keep it
+// from filing on a PR, tag or branch run, from losing the audit's record, or from widening the token's scope.
 func TestWorkflowAdvisoryIssueStep(t *testing.T) {
 	raw := readRepoFile(t, ".github/workflows/test.yml")
 	code := cvCode(raw)
@@ -211,7 +211,7 @@ func TestWorkflowAdvisoryIssueStep(t *testing.T) {
 		}
 	})
 
-	t.Run("the filing step runs only on a failed daily or dry run of this repository", func(t *testing.T) {
+	t.Run("the filing step runs only on a failed run of main or a dry run of this repository", func(t *testing.T) {
 		if !strings.Contains(steps[filing], adFilingStepIf+"\n") {
 			t.Errorf("the filing step lacks the line\n%s\ngot:\n%s", adFilingStepIf, steps[filing])
 		}
@@ -266,6 +266,159 @@ func TestWorkflowAdvisoryIssueStep(t *testing.T) {
 			if !strings.Contains(steps[filing], want) {
 				t.Errorf("the filing step lacks %q", strings.TrimSuffix(want, "\n"))
 			}
+		}
+	})
+}
+
+// #803: a red audit of main's head raises whatever started the run, and two raisers of one ref never run
+// at once. adRaiseCondition evaluates the raising steps' `if:` for one trigger; it knows only the
+// grammar that condition uses, and fails the test on anything else.
+type adTrigger struct {
+	event, ref, repo string
+	dryRun, failed   bool
+}
+
+func adRaiseCondition(t *testing.T, expr string, tr adTrigger) bool {
+	t.Helper()
+	toks := regexp.MustCompile(`\s*(\(|\)|&&|\|\||==|!=|'[^']*'|failure\(\)|[A-Za-z_][A-Za-z0-9_.]*)`).FindAllStringSubmatch(expr, -1)
+	var rest []string
+	for _, m := range toks {
+		rest = append(rest, m[1])
+	}
+	if strings.Join(rest, "") != strings.Join(strings.Fields(expr), "") {
+		t.Fatalf("the condition has a token the evaluator does not know: %q", expr)
+	}
+	value := func(name string) any {
+		switch name {
+		case "github.event_name":
+			return tr.event
+		case "github.ref":
+			return tr.ref
+		case "github.repository":
+			return tr.repo
+		case "inputs.advisory_dry_run":
+			return tr.event == "workflow_dispatch" && tr.dryRun
+		}
+		t.Fatalf("the condition reads %s, which the evaluator does not model", name)
+		return nil
+	}
+	pos := 0
+	peek := func() string {
+		if pos < len(rest) {
+			return rest[pos]
+		}
+		return ""
+	}
+	var or func() bool
+	atom := func() bool {
+		tok := peek()
+		pos++
+		switch {
+		case tok == "(":
+			v := or()
+			if peek() != ")" {
+				t.Fatalf("unbalanced parentheses in %q", expr)
+			}
+			pos++
+			return v
+		case tok == "failure()":
+			return tr.failed
+		case strings.Contains(tok, "."):
+			v := value(tok)
+			if op := peek(); op == "==" || op == "!=" {
+				pos++
+				lit := strings.Trim(peek(), "'")
+				pos++
+				return (v == lit) == (op == "==")
+			}
+			b, ok := v.(bool)
+			if !ok {
+				t.Fatalf("%s is a string used as a condition in %q", tok, expr)
+			}
+			return b
+		}
+		t.Fatalf("unexpected token %q in %q", tok, expr)
+		return false
+	}
+	and := func() bool {
+		v := atom()
+		for peek() == "&&" {
+			pos++
+			v = atom() && v
+		}
+		return v
+	}
+	or = func() bool {
+		v := and()
+		for peek() == "||" {
+			pos++
+			v = and() || v
+		}
+		return v
+	}
+	v := or()
+	if pos != len(rest) {
+		t.Fatalf("trailing tokens in %q", expr)
+	}
+	return v
+}
+
+func TestWorkflowAdvisoryRaisesTheHeadOfMain(t *testing.T) {
+	raw := readRepoFile(t, ".github/workflows/test.yml")
+	code := cvCode(raw)
+	conds := regexp.MustCompile(`(?m)^      - name: (install gh|file healing issues)\n        if: (.*)$`).FindAllStringSubmatch(code, -1)
+	if len(conds) != 2 || conds[0][2] != conds[1][2] {
+		t.Fatalf("want the install gh and filing steps to carry one identical if:, got %q", conds)
+	}
+	cond := conds[0][2]
+	const pro, public = "stempeck/agentfactory-pro", "stempeck/agentfactory"
+
+	t.Run("KR-1 KR-2 KR-5 every red run of main raises, whatever started it", func(t *testing.T) {
+		for name, tr := range map[string]adTrigger{
+			"a merge to main":                       {event: "push", ref: "refs/heads/main", repo: pro, failed: true},
+			"the daily schedule":                    {event: "schedule", ref: "refs/heads/main", repo: pro, failed: true},
+			"an operator's gh workflow run on main": {event: "workflow_dispatch", ref: "refs/heads/main", repo: pro, failed: true},
+			"a rehearsal on main":                   {event: "workflow_dispatch", ref: "refs/heads/main", repo: pro, failed: true, dryRun: true},
+			"a rehearsal on a branch":               {event: "workflow_dispatch", ref: "refs/heads/feature", repo: pro, failed: true, dryRun: true},
+		} {
+			if !adRaiseCondition(t, cond, tr) {
+				t.Errorf("%s: the raising steps do not run", name)
+			}
+		}
+	})
+
+	t.Run("no run off main, no green run and no public run raises", func(t *testing.T) {
+		for name, tr := range map[string]adTrigger{
+			"a pull request":                    {event: "pull_request", ref: "refs/pull/7/merge", repo: pro, failed: true},
+			"a V tag":                           {event: "push", ref: "refs/tags/V27", repo: pro, failed: true},
+			"a real dispatch on a branch":       {event: "workflow_dispatch", ref: "refs/heads/feature", repo: pro, failed: true},
+			"a green merge":                     {event: "push", ref: "refs/heads/main", repo: pro},
+			"a red merge in the public copy":    {event: "push", ref: "refs/heads/main", repo: public, failed: true},
+			"a red schedule in the public copy": {event: "schedule", ref: "refs/heads/main", repo: public, failed: true},
+		} {
+			if adRaiseCondition(t, cond, tr) {
+				t.Errorf("%s: the raising steps run", name)
+			}
+		}
+	})
+
+	t.Run("KR-4 every raiser of one ref shares one concurrency group; a rehearsal has its own", func(t *testing.T) {
+		const rehearsal = "${{ inputs.advisory_dry_run && '-rehearsal' || '' }}"
+		top := regexp.MustCompile(`(?m)^concurrency:\n  group: (.*)\n  cancel-in-progress: (.*)$`).FindStringSubmatch(code)
+		if want := "${{ github.workflow }}-${{ github.head_ref || github.ref }}" + rehearsal; top == nil || top[1] != want {
+			t.Errorf("workflow concurrency group = %q, want %q (every run of main in one group, so runs of main never overlap)", top, want)
+		} else if top[2] != "${{ github.event_name == 'pull_request' }}" {
+			t.Errorf("workflow cancel-in-progress = %q; only a pull request run may be cancelled", top[2])
+		}
+		start := strings.Index(code, "\n  advisory-decay:\n")
+		if start == -1 {
+			t.Fatal("no advisory-decay job")
+		}
+		job := regexp.MustCompile(`(?m)^    concurrency:\n      group: (.*)\n      cancel-in-progress: (.*)$`).FindStringSubmatch(code[start:])
+		if want := "${{ github.workflow }}-advisory-decay-${{ github.head_ref || github.ref }}" + rehearsal; job == nil || job[1] != want {
+			t.Errorf("advisory-decay concurrency group = %q, want %q (no event term: a merge, a dispatch and the schedule raise the same pins)", job, want)
+		} else if job[2] != "${{ github.event_name == 'pull_request' }}" {
+			t.Errorf("advisory-decay cancel-in-progress = %q; a raiser must never be cancelled mid-filing", job[2])
 		}
 	})
 }

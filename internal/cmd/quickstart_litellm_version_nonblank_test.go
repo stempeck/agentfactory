@@ -15,9 +15,9 @@ var litellmVersionHeadOneRe = regexp.MustCompile(`litellm --version[^\n]*\| head
 // version guard the hash-locked install replaced (E0: the installer decides, never a bash guard).
 var litellmVersionGuardExprRe = regexp.MustCompile(`\[\[[^\n]*litellm --version[^\n]*\]\]`)
 
-// litellmVersionSubstRe isolates each `$(litellm --version 2>/dev/null | grep -m1 . …)` command
-// substitution, so the behavioural arm runs the script's own text rather than a copy of it.
-var litellmVersionSubstRe = regexp.MustCompile(`\$\(litellm --version 2>/dev/null \| grep -m1 \.[^)\n]*\)`)
+// litellmVersionSubstRe isolates each `$([VAR=value ]litellm --version 2>/dev/null | grep -m1 . …)`
+// command substitution, so the behavioural arm runs the script's own text rather than a copy of it.
+var litellmVersionSubstRe = regexp.MustCompile(`\$\((?:[A-Z_][A-Z0-9_]*=\S+ )*litellm --version 2>/dev/null \| grep -m1 \.[^)\n]*\)`)
 
 // TestLitellmVersionProbeIsBlankLineSafe is T3: every `litellm --version` probe must survive the
 // tool's leading blank line. No site may pipe to `head -1` (which captures the blank line), and

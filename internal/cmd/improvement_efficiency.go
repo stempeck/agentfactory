@@ -257,13 +257,16 @@ func stepTouched(before, after *improvementSemantics, label string) (touched, kn
 // The learned digest is deliberately NOT updated from this record. That cache accumulates per-step
 // medians a later run is judged against, and an improvement session is not a formula step: folding
 // it in would move every median by a figure no step produced.
-func recordImprovementSession(factoryRoot, agentDir string, m improvementMarker) {
+//
+// It returns the agent and the gate value it read so the completion's cost settle takes this read
+// instead of making a third; an early return reports the gate off, and nothing is settled.
+func recordImprovementSession(factoryRoot, agentDir string, m improvementMarker) (agent string, gateOn bool) {
 	if !telemetryFactoryEnabled(factoryRoot) {
-		return
+		return "", false
 	}
 	agent, err := resolveAgentName(agentDir, factoryRoot)
 	if err != nil {
-		return
+		return "", false
 	}
 	started := improvementFiredAt(m.FiredAt)
 	ctx := withVerbTelemetry(context.Background(), verbTelemetry{
@@ -281,7 +284,9 @@ func recordImprovementSession(factoryRoot, agentDir string, m improvementMarker)
 		ev.DurationMS = int(time.Since(started).Milliseconds())
 	}
 	attachGenerationScalars(&ev, stepSpan{startTS: m.FiredAt, sessionID: ev.SessionID}, agentDir)
+	ev.CostRule = telemetry.CostRule
 	appendTelemetryRecord(factoryRoot, ev)
+	return agent, true
 }
 
 // improvementFiredAt parses the marker's RFC3339 stamp, or returns the zero time. The zero time is

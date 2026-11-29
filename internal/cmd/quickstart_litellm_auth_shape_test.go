@@ -872,7 +872,7 @@ func TestQuickstartLitellmPinValue(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reading quickstart.sh: %v", err)
 	}
-	const wantPin = `LITELLM_VERSION="1.93.2"`
+	const wantPin = `LITELLM_VERSION="1.111.0"`
 	if !strings.Contains(string(data), wantPin) {
 		t.Errorf("quickstart.sh must pin %s verbatim; not found — a version change must be a deliberate, "+
 			"reviewed edit", wantPin)

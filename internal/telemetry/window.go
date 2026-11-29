@@ -50,6 +50,15 @@ func DeriveWindows(records []StepEvent) []Window {
 	starts := map[key]string{}
 	ends := map[key]string{}
 	var order []key
+	// inOrder is order as a set. Scanning order for every record was quadratic in an agent's
+	// steps: at the retained size it cost the learned digest's re-derive most of 20 s.
+	inOrder := map[key]bool{}
+	note := func(k key) {
+		if !inOrder[k] {
+			inOrder[k] = true
+			order = append(order, k)
+		}
+	}
 
 	for _, r := range records {
 		k := key{r.InstanceID, r.StepID}
@@ -59,17 +68,13 @@ func DeriveWindows(records []StepEvent) []Window {
 				starts[k] = r.TS
 			}
 			if _, seen := ends[k]; !seen {
-				if !containsKey(order, k) {
-					order = append(order, k)
-				}
+				note(k)
 			}
 		case EventStepEnd:
 			if prev, seen := ends[k]; !seen || r.TS > prev {
 				ends[k] = r.TS
 			}
-			if !containsKey(order, k) {
-				order = append(order, k)
-			}
+			note(k)
 		}
 	}
 
@@ -94,15 +99,6 @@ func DeriveWindows(records []StepEvent) []Window {
 		return out[i].StepID < out[j].StepID
 	})
 	return out
-}
-
-func containsKey[T comparable](haystack []T, needle T) bool {
-	for _, h := range haystack {
-		if h == needle {
-			return true
-		}
-	}
-	return false
 }
 
 // AttributeEvent decides which bucket one backend event belongs to.

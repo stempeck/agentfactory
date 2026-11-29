@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -362,9 +363,10 @@ func gatherTokenomicsLiveness(factoryRoot string) tokenomicsLiveness {
 	// These two read disk — the digest directory, then every roster agent's record log — which is a
 	// real cost on a verb that used to be a constant-time config read. It is paid here rather than
 	// lazily because a self-test that skipped the expensive half would be reporting on a factory it
-	// had not looked at. The bound is the roster times one log plus one rotation (store.go's read
-	// window), and nothing invokes this on a hot path: not the hooks, not the statusline, not the
-	// console.
+	// had not looked at. The bound is every roster agent's whole retained step log (each closed
+	// generation plus the live file: up to 13 months, or the 250 MiB retention guard), read once by
+	// the tail and again for each formula whose digest is stale, and nothing invokes this on a hot
+	// path: not the hooks, not the statusline, not the console.
 	l.coverage, l.coverageUnavailable = readTokenomicsCoverage(factoryRoot)
 	var firings map[string]tokenomicsFirings
 	l.interventions, l.interventionsUnavailable, firings = readTokenomicsInterventionTail(factoryRoot)
@@ -475,7 +477,19 @@ func readTokenomicsProvenanceTail(factoryRoot string) []string {
 // says delete-and-rebuild, a digest of only below-floor keys says the runs are not accumulating (the
 // B1 symptom), and no digest at all is the cold start that says run more steps.
 func readTokenomicsCoverage(factoryRoot string) (int, string) {
-	digests, unreadable := loadLearnedDigests(config.TelemetryDir(factoryRoot))
+	// #780 K8: through the loader, with a ctx that carries no verb telemetry, so a stale
+	// formula is re-derived in memory and nothing is saved. A close still in progress past
+	// the loader's bound leaves the coverage unknown for this read, said so, never read past it.
+	digests, unreadable, _, err := loadLearnedDigests(context.Background(), factoryRoot)
+	var inProgress errDigestCloseInProgress
+	if errors.As(err, &inProgress) && inProgress.rederive {
+		return 0, fmt.Sprintf("the learned digest of formula %q could not be re-derived within the loader's bound, so this "+
+			"factory's learned coverage is unknown for this read; re-run af tokenomics status", inProgress.formula)
+	}
+	if errors.As(err, &inProgress) {
+		return 0, fmt.Sprintf("a close of formula %q is in progress, so this factory's learned coverage "+
+			"is unknown for this read; re-run af tokenomics status once it has finished", inProgress.formula)
+	}
 	minRuns := bandMinRuns(factoryRoot)
 	joinEligible, rawTotal := 0, 0
 	for _, d := range digests {

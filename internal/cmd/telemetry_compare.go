@@ -1,7 +1,9 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"sort"
@@ -19,9 +21,9 @@ import (
 // the verdict and telemetry.MeasureRun owns the fold; this file is the only part that knows where
 // records live, which runs the operator nominated, and how to lay ten of them out.
 //
-// Record-only, deliberately: it reads through telemetry.ReadEvents and never opens a transcript or
-// a formula file. A protocol that had to re-read the inputs to judge the outputs could not be run
-// after the fact, which is the one thing a measurement protocol has to be able to do.
+// Record-only, deliberately: the comparison reads through telemetry.ReadEvents and never opens a
+// transcript or a formula file. A protocol that had to re-read the inputs to judge the outputs could
+// not be run after the fact, which is the one thing a measurement protocol has to be able to do.
 //
 // No field below is omitempty and every absent figure is a pointer rendered as an explicit null —
 // the report family's rule (telemetry_json.go:43-45). A comparison whose key set moved with the
@@ -183,6 +185,11 @@ type compareReportJSON struct {
 	Verdict        compareVerdictJSON     `json:"verdict"`
 	Audit          compareAuditJSON       `json:"audit"`
 	Stats          telemetryReadStatsJSON `json:"stats"`
+	// K10: what the verdict was read against and when — telemetryDecisionBasis, and
+	// telemetryReadClock in TimestampLayout taken as the digest loader's last act
+	// (settleDigestReadAt). On every payload; the error envelope carries neither.
+	Basis  string `json:"basis"`
+	ReadAt string `json:"read_at"`
 }
 
 type compareRequest struct {
@@ -257,7 +264,8 @@ func compareSplit(csv string) []string {
 	return out
 }
 
-// compareReportDTO reads the log once and derives everything. It stores nothing and stamps nothing.
+// compareReportDTO loads its formula's digest, then reads the log once and derives everything. It
+// stores nothing and stamps nothing.
 func compareReportDTO(factoryRoot string, req compareRequest) (compareReportJSON, error) {
 	out := compareReportJSON{
 		V:        telemetry.SchemaVersion,
@@ -269,6 +277,7 @@ func compareReportDTO(factoryRoot string, req compareRequest) (compareReportJSON
 		Excluded: []compareRunJSON{},
 		Checks:   []compareCheckJSON{},
 		Audit:    compareAuditJSON{Arms: []compareArmAuditJSON{}, Interventions: []compareInterventionJSON{}},
+		Basis:    telemetryDecisionBasis,
 	}
 	out.LearnedMinRuns = bandMinRuns(factoryRoot)
 
@@ -277,10 +286,54 @@ func compareReportDTO(factoryRoot string, req compareRequest) (compareReportJSON
 		return out, err
 	}
 
+	// #780 K8: the digest is loaded BEFORE the records are read, through the loader,
+	// which waits only for a close of this comparison's own formula — the only digest it
+	// judges with — and re-derives it in memory when it is stale. A wait that runs out is the
+	// no-verdict error, never a comparison read past a close it did not wait out. A digest of
+	// any other formula that cannot be read still degrades the answer, as before (Gotchas B2-10), and
+	// is counted without waiting on that formula.
+	//
+	// The load and its read instant share one deadline. The instant is the loader's last act
+	// (settleDigestReadAt): a close of the formula that stamps and writes after the load and before
+	// the instant — while the other digests are being counted, say — is loaded again, so every close
+	// stamped before read_at is in the digest compare judges with (AC-KR-6 (iv)).
+	dir := config.TelemetryDir(factoryRoot)
+	ctx, cancel := context.WithTimeout(context.Background(), digestLoaderWaitBound)
+	defer cancel()
+	var inProgress errDigestCloseInProgress
+	var digest tokenomics.Digest
+	var loadErr error
+	load := func(formula string) (digestVersion, error) {
+		var seen digestVersion
+		digest, loadErr = loadDigestFresh(ctx, factoryRoot, formula, &seen)
+		// A name the loader refuses is no comparison at all, not a digest that failed to
+		// decode: it takes the same error path as a close in progress.
+		if errors.As(loadErr, &inProgress) || errors.Is(loadErr, errDigestUnsafeFormula) {
+			return seen, loadErr
+		}
+		return seen, nil
+	}
+	seen, err := load(req.formula)
+	if err != nil {
+		return out, err
+	}
+	unreadableDigests := unreadableLearnedDigests(dir, req.formula)
+	readAt, err := settleDigestReadAt(ctx, factoryRoot, map[string]digestVersion{req.formula: seen},
+		func() []string { return []string{req.formula} }, load)
+	if err != nil {
+		return out, err
+	}
+	if loadErr != nil {
+		unreadableDigests++
+		digest = tokenomics.NewDigest()
+	}
+	trustedKeys := tokenomics.CoverageJoinEligible(digest, out.LearnedMinRuns)
+	// K10: the read instant, the loader's last act (AC-KR-6 (iv)).
+	out.ReadAt = readAt.UTC().Format(telemetry.TimestampLayout)
+
 	// The whole roster, because an instance id says nothing about which agent's log holds it: a
 	// dispatched run records under the agent that ran it, and ReadEvents refuses an empty agent
 	// name. The same fan-out bandReportDTO and readTokenomicsInterventionTail already do.
-	dir := config.TelemetryDir(factoryRoot)
 	var records []telemetry.StepEvent
 	var stats telemetry.ReadStats
 	for _, agent := range agents {
@@ -293,9 +346,6 @@ func compareReportDTO(factoryRoot string, req compareRequest) (compareReportJSON
 		stats.Dropped += agentStats.Dropped
 		stats.DroppedUnexported += agentStats.DroppedUnexported
 	}
-
-	digests, unreadableDigests := loadLearnedDigests(dir)
-	trustedKeys := tokenomics.CoverageJoinEligible(digests[req.formula], out.LearnedMinRuns)
 
 	// The nomination is deduped BEFORE anything is measured, and the id that was repeated is named.
 	// One id nominated five times would otherwise become five identical rows: every constancy check

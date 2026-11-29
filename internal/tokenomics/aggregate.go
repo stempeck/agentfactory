@@ -287,11 +287,11 @@ func currentProgram(samples []StepSample) []StepSample {
 // MergeDigests folds a freshly derived digest onto the one already on disk, and is what makes the
 // cache outlive the records it was built from.
 //
-// The store keeps ONE rotated generation, so a step's raw records eventually age out and a
-// derivation from what survives has never heard of them. Re-deriving alone would therefore hand
-// back the horizon problem the standing digest exists to fix: learned appetite would silently
-// vanish at rotation and the step would regress to cold start with a full cache on disk. Carrying
-// the stored row forward is the flywheel property.
+// The store keeps records thirteen months by age, and fewer under its size guard, so a step's raw
+// records eventually age out and a derivation from what survives has never heard of them.
+// Re-deriving alone would therefore hand back the horizon problem the standing digest exists to
+// fix: learned appetite would silently vanish with the deleted records and the step would regress
+// to cold start with a full cache on disk. Carrying the stored row forward is the flywheel property.
 //
 // A key present in only one side is taken from that side; the stored-only case IS the carry-forward.
 // Where both hold the key, the one resting on more runs wins, and a tie goes to the fresh side so

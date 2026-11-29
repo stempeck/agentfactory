@@ -50,6 +50,10 @@ func (f *fakeMutator) DownAgent(ctx context.Context, name string, reset bool) (e
 	f.record("downAgent:" + name)
 	return exec.Result{}, f.err
 }
+func (f *fakeMutator) UpAgent(ctx context.Context, name string) (exec.Result, error) {
+	f.record("upAgent:" + name)
+	return exec.Result{}, f.err
+}
 func (f *fakeMutator) Sling(ctx context.Context, name, task string, vars map[string]string) (exec.Result, error) {
 	f.record("sling:" + name)
 	return exec.Result{}, f.err
@@ -199,7 +203,7 @@ var _ SettingsService = (*fakeSettings)(nil)
 // AC5 — Server binds loopback on an ephemeral port.
 func TestServer_BindsLoopback(t *testing.T) {
 	s := New(&fakeMutator{}, fakeAssembler{}, nil)
-	ln, err := s.Listen()
+	ln, err := s.Listen("")
 	if err != nil {
 		t.Fatalf("Listen: %v", err)
 	}
@@ -274,15 +278,21 @@ func TestAuthRequiredWhenNotLoopback(t *testing.T) {
 
 // CSRF Origin allowlist as a standalone control.
 func TestPostRejectsBadOrigin(t *testing.T) {
-	s := New(&fakeMutator{}, fakeAssembler{}, nil)
-	for _, origin := range []string{"http://evil.example.com", "https://attacker.test", "http://10.0.0.5"} {
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, "/api/factory/up", nil)
-		req.Header.Set("Origin", origin)
-		s.Handler().ServeHTTP(rec, req)
-		if rec.Code != http.StatusForbidden {
-			t.Errorf("Origin %q: code = %d, want 403", origin, rec.Code)
+	fm := &fakeMutator{}
+	s := New(fm, fakeAssembler{}, nil)
+	for _, path := range []string{"/api/factory/up", "/api/agents/alpha/up"} {
+		for _, origin := range []string{"http://evil.example.com", "https://attacker.test", "http://10.0.0.5"} {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, path, nil)
+			req.Header.Set("Origin", origin)
+			s.Handler().ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden {
+				t.Errorf("POST %s, Origin %q: code = %d, want 403", path, origin, rec.Code)
+			}
 		}
+	}
+	if fm.count() != 0 {
+		t.Errorf("a foreign Origin reached the mutator: %v", fm.calls)
 	}
 }
 
@@ -1428,6 +1438,7 @@ func TestRouteTableTokenTierEnumeration(t *testing.T) {
 		{http.MethodPut, "/api/settings/dispatch", `{"repos":["o/r"]}`, false},
 		{http.MethodPost, "/api/factory/up", "", false},
 		{http.MethodPost, "/api/factory/down", `{}`, false},
+		{http.MethodPost, "/api/agents/alpha/up", "", false},
 		{http.MethodGet, "/api/telemetry", "", false},
 		{http.MethodGet, "/api/telemetry/report", "", false},
 		{http.MethodGet, "/api/telemetry/usage", "", false},
@@ -1453,6 +1464,11 @@ func TestRouteTableTokenTierEnumeration(t *testing.T) {
 		}
 	}
 
+	// "not 401" alone would also pass for a route that was never registered.
+	if rec := serve(s, loopbackPOST("/api/agents/alpha/up", "")); rec.Code != http.StatusOK {
+		t.Errorf("POST /api/agents/alpha/up on loopback without a token: got %d, want 200", rec.Code)
+	}
+
 	// token-supplied: the two write routes become NOT-401 (proving the 401 was the token gate).
 	if rec := serve(s, tokPUT("/api/formulas/foo", `{"text":"x","base_sha256":""}`)); rec.Code == http.StatusUnauthorized {
 		t.Errorf("PUT with a valid token must not be 401")
@@ -1460,4 +1476,241 @@ func TestRouteTableTokenTierEnumeration(t *testing.T) {
 	if rec := serve(s, tokPOST("/api/factory/generate", `{"confirm":true}`)); rec.Code == http.StatusUnauthorized {
 		t.Errorf("POST generate with a valid token must not be 401")
 	}
+}
+
+// staleShellDoc stands in for the shell mount so a CSP header, if one leaked onto an API response,
+// would have a source to leak from.
+var staleShellDoc = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html")
+	_, _ = w.Write([]byte("<!doctype html><title>x</title>"))
+})
+
+func buildServer(seam Telemetry, opts ...Option) *Server {
+	opts = append([]Option{WithBuild("new"), WithTelemetry(seam)}, opts...)
+	return New(&fakeMutator{}, fakeAssembler{}, staleShellDoc, opts...)
+}
+
+func telemetryRequest(path string, headers map[string]string) *http.Request {
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	return req
+}
+
+// TestStalePageRefused pins RL-163: a page served before the running build cannot carry X-AF-Build,
+// so a same-origin telemetry read without it is refused with a 409 whose text echoes nothing from the
+// request. A 400 would render as a filter error and a 401 as the token prompt, so neither is allowed.
+func TestStalePageRefused(t *testing.T) {
+	const refusal = "This page is from an earlier build of the console. Reload the page."
+	stale := []struct {
+		name    string
+		host    string
+		headers map[string]string
+	}{
+		{name: "fetch metadata same-origin, no build", headers: map[string]string{"Sec-Fetch-Site": "same-origin"}},
+		{name: "same-origin Referer, no build", headers: map[string]string{"Referer": "http://example.com/"}},
+		{name: "same-origin Referer compares the host case-insensitively", headers: map[string]string{"Referer": "https://EXAMPLE.com/#telemetry"}},
+		{name: "same-origin Referer includes the port", host: "127.0.0.1:8080", headers: map[string]string{"Referer": "http://127.0.0.1:8080/"}},
+		{name: "the message echoes nothing", headers: map[string]string{"Referer": "http://example.com/<script>alert(1)</script>"}},
+	}
+	for _, rt := range telemetryRoutes {
+		for _, c := range stale {
+			t.Run(rt.name+"/"+c.name, func(t *testing.T) {
+				fake := &fakeTelemetry{raw: json.RawMessage(`{"state":"ok"}`)}
+				s := buildServer(fake)
+				req := telemetryRequest(rt.path, c.headers)
+				if c.host != "" {
+					req.Host = c.host
+				}
+				rec := serve(s, req)
+
+				if rec.Code == http.StatusBadRequest || rec.Code == http.StatusUnauthorized {
+					t.Fatalf("%s: status %d — a stale page must not see a filter error or the token prompt", rt.path, rec.Code)
+				}
+				if rec.Code != http.StatusConflict {
+					t.Fatalf("%s: status = %d, want 409; body=%s", rt.path, rec.Code, rec.Body.String())
+				}
+				var got map[string]any
+				if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+					t.Fatalf("409 body is not JSON: %v (%q)", err, rec.Body.String())
+				}
+				if want := map[string]any{"ok": false, "message": refusal}; !reflect.DeepEqual(got, want) {
+					t.Errorf("409 body = %v, want exactly %v", got, want)
+				}
+				if fake.calls != 0 {
+					t.Errorf("relay called %d times; the refusal must come before the relay", fake.calls)
+				}
+				if got := rec.Header().Get("X-AF-Build"); got != "new" {
+					t.Errorf("409 X-AF-Build = %q, want %q (the stale page reloads on it)", got, "new")
+				}
+				if got := rec.Header().Get("Content-Security-Policy"); got != "" {
+					t.Errorf("409 is API JSON and must not carry a CSP, got %q", got)
+				}
+			})
+		}
+
+		served := []struct {
+			name    string
+			headers map[string]string
+		}{
+			{name: "a current page is served", headers: map[string]string{"X-AF-Build": "new", "Sec-Fetch-Site": "same-origin"}},
+			{name: "a page of a differing build is served", headers: map[string]string{"X-AF-Build": "older", "Sec-Fetch-Site": "same-origin", "Referer": "http://example.com/"}},
+		}
+		for _, c := range served {
+			t.Run(rt.name+"/"+c.name, func(t *testing.T) {
+				fake := &fakeTelemetry{raw: json.RawMessage(`{"state":"ok"}`)}
+				rec := serve(buildServer(fake), telemetryRequest(rt.path, c.headers))
+				if rec.Code != http.StatusOK {
+					t.Fatalf("%s: status = %d, want 200; body=%s", rt.path, rec.Code, rec.Body.String())
+				}
+				if fake.calls != 1 {
+					t.Errorf("relay calls = %d, want 1", fake.calls)
+				}
+			})
+		}
+
+		t.Run(rt.name+"/the guard runs before the refusal", func(t *testing.T) {
+			fake := &fakeTelemetry{raw: json.RawMessage(`{"state":"ok"}`)}
+			s := buildServer(fake, WithBind("0.0.0.0:8080"), WithToken(wtoken))
+			rec := serve(s, telemetryRequest(rt.path, map[string]string{"Sec-Fetch-Site": "same-origin"}))
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("%s: status = %d, want the guard's 401 ahead of any refusal", rt.path, rec.Code)
+			}
+			if fake.calls != 0 {
+				t.Errorf("relay calls = %d, want 0", fake.calls)
+			}
+		})
+	}
+
+	t.Run("the refusal is on the telemetry routes only", func(t *testing.T) {
+		s := buildServer(&fakeTelemetry{raw: json.RawMessage(`{"state":"ok"}`)})
+		for _, path := range []string{"/api/agents", "/api/formulas", "/healthz", "/api/factory/generate"} {
+			for _, h := range []map[string]string{
+				{"Sec-Fetch-Site": "same-origin"},
+				{"Referer": "http://example.com/"},
+			} {
+				if rec := serve(s, telemetryRequest(path, h)); rec.Code == http.StatusConflict {
+					t.Errorf("%s with %v: 409 — only the three telemetry reads may refuse a stale page", path, h)
+				}
+			}
+		}
+	})
+}
+
+// TestScriptClientServed pins the other half of RL-163: a request with neither same-origin signal is a
+// script client or another origin, never a stale page of this console, so it is served.
+func TestScriptClientServed(t *testing.T) {
+	cases := []struct {
+		name    string
+		host    string
+		headers map[string]string
+	}{
+		{name: "curl-shaped", headers: map[string]string{"User-Agent": "curl/8.5.0", "Accept": "*/*"}},
+		{name: "Sec-Fetch-Site none", headers: map[string]string{"Sec-Fetch-Site": "none"}},
+		{name: "Sec-Fetch-Site same-site", headers: map[string]string{"Sec-Fetch-Site": "same-site"}},
+		{name: "Sec-Fetch-Site cross-site", headers: map[string]string{"Sec-Fetch-Site": "cross-site"}},
+		{name: "other-origin Referer", headers: map[string]string{"Referer": "http://evil.example/"}},
+		{name: "other-port Referer", headers: map[string]string{"Referer": "http://example.com:9999/"}},
+		{name: "other-port Referer against a ported Host", host: "127.0.0.1:8080", headers: map[string]string{"Referer": "http://127.0.0.1:9999/"}},
+	}
+	for _, rt := range telemetryRoutes {
+		for _, c := range cases {
+			t.Run(rt.name+"/"+c.name, func(t *testing.T) {
+				fake := &fakeTelemetry{raw: json.RawMessage(`{"state":"ok"}`)}
+				req := telemetryRequest(rt.path, c.headers)
+				if c.host != "" {
+					req.Host = c.host
+				}
+				rec := serve(buildServer(fake), req)
+				if rec.Code != http.StatusOK {
+					t.Fatalf("%s: status = %d, want 200; body=%s", rt.path, rec.Code, rec.Body.String())
+				}
+				if fake.calls != 1 {
+					t.Errorf("relay calls = %d, want 1", fake.calls)
+				}
+			})
+		}
+	}
+}
+
+// pickLoopbackPort returns a port that was free on 127.0.0.1 a moment ago, so a test can tell whether
+// Listen bound the address it was given or the configured :0 default.
+func pickLoopbackPort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("pick port: %v", err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	return port
+}
+
+// TestServerListenAppliesBind pins D1: Listen("") binds the configured address, and a non-empty
+// address is applied through WithBind before binding, so the loopback flag follows the address
+// actually bound.
+func TestServerListenAppliesBind(t *testing.T) {
+	t.Run("empty binds the configured address", func(t *testing.T) {
+		port := pickLoopbackPort(t)
+		s := New(&fakeMutator{}, fakeAssembler{}, nil, WithBind(fmt.Sprintf("127.0.0.1:%d", port)))
+		ln, err := s.Listen("")
+		if err != nil {
+			t.Fatalf("Listen: %v", err)
+		}
+		t.Cleanup(func() { _ = ln.Close() })
+		if got := ln.Addr().(*net.TCPAddr).Port; got != port {
+			t.Errorf("bound port %d, want the configured %d", got, port)
+		}
+	})
+
+	t.Run("a given loopback address is the one bound and stays tokenless", func(t *testing.T) {
+		var ln net.Listener
+		var port int
+		for attempt := 0; attempt < 5 && ln == nil; attempt++ {
+			port = pickLoopbackPort(t)
+			s := New(&fakeMutator{}, fakeAssembler{}, nil)
+			l, err := s.Listen(fmt.Sprintf("127.0.0.1:%d", port))
+			if err != nil {
+				continue
+			}
+			ln = l
+		}
+		if ln == nil {
+			t.Fatalf("Listen on a freshly picked loopback port failed five times")
+		}
+		t.Cleanup(func() { _ = ln.Close() })
+		addr := ln.Addr().(*net.TCPAddr)
+		if addr.IP.String() != "127.0.0.1" {
+			t.Errorf("bound IP %s, want 127.0.0.1", addr.IP)
+		}
+		if addr.Port != port {
+			t.Fatalf("bound port %d, want the given %d — Listen ignored its address", addr.Port, port)
+		}
+		resp, err := http.Get("http://" + ln.Addr().String() + "/api/agents")
+		if err != nil {
+			t.Fatalf("GET /api/agents: %v", err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("tokenless GET /api/agents on loopback = %d, want 200", resp.StatusCode)
+		}
+	})
+
+	// 192.0.2.1 (TEST-NET-1) is assigned to no local interface, so the bind is refused rather than
+	// exposing a socket; the loopback flag must already follow the address Listen was given.
+	t.Run("a non-loopback address recomputes loopback", func(t *testing.T) {
+		s := New(&fakeMutator{}, fakeAssembler{}, nil, WithToken(wtoken))
+		if ln, err := s.Listen("192.0.2.1:0"); err == nil {
+			t.Cleanup(func() { _ = ln.Close() })
+		}
+		if rec := serve(s, httptest.NewRequest(http.MethodGet, "/api/agents", nil)); rec.Code != http.StatusUnauthorized {
+			t.Errorf("tokenless GET /api/agents after Listen(non-loopback) = %d, want 401", rec.Code)
+		}
+		req := httptest.NewRequest(http.MethodGet, "/api/agents", nil)
+		req.Header.Set("Authorization", "Bearer "+wtoken)
+		if rec := serve(s, req); rec.Code != http.StatusOK {
+			t.Errorf("token-bearing GET /api/agents = %d, want 200", rec.Code)
+		}
+	})
 }

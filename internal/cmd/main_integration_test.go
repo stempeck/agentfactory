@@ -71,6 +71,7 @@ func TestMain(m *testing.M) {
 	// Capture the CI signals before NeutralizeAFEnv unsets them (see afRequireRealStore).
 	afRequireRealStore = os.Getenv("AF_REQUIRE_REAL_STORE") == "1"
 	afRequireLiveClaude = os.Getenv(liveProbeRequireEnv) == "1"
+	afRequirePython3 = os.Getenv("AF_REQUIRE_PYTHON3") == "1"
 	tmuxisolation.NeutralizeAFEnv()
 	// The untagged launch tests run under this TestMain too, with the tmux guard compiled out and
 	// whatever claude the host has on PATH: without these defaults a launch would exec that
@@ -82,5 +83,18 @@ func TestMain(m *testing.M) {
 	}
 	userScopeEnvFn = func() map[string]json.RawMessage { return nil }
 	ensureSlingWatchdog = func(*cobra.Command, string) {}
-	os.Exit(m.Run())
+	// A settle reached by an untagged test would otherwise read the runner's real ~/.claude.
+	emptyConfigDir, err := os.MkdirTemp("", "af-cmd-claude-config-")
+	if err != nil {
+		panic(err)
+	}
+	costConfigDirFn = func() string {
+		if dir := os.Getenv(claudeConfigDirEnv); dir != "" {
+			return dir
+		}
+		return emptyConfigDir
+	}
+	code := m.Run()
+	_ = os.RemoveAll(emptyConfigDir)
+	os.Exit(code)
 }

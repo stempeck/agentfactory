@@ -9,6 +9,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/stempeck/agentfactory-web/internal/exec"
 )
 
 // repoRoot walks up from the package dir (the test's CWD) to the directory that holds quickstart.sh.
@@ -104,6 +106,11 @@ var reportGoldens = []string{
 	"report-empty.json",
 	"report-rows.json",
 	"report-corrupt.json",
+	// #780 Phase 3 (RL-2, RL-102): the cost contract. A key it carries that the mirror lacks fails
+	// the round-trip, so the mirror moves with the goldens in the same phase.
+	"report-cost.json",
+	// --requests rows (RL-106): the only golden whose requests[] is not empty.
+	"report-requests.json",
 }
 
 // The Usage goldens in the SHARED corpus, as distinct from this package's local usage fixtures.
@@ -320,6 +327,14 @@ func TestTelemetryView_MirrorsCarryNoOmitempty(t *testing.T) {
 		StateDTO{}, SignalDTO{}, ReportDTO{}, ReportRowDTO{}, ReadStatsDTO{}, ErrorDTO{},
 		UsageDTO{}, UsageWindowDTO{}, UsageFiltersDTO{}, UsageTokensDTO{}, UsageRowDTO{},
 		UsageMetricsDTO{}, UsageMetricRowDTO{},
+		// #780 Phase 3 (RL-2): the report's cost mirror types.
+		ReportCostDTO{}, ReportCostTotalDTO{}, ReportUSDByClassDTO{}, ReportCostPartDTO{},
+		ReportDefinitionsDTO{}, ReportFiltersDTO{}, ReportFilterOptionsDTO{}, ReportStepOptionDTO{},
+		ReportRunLineDTO{}, ReportUnattributedDTO{}, ReportBreakdownsDTO{}, ReportFigureDTO{},
+		ReportModelFigureDTO{}, ReportRunLineFigureDTO{}, ReportAgentBreakdownDTO{},
+		ReportModelBreakdownDTO{}, ReportRunBreakdownDTO{}, ReportStepBreakdownDTO{}, ReportRatesDTO{},
+		ReportCoverageDTO{}, ReportScopesByStateDTO{}, ReportNoFigureByReasonDTO{}, ReportRetentionDTO{},
+		ReportRetentionStepsDTO{}, ReportRetentionCostDTO{}, ReportRequestDTO{},
 	}
 	var walk func(t *testing.T, rt reflect.Type, path string)
 	walk = func(t *testing.T, rt reflect.Type, path string) {
@@ -332,7 +347,7 @@ func TestTelemetryView_MirrorsCarryNoOmitempty(t *testing.T) {
 				t.Errorf("%s.%s carries omitempty; the family forbids it", path, f.Name)
 			}
 			ft := f.Type
-			for ft.Kind() == reflect.Ptr || ft.Kind() == reflect.Slice {
+			for ft.Kind() == reflect.Ptr || ft.Kind() == reflect.Slice || ft.Kind() == reflect.Map {
 				ft = ft.Elem()
 			}
 			if ft.Kind() == reflect.Struct && ft != rt {
@@ -371,6 +386,9 @@ func TestTelemetryView_NotInstalledDTOsAreWellFormed(t *testing.T) {
 			t.Error("unprobed_cause is empty; the console's own fault must be named")
 		}
 		assertSerializesArraysNotNull(t, dto)
+		for _, p := range walkNulls(tvWireForm(t, dto), "", map[string]bool{}) {
+			t.Errorf("not-installed status carries null at %s; its allow list is empty", p)
+		}
 	})
 
 	t.Run("report", func(t *testing.T) {
@@ -391,7 +409,14 @@ func TestTelemetryView_NotInstalledDTOsAreWellFormed(t *testing.T) {
 		if dto.Rows == nil {
 			t.Error("rows is nil; must serialize as []")
 		}
-		assertSerializesArraysNotNull(t, dto)
+		// #780 RL-103: null is allowed at exactly the shared list's paths, and nowhere else. The
+		// substring check this replaces would also fire on a definitions sentence containing "null".
+		wire := tvWireForm(t, dto)
+		allowed := loadNullable(t, filepath.Join("testdata", "not-installed-nullable-paths.txt"))
+		for _, p := range walkNulls(wire, "", allowed) {
+			t.Errorf("not-installed report carries null at %s, which the shared list does not allow", p)
+		}
+		tvAssertNotInstalledReportShape(t, wire, allowed)
 	})
 
 	t.Run("usage", func(t *testing.T) {
@@ -415,6 +440,9 @@ func TestTelemetryView_NotInstalledDTOsAreWellFormed(t *testing.T) {
 			t.Error("cause names a credential")
 		}
 		assertSerializesArraysNotNull(t, dto)
+		for _, p := range walkNulls(tvWireForm(t, dto), "", map[string]bool{}) {
+			t.Errorf("not-installed usage carries null at %s; its allow list is empty", p)
+		}
 	})
 }
 
@@ -432,6 +460,249 @@ func assertSerializesArraysNotNull(t *testing.T, v interface{}) {
 	}
 }
 
+// tvWireForm marshals v and decodes it generically: the shape a browser receives.
+func tvWireForm(t *testing.T, v interface{}) interface{} {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var out interface{}
+	if err := json.Unmarshal(b, &out); err != nil {
+		t.Fatalf("decode wire form: %v", err)
+	}
+	return out
+}
+
+// loadNullable reads the shared nullable-path list (#780 RL-103): one dot path per line, [] for
+// any array index; blank lines and lines starting with # are ignored.
+func loadNullable(t *testing.T, path string) map[string]bool {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading %s: %v", path, err)
+	}
+	out := map[string]bool{}
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		out[line] = true
+	}
+	if len(out) == 0 {
+		t.Fatalf("%s lists no path; an empty list would make the report's walk vacuous", path)
+	}
+	return out
+}
+
+// walkNulls returns every path of v that holds a JSON null and is not in allowed. Array indices are
+// written [] so one list entry covers every element.
+func walkNulls(v interface{}, path string, allowed map[string]bool) []string {
+	switch x := v.(type) {
+	case nil:
+		if allowed[path] {
+			return nil
+		}
+		return []string{tvPathOr(path)}
+	case map[string]interface{}:
+		var out []string
+		for k, e := range x {
+			p := k
+			if path != "" {
+				p = path + "." + k
+			}
+			out = append(out, walkNulls(e, p, allowed)...)
+		}
+		return out
+	case []interface{}:
+		var out []string
+		for _, e := range x {
+			out = append(out, walkNulls(e, path+"[]", allowed)...)
+		}
+		return out
+	}
+	return nil
+}
+
+func tvPathOr(path string) string {
+	if path == "" {
+		return "(document root)"
+	}
+	return path
+}
+
+// tvLookup resolves a dot path without [] in a generic decode; ok is false when a segment is absent.
+func tvLookup(v interface{}, path string) (interface{}, bool) {
+	cur := v
+	for _, seg := range strings.Split(path, ".") {
+		m, isMap := cur.(map[string]interface{})
+		if !isMap {
+			return nil, false
+		}
+		next, present := m[seg]
+		if !present {
+			return nil, false
+		}
+		cur = next
+	}
+	return cur, true
+}
+
+// tvAssertNotInstalledReportShape pins NotInstalledReport()'s #780 Phase 3 keys (RL-2, RL-103):
+// every report key present, empty arrays and an empty filters.options, no cost
+// leaf (totals carry no figure), and every path on the shared list present and null.
+func tvAssertNotInstalledReportShape(t *testing.T, wire interface{}, allowed map[string]bool) {
+	t.Helper()
+	top, ok := wire.(map[string]interface{})
+	if !ok {
+		t.Fatalf("not-installed report is not an object: %v", wire)
+	}
+	want := []string{"v", "state", "rows", "stats", "definitions", "filters", "run_lines", "breakdowns",
+		"unattributed", "totals", "rates", "coverage", "requests"}
+	if len(top) != len(want) {
+		t.Errorf("not-installed report has %d keys, want the %d of the report family: %v", len(top), len(want), tvKeys(top))
+	}
+	for _, k := range want {
+		if _, present := top[k]; !present {
+			t.Errorf("not-installed report has no %q key; degradation is a value difference, never a shape difference", k)
+		}
+	}
+	for _, k := range []string{"rows", "run_lines", "unattributed", "requests"} {
+		if arr, isArr := top[k].([]interface{}); !isArr || len(arr) != 0 {
+			t.Errorf("not-installed report %s = %v, want []", k, top[k])
+		}
+	}
+	for _, k := range []string{"filters.options.agents", "filters.options.models", "filters.options.runs",
+		"filters.options.steps", "filters.options.run_lines", "breakdowns.by_agent", "breakdowns.by_model",
+		"breakdowns.by_run", "breakdowns.by_step", "rates.no_rate_models"} {
+		v, present := tvLookup(wire, k)
+		if arr, isArr := v.([]interface{}); !present || !isArr || len(arr) != 0 {
+			t.Errorf("not-installed report %s = %v (present %v), want []", k, v, present)
+		}
+	}
+	for _, k := range []string{"filters.agent", "filters.instance", "filters.model", "filters.step"} {
+		if v, present := tvLookup(wire, k); !present || v != "" {
+			t.Errorf("not-installed report %s = %v (present %v), want \"\" (F-n)", k, v, present)
+		}
+	}
+	// The definitions keep their keys with "" values; the web module cannot import package
+	// cmd's constants, and a copy would drift.
+	defs, _ := top["definitions"].(map[string]interface{})
+	for _, k := range []string{"cost", "at_close", "step_label", "step_options", "requests"} {
+		if v, present := defs[k]; !present || v != "" {
+			t.Errorf("not-installed report definitions.%s = %v (present %v), want \"\"", k, v, present)
+		}
+	}
+	// C-6: no fabricated figure. totals is the cost object with no total.
+	if st, _ := tvLookup(wire, "totals.state"); st != "unmeasured" {
+		t.Errorf("not-installed report totals.state = %v, want unmeasured (Z-5)", st)
+	}
+	if parts, present := tvLookup(wire, "totals.parts"); !present {
+		t.Error("not-installed report totals.parts is absent, want []")
+	} else if arr, isArr := parts.([]interface{}); !isArr || len(arr) != 0 {
+		t.Errorf("not-installed report totals.parts = %v, want [] (Z-2)", parts)
+	}
+	for p := range allowed {
+		if strings.Contains(p, "[]") {
+			continue
+		}
+		v, present := tvLookup(wire, p)
+		if !present {
+			t.Errorf("the shared nullable list names %s, which the not-installed report does not carry", p)
+		} else if v != nil {
+			t.Errorf("the shared nullable list names %s, but the not-installed report carries %v there", p, v)
+		}
+	}
+}
+
+func tvKeys(m map[string]interface{}) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
+}
+
+// TestTelemetryView_ReportMirrorReachesEveryGoldenKey walks every key path of every report golden
+// and requires the mirror to carry a json-tagged field for it, with no omitempty on the way (#780
+// RL-2, B2-14). The omitempty walk above checks only the types it is given or reaches through a
+// field; this one starts from the golden, so a nested object the mirror forgot is named by path
+// even when no type for it was ever written.
+func TestTelemetryView_ReportMirrorReachesEveryGoldenKey(t *testing.T) {
+	for _, name := range reportGoldens {
+		t.Run(name, func(t *testing.T) {
+			var doc interface{}
+			if err := json.Unmarshal(sharedGolden(t, name), &doc); err != nil {
+				t.Fatalf("decode %s: %v", name, err)
+			}
+			seen := map[string]bool{}
+			for _, miss := range tvMirrorMisses(reflect.TypeOf(ReportDTO{}), doc, "") {
+				if !seen[miss] { // one message per path, not one per row
+					seen[miss] = true
+					t.Errorf("%s: %s", name, miss)
+				}
+			}
+		})
+	}
+}
+
+// tvMirrorMisses reports each golden object key that rt has no json field for, and each such field
+// that carries omitempty.
+func tvMirrorMisses(rt reflect.Type, v interface{}, path string) []string {
+	for rt.Kind() == reflect.Ptr || rt.Kind() == reflect.Slice || rt.Kind() == reflect.Map {
+		if rt.Kind() == reflect.Map {
+			// A map's keys are data, not schema: check every value against the element type.
+			m, _ := v.(map[string]interface{})
+			var out []string
+			for k, e := range m {
+				out = append(out, tvMirrorMisses(rt.Elem(), e, path+"."+k)...)
+			}
+			return out
+		}
+		rt = rt.Elem()
+	}
+	switch x := v.(type) {
+	case map[string]interface{}:
+		if rt.Kind() != reflect.Struct {
+			return []string{tvPathOr(path) + " is an object in the golden but the mirror types it " + rt.String()}
+		}
+		fields := map[string]reflect.StructField{}
+		for i := 0; i < rt.NumField(); i++ {
+			f := rt.Field(i)
+			tag := f.Tag.Get("json")
+			name, _, _ := strings.Cut(tag, ",")
+			if name != "" && name != "-" {
+				fields[name] = f
+			}
+		}
+		var out []string
+		for k, e := range x {
+			p := k
+			if path != "" {
+				p = path + "." + k
+			}
+			f, ok := fields[k]
+			if !ok {
+				out = append(out, p+" is in the golden and the mirror ("+rt.Name()+") has no field for it")
+				continue
+			}
+			if strings.Contains(f.Tag.Get("json"), "omitempty") {
+				out = append(out, p+" is mirrored with omitempty; the family forbids it")
+			}
+			out = append(out, tvMirrorMisses(f.Type, e, p)...)
+		}
+		return out
+	case []interface{}:
+		var out []string
+		for _, e := range x {
+			out = append(out, tvMirrorMisses(rt, e, path+"[]")...)
+		}
+		return out
+	}
+	return nil
+}
+
 // ---- relay behaviour ----
 
 // fakeReader is a hermetic Reader double: it never spawns a process.
@@ -441,7 +712,7 @@ type fakeReader struct {
 }
 
 func (f fakeReader) TelemetryStatus(ctx context.Context) (string, error) { return f.out, f.err }
-func (f fakeReader) TelemetryReport(ctx context.Context, agent, instance string) (string, error) {
+func (f fakeReader) TelemetryReport(ctx context.Context, filter exec.TelemetryFilter) (string, error) {
 	return f.out, f.err
 }
 func (f fakeReader) TelemetryUsage(ctx context.Context, agent, instance string) (string, error) {
@@ -449,6 +720,22 @@ func (f fakeReader) TelemetryUsage(ctx context.Context, agent, instance string) 
 }
 
 var _ Reader = fakeReader{}
+
+// recordingReader is a Reader double that keeps the report filter it was handed, so a relay that
+// dropped or rebuilt a field would be visible.
+type recordingReader struct {
+	out string
+	got exec.TelemetryFilter
+}
+
+func (r *recordingReader) TelemetryStatus(ctx context.Context) (string, error) { return r.out, nil }
+func (r *recordingReader) TelemetryReport(ctx context.Context, f exec.TelemetryFilter) (string, error) {
+	r.got = f
+	return r.out, nil
+}
+func (r *recordingReader) TelemetryUsage(ctx context.Context, agent, instance string) (string, error) {
+	return r.out, nil
+}
 
 // TestTelemetryView_RelayFailures pins the no-silent-fallback rule. Each row is a way the relay can
 // fail where the tempting implementation produces a payload an operator cannot tell apart from a
@@ -528,15 +815,26 @@ func TestTelemetryView_RelaysOriginalBytes(t *testing.T) {
 func TestTelemetryView_ReportAndUsageRelay(t *testing.T) {
 	t.Run("report ok", func(t *testing.T) {
 		s := New(fakeReader{out: string(sharedGolden(t, "report-rows.json"))})
-		if _, err := s.Report(context.Background(), "", ""); err != nil {
+		if _, err := s.Report(context.Background(), exec.TelemetryFilter{}); err != nil {
 			t.Fatalf("Report: %v", err)
+		}
+	})
+	t.Run("report forwards the whole filter to the reader", func(t *testing.T) {
+		want := exec.TelemetryFilter{Agent: "solver", Instance: "af-1234abcd", Model: "claude-opus-5-5",
+			Step: "between_steps", Since: "2026-11-20T00:00:00Z", Until: "2026-11-21T00:00:00Z"}
+		rec := &recordingReader{out: string(sharedGolden(t, "report-rows.json"))}
+		if _, err := New(rec).Report(context.Background(), want); err != nil {
+			t.Fatalf("Report: %v", err)
+		}
+		if rec.got != want {
+			t.Errorf("reader got %+v, want %+v", rec.got, want)
 		}
 	})
 	t.Run("report rejects a usage-enum value", func(t *testing.T) {
 		// not_installed is legal for usage and NOT legal for report — the two enums are disjoint
 		// beyond "ok", and a mirror that shared one enum would accept this.
 		s := New(fakeReader{out: `{"v":1,"state":"not_installed","rows":[],"stats":{"malformed":0,"dropped":0,"dropped_unexported":0}}`})
-		if _, err := s.Report(context.Background(), "", ""); err == nil {
+		if _, err := s.Report(context.Background(), exec.TelemetryFilter{}); err == nil {
 			t.Error("report accepted a usage-only state value; the enums must not be shared")
 		}
 	})

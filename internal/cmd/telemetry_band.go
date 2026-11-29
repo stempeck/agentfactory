@@ -1,11 +1,12 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stempeck/agentfactory/internal/config"
@@ -82,7 +83,8 @@ type bandReportJSON struct {
 	// Formulas and Aggregates describe the learned side: how many digest FILES were enumerated and
 	// how many rows they hold between them. They are counted from the directory, so a digest whose
 	// raw records have rotated away is still counted — which is the property that makes the cache
-	// worth keeping.
+	// worth keeping. A formula whose file is not on disk yet is counted only when the loader's
+	// re-derive of it holds a row (loadLearnedDigests, #780 K8).
 	Formulas    int                  `json:"formulas"`
 	Aggregates  int                  `json:"aggregates"`
 	Rows        []bandRowJSON        `json:"rows"`
@@ -90,49 +92,119 @@ type bandReportJSON struct {
 	// EscalationsZeroBecause is non-empty exactly when the list above is empty.
 	EscalationsZeroBecause string                 `json:"escalations_zero_because"`
 	Stats                  telemetryReadStatsJSON `json:"stats"`
+	// K10: what the verdicts were read against and when. Basis is the named constant
+	// telemetryDecisionBasis; ReadAt is telemetryReadClock in TimestampLayout, taken as the digest
+	// loader's last act (settleDigestReadAt). Both are on every payload; the error envelope carries
+	// neither.
+	Basis  string `json:"basis"`
+	ReadAt string `json:"read_at"`
 }
 
-// loadLearnedDigests enumerates the learned-digest DIRECTORY.
+// loadLearnedDigests enumerates the learned-digest DIRECTORY, reading every formula through
+// loadDigestFresh (#780 K8).
 //
 // Nothing else in the tree does. Both writers compose a path for one named formula
 // (telemetry.LearnedDigestPath), because both already know which formula they are writing; a read
 // surface knows none, so the directory listing is the only way to ask what the factory has learned.
 //
 // The formula name is recovered by trimming the extension and then CHECKED by re-composing the
-// path through the writer's own helper. A name that does not round-trip is not a digest this
-// factory wrote — a stray file, or one whose name the writer would have refused — and counting it
-// would let an unrelated .json inflate the coverage figure.
+// path through the writer's own helper (learnedDigestFiles). A name that does not round-trip is not
+// a digest this factory wrote — a stray file, or one whose name the writer would have refused — and
+// counting it would let an unrelated .json inflate the coverage figure.
+//
+// The formulas digest-state/ names are read too: one with a close in progress, whose first digest
+// may not be on disk yet (RL-89: band waits for every formula with a live close marker, because it
+// cannot know which formulas its records hold before it reads them), and one flagged stale or left
+// with a dead writer's entry, whose re-derived rows the file lacks. Such a formula joins the answer
+// only when it has a file or its re-derive holds a row, so Formulas still counts digests, not
+// announcements. Every wait shares ONE deadline, digestLoaderWaitBound from entry, and a wait
+// that runs out is returned as the error, never an answer read past a close it did not wait out.
 //
 // An unreadable directory is an empty answer, not an error: a factory that has closed no step has
 // no digest directory at all, and that is a normal state rather than a failure of this verb.
-func loadLearnedDigests(telemetryDir string) (map[string]tokenomics.Digest, int) {
-	digests := map[string]tokenomics.Digest{}
+//
+// readAt is the decision's read instant (K10), taken by settleDigestReadAt as the loader's last act:
+// formulas are loaded one after another, so a close of one loaded early can stamp and write while a
+// later one is still being waited on. The instant is taken first and every formula is then checked
+// for a change since its load; one that changed is loaded again and the instant retaken, inside the
+// same deadline. So every close stamped before readAt is in the digests (AC-KR-6 (iv));
+// a formula that first appears meanwhile is loaded too.
+func loadLearnedDigests(ctx context.Context, factoryRoot string) (map[string]tokenomics.Digest, int, time.Time, error) {
+	dir := config.TelemetryDir(factoryRoot)
 
-	dir := telemetry.LearnedDigestDir(telemetryDir)
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return digests, 0
+	ctx, cancel := context.WithTimeout(ctx, digestLoaderWaitBound)
+	defer cancel()
+
+	listed := func() []string {
+		names := map[string]bool{}
+		for _, formula := range learnedDigestFiles(dir) {
+			names[formula] = true
+		}
+		for _, formula := range digestStateFormulas(factoryRoot) {
+			names[formula] = true
+		}
+		sorted := make([]string, 0, len(names))
+		for formula := range names {
+			sorted = append(sorted, formula)
+		}
+		sort.Strings(sorted)
+		return sorted
 	}
 
-	unreadable := 0
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
+	// One formula's answer. A file on disk (seen.hasFile, read after the wait) that cannot be read
+	// is counted unreadable; a formula with no file joins only when its re-derive holds a row.
+	type loaded struct {
+		d          tokenomics.Digest
+		include    bool
+		unreadable bool
+	}
+	results := map[string]loaded{}
+	load := func(formula string) (digestVersion, error) {
+		var seen digestVersion
+		d, err := loadDigestFresh(ctx, factoryRoot, formula, &seen)
+		var inProgress errDigestCloseInProgress
+		if errors.As(err, &inProgress) {
+			return seen, err
 		}
-		name := e.Name()
-		formula := name[:len(name)-len(filepath.Ext(name))]
-		path := filepath.Join(dir, name)
-		if formula == "" || telemetry.LearnedDigestPath(telemetryDir, formula) != path {
-			continue
-		}
-		d, err := tokenomics.LoadDigest(path)
 		if err != nil {
-			unreadable++
-			continue
+			results[formula] = loaded{unreadable: seen.hasFile}
+			return seen, nil
 		}
-		digests[formula] = d
+		results[formula] = loaded{d: d, include: seen.hasFile || tokenomics.Coverage(d) > 0}
+		return seen, nil
 	}
-	return digests, unreadable
+
+	versions := map[string]digestVersion{}
+	collect := func() (map[string]tokenomics.Digest, int) {
+		digests := map[string]tokenomics.Digest{}
+		unreadable := 0
+		for formula, r := range results {
+			if r.unreadable {
+				unreadable++
+			}
+			if r.include {
+				digests[formula] = r.d
+			}
+		}
+		return digests, unreadable
+	}
+	for _, formula := range listed() {
+		v, err := load(formula)
+		if err != nil {
+			digests, unreadable := collect()
+			return digests, unreadable, time.Time{}, err
+		}
+		versions[formula] = v
+	}
+	readAt, err := settleDigestReadAt(ctx, factoryRoot, versions, func() []string {
+		names := listed()
+		for formula := range versions {
+			names = append(names, formula)
+		}
+		return names
+	}, load)
+	digests, unreadable := collect()
+	return digests, unreadable, readAt, err
 }
 
 // bandObservation lifts one closed step onto the shape the pure judge compares.
@@ -163,8 +235,10 @@ func bandObservation(r telemetry.StepEvent) tokenomics.Observation {
 	return obs
 }
 
-// bandReportDTO computes the whole report. It reads the store and the digest directory and derives
-// every verdict; it stores nothing and stamps nothing.
+// bandReportDTO computes the whole report. It loads every formula's digest through the loader, then
+// reads the store, and derives every verdict; it stores nothing and stamps nothing — a stale
+// formula is re-derived in memory only. A close still in progress when the loader's wait
+// runs out is returned as the error, so the caller gives the no-verdict error state.
 func bandReportDTO(factoryRoot, agentFilter, instanceFilter string) (bandReportJSON, error) {
 	out := bandReportJSON{
 		V:           telemetry.SchemaVersion,
@@ -172,6 +246,7 @@ func bandReportDTO(factoryRoot, agentFilter, instanceFilter string) (bandReportJ
 		MinRuns:     bandMinRuns(factoryRoot),
 		Rows:        []bandRowJSON{},
 		Escalations: []bandEscalationJSON{},
+		Basis:       telemetryDecisionBasis,
 	}
 
 	agents, err := telemetryReportAgents(factoryRoot, agentFilter)
@@ -179,8 +254,15 @@ func bandReportDTO(factoryRoot, agentFilter, instanceFilter string) (bandReportJ
 		return out, err
 	}
 
+	digests, unreadableDigests, readAt, err := loadLearnedDigests(context.Background(), factoryRoot)
+	if err != nil {
+		return out, err
+	}
+	// K10: the read instant is the loader's last act (settleDigestReadAt), so it is at or after every
+	// close the digests include and every close stamped before it is in them (AC-KR-6 (iv)); the
+	// records below are read after it.
+	out.ReadAt = readAt.UTC().Format(telemetry.TimestampLayout)
 	dir := config.TelemetryDir(factoryRoot)
-	digests, unreadableDigests := loadLearnedDigests(dir)
 	out.Formulas = len(digests)
 	for _, d := range digests {
 		out.Aggregates += tokenomics.Coverage(d)

@@ -155,19 +155,10 @@ func TestStartupAlarm_RaisedFromStartupTurnFile(t *testing.T) {
 	})
 }
 
-func TestStartupAlarm_OneReadThreeRenderings(t *testing.T) {
+func TestStartupAlarm_OneReadTwoRenderings(t *testing.T) {
 	root, now := t.TempDir(), time.Date(2026, 11, 11, 11, 0, 0, 0, time.UTC)
 	ssPlant(t, root, "manager", ssTurn(104233, 90000, "2.1.322", "partial"))
 
-	note := recoveryAlarmNote(root, now)
-	if note != "⚠ STARTUP manager" {
-		t.Errorf("pane token = %q, want %q", note, "⚠ STARTUP manager")
-	}
-	for _, leaked := range []string{"104233", "90000", "2.1.322", "partial"} {
-		if strings.Contains(note, leaked) {
-			t.Errorf("the pane token carries %q: %q", leaked, note)
-		}
-	}
 	const line = "STARTUP manager — startup turn 104233 > 90000 tokens, rulings block partial (harness 2.1.322)." + ssLineSuffix
 	for name, alerts := range map[string]string{
 		"recoveryAlertsNote":       recoveryAlertsNote(root, now),
@@ -188,9 +179,6 @@ func TestStartupAlarm_RanksAfterWindowAheadOfWdog(t *testing.T) {
 		waStaleHeartbeat(t, root, now)
 		scWrite(t, filepath.Join(recoveryStateDir(root), "bravo.json"), []byte(`{"v":1,"halted":true,"halt_reason":"max_attempts"}`))
 
-		if note := recoveryAlarmNote(root, now); !strings.HasPrefix(note, "⚠ HALT bravo") || !strings.Contains(note, "+2") {
-			t.Errorf("pane = %q, want HALT bravo leading and STARTUP and WDOG counted as +2", note)
-		}
 		alerts := recoveryAlertsNote(root, now)
 		if h, s, d := waLineIndex(t, alerts, "HALT"), waLineIndex(t, alerts, "STARTUP"), waLineIndex(t, alerts, "WDOG"); !(h < s && s < d) {
 			t.Errorf("order HALT < STARTUP < WDOG broken (lines %d, %d, %d):\n%s", h, s, d, alerts)
@@ -201,8 +189,9 @@ func TestStartupAlarm_RanksAfterWindowAheadOfWdog(t *testing.T) {
 		root := t.TempDir()
 		ssPlant(t, root, "manager", ssTurn(104233, 90000, "2.1.322", "present"))
 		waStaleHeartbeat(t, root, now)
-		if note := recoveryAlarmNote(root, now); note != "⚠ STARTUP manager +1" {
-			t.Errorf("pane = %q, want %q", note, "⚠ STARTUP manager +1")
+		alerts := recoveryAlertsNote(root, now)
+		if s, d := waLineIndex(t, alerts, "STARTUP manager"), waLineIndex(t, alerts, "WDOG"); !(s < d) {
+			t.Errorf("order STARTUP < WDOG broken (lines %d, %d):\n%s", s, d, alerts)
 		}
 	})
 
@@ -292,8 +281,8 @@ func TestStartupAlarm_SpeaksOnlyBoundedValues(t *testing.T) {
 	if len(doc.Agents) != 1 || doc.Agents[0].SessionID != "unknown" || doc.Agents[0].RulingsBlock != "unknown" || doc.Agents[0].HarnessVersion != "unknown" {
 		t.Errorf("--json must read session_id, rulings_block and harness_version as unknown: %s", jsonOut)
 	}
-	if note := recoveryAlarmNote(f.root, f.now); note != "⚠ STARTUP manager" {
-		t.Errorf("pane token = %q, want %q and no planted byte", note, "⚠ STARTUP manager")
+	if got := ssStartupAlarms(t, f.root, f.now); len(got) != 1 || got[0].agent != "manager" {
+		t.Errorf("alarms = %+v, want one STARTUP manager", got)
 	}
 }
 
@@ -307,7 +296,6 @@ func TestStartupAlarm_ReaderWritesNothing(t *testing.T) {
 
 	raised := startupAlarms(f.root)
 	_, _ = recoveryAlarms(f.root, f.now)
-	_ = recoveryAlarmNote(f.root, f.now)
 	_ = recoveryAlertsNote(f.root, f.now)
 	_ = recoveryLaunchAlertsNote(f.root, f.now)
 
@@ -419,7 +407,6 @@ func TestStartupSignal_UnderBudgetNoSignal(t *testing.T) {
 
 	pollStartupSignal(f.root, f.now)
 	for name, s := range map[string]string{
-		"pane":                     recoveryAlarmNote(f.root, f.now),
 		"recoveryAlertsNote":       recoveryAlertsNote(f.root, f.now),
 		"recoveryLaunchAlertsNote": recoveryLaunchAlertsNote(f.root, f.now),
 	} {
