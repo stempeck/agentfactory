@@ -321,3 +321,31 @@ GATE-3 VERDICT: PASS
   matches. LinkedIn stays SKIP (#144). Notify issue #146 closed with an ack.
 - Seen while holding: the CLAassistant comment on #145 reports the commit author `agentfactory` as "not a
   GitHub user" (license/cla pending). This is carried to deliver-tier-a as a merge-readiness item.
+
+## SELF-REVIEW
+
+Reviewed `git diff origin/main...HEAD` (7 cycle commits, 9 files: README.md, CHANGELOG.md, and 7 `.marketing/`
+cycle artifacts).
+- **Stale claims reintroduced: none.** README Command Reference :478 still says "(off by default)" for
+  `af telemetry on|off|status`. That is consistent with the new Observability wording ("Recording is off in a new
+  factory, and `af install --agents` turns it on"), so it was kept.
+- **Links:** the diff adds one URL (`…/agentfactory/releases`, the same as the existing Release badge). Every
+  in-page anchor the diff touches (`#observability`, `#web-console-optional`) still resolves to an unchanged
+  heading.
+- **Rendering on the repo host:** README.md and CHANGELOG.md were rendered through GitHub's own
+  `POST /markdown` (gfm, repo context). After stripping `pre`/`code`, there are zero lines with literal `**`,
+  backticks, `](` or leading `#`. The new `### 4. Hand the factory…` heading and the `## Unreleased` section
+  both render.
+- **Cruft:** no TODO/FIXME/XXX. The only images are the two Medium figures
+  (`cycle-af-b6091b1a-diagram.png`, `-screen-sling.png`). Render sources, probe screenshots, scripts and the
+  audit binary live in the git-ignored agent dir (`.gitignore:63 .agentfactory/agents/**`) and are removed at
+  cleanup. `cycle-af-b6091b1a-paste.html` is a regenerable paste vehicle. It rides this PR the same way
+  cycle af-91fe0795's did (#119) and is deleted at Phase 6, in the state PR.
+- **Privacy mode:** COMMITTED, and `.marketing/` cycle artifacts appear alongside the doc changes, as
+  required.
+- **Finding carried to deliver:** `license/cla` is PENDING on #145 (CLAassistant: commit author `agentfactory`
+  is "not a GitHub user"). The same PENDING state is on #137, #141 and the operator's own #143, all merged.
+  `main` has no required status checks (`branches/main/protection` → 404 "Branch not protected"). It is not a
+  new blocker, and it is stated on the PR at deliver.
+
+SELF-REVIEW VERDICT: PASS
