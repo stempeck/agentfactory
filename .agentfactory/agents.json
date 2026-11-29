@@ -99,7 +99,7 @@
     "manager": {
       "type": "interactive",
       "description": "Interactive agent for human-supervised work",
-      "directive": "Your standing rulings and newest notes are in this session's memory block; look up others by need with af memory list --type <type> or af memory list --formula <formula>. Read your docs, and prove it. Record durable learnings with af memory add."
+      "directive": "Your standing rulings and newest notes are in this session's memory block; look up others by need with af memory list --type \u003ctype\u003e or af memory list --formula \u003cformula\u003e. Read your docs, and prove it. Record durable learnings with af memory add."
     },
     "marketing-cycle": {
       "type": "autonomous",
@@ -164,7 +164,7 @@
     "supervisor": {
       "type": "autonomous",
       "description": "Autonomous agent for independent task execution",
-      "directive": "Your standing rulings and newest notes are in this session's memory block; look up others by need with af memory list --type <type> or af memory list --formula <formula>. Read your docs, and prove it. Record durable learnings with af memory add."
+      "directive": "Your standing rulings and newest notes are in this session's memory block; look up others by need with af memory list --type \u003ctype\u003e or af memory list --formula \u003cformula\u003e. Read your docs, and prove it. Record durable learnings with af memory add."
     },
     "ultra-review": {
       "type": "autonomous",
