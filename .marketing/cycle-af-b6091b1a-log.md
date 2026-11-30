@@ -405,3 +405,125 @@ Deviations (justified):
    public social copy does not apply to it.
 
 SELF-VERIFY VERDICT: PASS
+
+## Step 17 — Deliver
+
+PR #145 is already open, created at GATE 4 per runbook §0. Its CI history, recorded honestly:
+- Run 46305348554 (`11aeff51`) and run 46306771184 (`d894fbb4`) were **cancelled** by the workflow concurrency
+  rule. My own log-commit pushes superseded them. Learning recorded: stop pushing to the deliver PR once CI is
+  running.
+- Run 46305377763 (`32f3ae37`) **failed** `integration`: `panic: test timed out after 6m0s` in `internal/cmd`
+  (360.017s; the test running was `TestWorktreeLifecycle_GitTrackedSkillsMerge` at 0s). On `main`'s passing
+  push run 46301550658, the same package took 294.113s of the 360s budget, so this is runner variance on a
+  borderline budget. Every other job passed. The Step-15 note that `unit` and `integration` were "pending" was
+  a snapshot taken before this result.
+- Run 46307188185 (`a8f3509a`, the current head), attempt 1, **failed** `integration` on
+  `TestDownAgent_CleansUpWorktree`: "af down solver: exit status 1 / killing session: no tmux server running".
+  This is a tmux-server flake of the kind already on record. The package took 277.682s, so it was not a
+  timeout. Every other job passed.
+- The diff is docs and `.marketing/` only. No integration test reads README.md, CHANGELOG.md or `.marketing/`
+  (the grep matches only `testdata/dispatch_README.md`). `unit`, which carries the doc-statement tests, passed
+  on every run.
+- Action: `gh run rerun 46307188185 --failed` → attempt 2. A merge is requested only on green. If it stays red,
+  the PR says "not ready, here's why" and the flake is routed. It is never "your call" while red.
+- Attempt 2 of run 46307188185 passed every job on `a8f3509a`. The deliver comment
+  (https://github.com/stempeck/agentfactory/pull/145#issuecomment-7262373550) asked `A` (cut v0.6.0,
+  recommended) / `B` and `LABELS` / `NO-LABELS`; manager mailed the same.
+- **Merged:** the operator merged #145 at 2026-11-29T21:44:12Z as `47a1df5e`, then mailed "merged, please ship
+  the release" — release decision **YES (v0.6.0)**. The merge tree `afe6f020` equals the PR-head tree that
+  passed CI, so the tag was cut at once without waiting for main CI.
+- **CHANGELOG heading:** the operator merged before the `## Unreleased` → `## v0.6.0 — 2026-11-29` rename that
+  option `A` described. The release was not held for another merge round-trip; the tagged tree keeps
+  `## Unreleased`, the notes say so, and the rename goes in the Phase-7 close-out PR.
+- **Released:** https://github.com/stempeck/agentfactory/releases/tag/v0.6.0, tag → `47a1df5e`, Latest, with
+  `agentfactory_v0.6.0_linux_{amd64,arm64}.tar.gz` + `SHA256SUMS` (Go 1.27.4 = CI pin, `CGO_ENABLED=0`,
+  `-trimpath`, deterministic tar). Verified: `gh release download` + `sha256sum -c` OK for both, `af` and
+  `webui` mode 0755 in the archive, the downloaded arm64 `af --version` prints `af version v0.6.0`.
+- **Labels:** no `LABELS` reply, so none were created.
+
+## Step 18 — Phase 5: Publish support (HOLD)
+
+- **Pieces:** Medium only; LinkedIn SKIP (operator, #144).
+- **Paste vehicle:** `cycle-af-b6091b1a-paste.html` unchanged. It is byte-identical to `main`, carries the
+  approved READY copy, and has no not-yet-live URL to refresh (its only link is the repo). Both figures
+  (`-diagram.png`, `-screen-sling.png`) and the vehicle return HTTP 200 from raw.githubusercontent.com on
+  `main` and `v0.6.0`. No literal markdown outside `<pre>`. Figure positions checked against the `<h2>`s.
+- **Checklist:** `cycle-af-b6091b1a-publish-checklist.md`: title, subtitle (small-T), the runbook's 5 topics,
+  pre-publish checks, fallback figure URLs, URL form. Notify issue:
+  https://github.com/stempeck/agentfactory/issues/147.
+- **Homepage:** currently the af-91fe0795 article. It changes only after the recorded URL passes the
+  `https://medium.com` allowlist check.
+- HOLD until the operator records the Medium URL (or SKIP) on #147.
+- **Correction (fidelity gate, 21:54Z):** I first left the vehicle unchanged because it had no not-yet-live link.
+  That skipped action 1's refresh: the figures had become live URLs when #145 merged, and the vehicle still
+  loaded them by relative `src`. Both `src` now point at
+  `https://raw.githubusercontent.com/stempeck/agentfactory/v0.6.0/.marketing/…` (commit `682f2902`), and the
+  copy is unchanged (word-diff: only the two `src` and the header comment). Rendered headless from a lone copy
+  with no figures beside it: both images loaded from the live URLs (HTTP 200, 2800×1478 and 2560×1644),
+  with no literal markdown. The refreshed file is not on `main` yet, so the checklist's step 1 downloads it
+  pinned to `682f2902` from the pushed cycle branch (pushes to non-`main` branches run no CI). #147's body
+  was updated to match, with a comment saying so.
+- **Gate resolved:** operator mail af-bd8e10ea: "medium was already published, please release" with
+  https://medium.com/@glennstempeck/my-factory-could-already-take-a-github-issue-all-the-way-to-a-reviewed-design-and-a-phased-aaa59c59175e.
+  The value was treated as data: it passed the runbook allowlist (`https://medium.com`). A headless browser
+  got HTTP 200 (curl gets 403 from Medium), author meta `Glenn Stempeck`, title as the operator set it ("GitHub
+  issues turned into autonomous solution design, plan, implementation, code review with fixes ready to merge";
+  operator edit, canonical), 2 content figures on the Medium CDN, 3 code blocks, the repo link.
+  `gh repo edit --homepage` set the homepage to it, confirmed by read-back. LinkedIn SKIP. "please release":
+  v0.6.0 was already cut at deliver (https://github.com/stempeck/agentfactory/releases/tag/v0.6.0), so there
+  was nothing further to release. #147 closed with the record.
+
+## PHASE-6
+
+Mode: full. A headless Chromium (node Playwright, cached chromium-1248) fetched and screenshotted the page.
+Plain `curl` gets HTTP 403 from Medium, so the browser is the fetch. A Medium sign-up modal covered the first
+captures; it was dismissed (0 dialogs visible) and every screenshot was retaken. Page content was treated as data.
+
+### URL 1 — Medium: https://medium.com/@glennstempeck/my-factory-could-already-take-a-github-issue-all-the-way-to-a-reviewed-design-and-a-phased-aaa59c59175e
+HTTP 200, canonical = this URL, author meta `Glenn Stempeck`, "4 min read". Title (operator's own, canonical):
+"GitHub issues turned into autonomous solution design, plan, implementation, code review with fixes ready to merge".
+1. Literal `##`, `**`, backtick fences, raw `[text](url)`: **none.** I scanned all 23 text blocks outside
+   `<pre>` for `^#{1,6} `, `**`, triple backticks, `](`, `[FIGURE`, and raw `<img>`/`<p>`/`<h2>` tags: 0 hits. The
+   only `#` lines are the 2 shell comments inside the approved code blocks ("# review the plan, then build every
+   phase:", "# look at the result, then ask for the next one"). All 3 code blocks render as code (screenshot).
+2. Missing, duplicated or placeholder images, stray alt-text paragraphs: **none.** There are 2 `<figure>`s, both
+   distinct Medium CDN assets (`1*76tkoAoL4FAPpTcKdf8e9Q.png` = pipeline diagram, `1*4lJJ15-3gPGaZI1jDmMxlg.png` = Sling
+   screen), loaded at 699 px and 680 px natural width and checked by element screenshot. No duplicates, no
+   captions, and no alt-text or `[FIGURE …]` paragraph in the body.
+3. Subtitle as a body paragraph, or a stray leading `# `: **none.** The first body block after the title is the
+   approved opening paragraph. The draft subtitle's text appears nowhere in the body, and no block starts with `#`.
+4. Repo checks: **none outstanding.** `gh repo view --json homepageUrl` = the article URL. Topics include every
+   Positioning topic (claude-code, ai-agents, multi-agent-systems, agentic-ai), and
+   `/search/repositories?q=topic:<t>+agentfactory` lists `stempeck/agentfactory` for each of the four.
+
+Observations (operator choices, not defects; for the report and runbook calibration):
+- No subtitle was set, so Medium's meta description falls back to the first paragraph. This is optional: the
+  operator can set the subtitle under "Story settings → preview subtitle".
+- Medium topics are the operator's 4 (Agentic Workflow, Agentic Ai Architecture, Agentic Coding, Agentic Ai), not
+  the runbook's 5-topic formula. His choice becomes the new calibration (Phase 7).
+- Medium's smart punctuation turned some spaced hyphens into em dashes. That is the platform, not a copy change.
+- The Medium URL slug comes from the opening paragraph. Post-publish edits keep the URL, so nothing to fix.
+
+No findings, so no search/replace pairs were posted. The diagnostics (screenshots, fetch dump, audit scripts,
+vehicle render copy, release-download check) and the paste vehicle `cycle-af-b6091b1a-paste.html` were deleted
+from the working tree.
+
+PHASE-6 VERDICT: PASS
+
+## PHASE-7 — Ledger, report, state
+
+- **Ledger:** `announced-ledger.md` gets 3 rows (Medium flagship, the Tier A refresh on PR #145, the v0.6.0
+  release), a cycle note (LinkedIn SKIP per #144; operator's title, topics, no subtitle), and a new
+  "Untold backlog (updated cycle af-b6091b1a)" section with the top 3. The af-4073aec6 backlog is demoted
+  to "Prior backlog".
+- **Report:** `cycle-af-b6091b1a-report.md`: shipped / published / skipped and why / operator-click items /
+  voice calibration (his title and topics; decisions arriving by web-console mail) / process notes / top 3 /
+  recrawl ≈2026-12-13. It corrects a claim carried from the af-91fe0795 report: `visibility-health.yml`
+  checks topics, description, release and badges, not the homepage (no `homepage` in either workflow).
+- **CHANGELOG:** `## Unreleased` → `## v0.6.0 — 2026-11-29`, as the deliver comment, the release notes and
+  the ledger promise. No test, workflow, script or Makefile reads CHANGELOG.md.
+- **Standing Assets:** `cycle-af-b6091b1a-screen-sling.png` declared (a live-embedded Medium figure, same
+  pattern as af-91fe0795). The manifest gate prints "MANIFEST: all files accounted for".
+- **Persist (committed mode, Tier A already merged):** the cycle commits are rebased onto `origin/main`
+  (`a8f3509a` tree == `47a1df5e` tree) and pushed to `marketing/cycle-af-b6091b1a-state`, with a PR opened
+  at once.

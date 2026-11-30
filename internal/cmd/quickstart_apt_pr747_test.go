@@ -260,6 +260,7 @@ const (
 // their multiplicity, the row labels (kept is never converged, no source is never kept) and the END
 // exit. Each case names the mutant it kills.
 func TestQuickstartRootLayerLedger(t *testing.T) {
+	t.Parallel()
 	content := readQuickstart(t)
 	pin := quickstartPin(t, "NODE_APT_VERSION")
 	const sec, old = "noble-security", "22.22.2-1nodesource1"
@@ -1064,6 +1065,7 @@ func apSudoWrites(log string) []string {
 // drop-in written by the root layer, which no user settings file can override. It is defence in
 // depth, so a failure warns and never ledgers; it never rewrites an operator's managed settings.
 func TestQuickstartManagedAutoupdaterDropIn(t *testing.T) {
+	t.Parallel()
 	content := readQuickstart(t)
 	const contract = "BODY-1 writes the managed-scope DISABLE_AUTOUPDATER drop-in through `_pin_managed_autoupdater SETTINGS_DIR`"
 	// Not the harness's last line: main calls the helper bare under errexit, and the last line runs

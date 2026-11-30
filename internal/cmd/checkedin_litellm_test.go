@@ -24,8 +24,7 @@ import (
 // (directProfileClaudeIDs) over the real registry, so adding a claude-* direct profile to
 // .agentfactory/models.json fails this test until every checked-in gateway config grows a matching
 // alias. Every mode file is guarded; they serve the same registry from the same port, one at a
-// time. This file lists the api-key litellm.yaml, and checkedin_litellm_subscription_pro_test.go
-// appends the subscription litellm.codex-subscription.yaml, which the public repo holds back.
+// time.
 //
 // It also demands that every class id a gateway profile names (main, haiku, opus, sonnet, fable —
 // effectiveModelIDs, the production universe `check` uses) is a served lane. The alias check alone
@@ -105,9 +104,74 @@ func TestCheckedInLitellmCarriesClaudeAliases(t *testing.T) {
 
 // checkedInLitellmFiles are the gateway configs this factory ships, one per upstream auth mode;
 // the launch line selects one by the persisted mode record (quickstart.sh gateway-relaunch.sh).
-// The subscription mode file is appended by checkedin_litellm_subscription_pro_test.go, because the
-// public repo holds it back.
-var checkedInLitellmFiles = []string{"litellm.yaml"}
+var checkedInLitellmFiles = []string{"litellm.yaml", "litellm.codex-subscription.yaml"}
+
+// Every checked-in-litellm guard ranges over checkedInLitellmFiles, so a launch config missing from
+// it is a gateway those guards never read, and they all stay green.
+func TestCheckedInLitellmFilesAreTheLaunchConfigs(t *testing.T) {
+	src := readQuickstartSh(t)
+	if v := litellmLaunchConfigViolations(checkedInLitellmFiles, src); len(v) != 0 {
+		t.Errorf("checkedInLitellmFiles %q disagrees with quickstart.sh's gateway launches:\n  %s", checkedInLitellmFiles, strings.Join(v, "\n  "))
+	}
+
+	t.Run("a launch config the list drops is red", func(t *testing.T) {
+		v := litellmLaunchConfigViolations([]string{"litellm.yaml"}, src)
+		if len(v) != 1 || !strings.Contains(v[0], ".agentfactory/litellm.codex-subscription.yaml") {
+			t.Errorf("violations = %q, want one naming .agentfactory/litellm.codex-subscription.yaml", v)
+		}
+	})
+
+	t.Run("a listed file no launch uses is red", func(t *testing.T) {
+		v := litellmLaunchConfigViolations(append(slices.Clone(checkedInLitellmFiles), "litellm.retired.yaml"), src)
+		if len(v) != 1 || !strings.Contains(v[0], "litellm.retired.yaml") {
+			t.Errorf("violations = %q, want one naming litellm.retired.yaml", v)
+		}
+	})
+
+	t.Run("a launch site of either form counts", func(t *testing.T) {
+		for _, site := range []string{
+			`_gw_config_file="$FACTORY_ROOT/.agentfactory/litellm.third.yaml"`,
+			`litellm --port 4000 --config .agentfactory/litellm.third.yaml`,
+		} {
+			v := litellmLaunchConfigViolations(checkedInLitellmFiles, src+"\n"+site+"\n")
+			if len(v) != 1 || !strings.Contains(v[0], ".agentfactory/litellm.third.yaml") {
+				t.Errorf("%s: violations = %q, want one naming .agentfactory/litellm.third.yaml", site, v)
+			}
+		}
+	})
+
+	t.Run("a quickstart.sh that launches no config is red", func(t *testing.T) {
+		if v := litellmLaunchConfigViolations(checkedInLitellmFiles, "#!/bin/bash\n"); len(v) == 0 {
+			t.Error("no launch config found, yet no violation: the guard would pass on a pattern that stopped matching")
+		}
+	})
+}
+
+// gateway-relaunch.sh names each mode's config twice, once to hash it into the launch identity and
+// once on the litellm launch line; either site alone is a config the gateway can run on.
+var litellmLaunchConfigRe = regexp.MustCompile(`(?:_gw_config_file="\$FACTORY_ROOT/|--config )\.agentfactory/([A-Za-z0-9_.-]+\.yaml)`)
+
+func litellmLaunchConfigViolations(files []string, quickstart string) []string {
+	launched := map[string]bool{}
+	for _, m := range litellmLaunchConfigRe.FindAllStringSubmatch(quickstart, -1) {
+		launched[m[1]] = true
+	}
+	if len(launched) == 0 {
+		return []string{"quickstart.sh names no .agentfactory/*.yaml gateway launch config; the launch-config pattern no longer matches it"}
+	}
+	var out []string
+	for _, f := range sortedMapKeys(launched) {
+		if !slices.Contains(files, f) {
+			out = append(out, "quickstart.sh launches the gateway on .agentfactory/"+f+", which no checked-in-litellm guard reads")
+		}
+	}
+	for _, f := range files {
+		if !launched[f] {
+			out = append(out, "checkedInLitellmFiles lists "+f+", which no quickstart.sh gateway launch uses")
+		}
+	}
+	return out
+}
 
 // TestCheckedInLitellmDeclaresALongRouterTimeout guards the daily-use timeout, which is the
 // operator's and nothing to do with the probe's own five-minute budget (liveSmokeDeadline): each

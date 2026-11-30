@@ -18,6 +18,9 @@ history but absent here are the untold backlog.
 | #124 **security** flagship, Tier A: new README "Security & reproducible installs" section — ADR-026 (every change keeps or strengthens every security control), bootstrap **convergence** (every `quickstart.sh` / `af install --agents` run brings each component to its pin and verifies it: sha256/sha512 digests, signed apt, pip `--require-hashes`; a required component that can't converge exits non-zero), pending Ubuntu security updates installed for the original build's packages, `convergence.json` (ADR-027), the daily CI advisory audit, trust-bounded plugins (ADR-025) and the `fable-secure` optional external-scanner scan-gate; CHANGELOG entry for #124 | GitHub README/CHANGELOG (PR #129, merged to `main` `0bf9f381`) | 2026-11-01 | https://github.com/stempeck/agentfactory/pull/129 |
 | v0.4.0 release: security & reproducible installs (#124) first, then plugins + ChatGPT-subscription gateway + config-faithful relaunch (#117) and token economics (#111), plus #127 model-generation config; CHANGELOG folded into one `## v0.4.0 — 2026-11-01` (PR #131, closes the standing v0.4.0 tag gap); **first release with prebuilt binaries** (`af` + `webui`, linux amd64/arm64, `SHA256SUMS`) | GitHub release (Latest, tag → `eab2b02c`) | 2026-11-01 | https://github.com/stempeck/agentfactory/releases/tag/v0.4.0 |
 | v0.5.0 release (#135; **release-only cycle**): agents run on the context window they really get (recorded window per identity, `WINDOW_MISMATCH` mail + `WINDOW` alarm, `unobserved` state, short-window launch refusal with `--accept-window`, `af config models check` measures the window, Claude Code pin 2.1.322); startup turns measured (`af telemetry startup`, 90,000-token budget, `STARTUP` alarm) and rulings pinned (`af memory pin/unpin`); af's own mail arrives in-process from sender `af`, plus `WORKFLOW_STALL` and the `stall` field in dispatch status; advisory findings become healing pull requests (`advisory-audit.sh` exit codes, `excused-fixable`, locked `agentic` + `advisory-heal` issues, `advisory-heal` dispatcher workflow, USING_ADVISORYLOOPS.md); new factories seeded from current configs (ADR-028); CHANGELOG `## v0.5.0` (PR #137); prebuilt binaries (`af` + `webui`, linux amd64/arm64, `SHA256SUMS`) | GitHub release (Latest, tag → `637fa507`) + CHANGELOG (PR #137) | 2026-11-15 | https://github.com/stempeck/agentfactory/releases/tag/v0.5.0 |
+| #143 flagship "a reviewed plan becomes a pull request": two new agents. **`rapid-soldesign-engineer`** (`af sling --agent rapid-soldesign-engineer "<plan PR URL>"`) runs every phase in order; for each one a fresh `design-phase-impl` writes the spec and a fresh `fable-implement` builds it. Each phase must pass `make build && make test`, progress is committed to the PR as `engineering-progress.md` so an interrupted run resumes, and the run finishes on green CI and mails `COMPLETE`/`BLOCKED`; `--var start_phase`, `--var impl_name`. **`design-phase-impl`** writes one phase per dispatch and re-reads every file it touches. Supporting beats: the console Sling form comes pre-filled, the `feature-workflow` dispatch chain, per-step cost in `af telemetry report` and the console Telemetry view, the Floor **Up** button. Two real figures: a pipeline diagram and a live Sling screen | Medium article "GitHub issues turned into autonomous solution design, plan, implementation, code review with fixes ready to merge" (operator's title; drafted as "I hand my agent factory a reviewed plan. It hands me back a pull request.") | 2026-11-29 | https://medium.com/@glennstempeck/my-factory-could-already-take-a-github-issue-all-the-way-to-a-reviewed-design-and-a-phased-aaa59c59175e |
+| Tier A docs refresh for #143: new README section "4. Hand the factory a reviewed plan, get back a pull request" (`rapid-soldesign-plan` → `rapid-soldesign-engineer`, or `design-phase-impl` + `fable-implement` one phase at a time; prerequisites: authenticated `gh`, working `make build`/`make test`, CI on pull requests), formula count 26→**28** (+`rapid-soldesign-engineer`, +`design-phase-impl`), the Floor **Up** button and session scrollback, telemetry as per-step timing, tokens and list-price dollars (turned on by `af install --agents` unless `--no-telemetry`), a pointer to prebuilt release binaries; CHANGELOG `## Unreleased` section for #143 | GitHub README/CHANGELOG (PR #145, merged to `main` `47a1df5e`) | 2026-11-29 | https://github.com/stempeck/agentfactory/pull/145 |
+| v0.6.0 release (#143): two new agents take a reviewed plan to a pull request (`rapid-soldesign-engineer`, `design-phase-impl`, the `feature-workflow` dispatch chain); every formula step reports what it cost (`af telemetry report`, the console Telemetry view, 13-month / 250 MiB retention); agent panes keep their history, and the Floor restarts stopped work (**Up**, `open_step_id`/`open_step_title` in `af agents list --json`); LiteLLM 1.111.0 / gh 2.106.0 pins (ADR-030) and on-demand advisory heals; prebuilt binaries (`af` + `webui`, linux amd64/arm64, `SHA256SUMS`). #145 merged before the heading rename, so the tagged CHANGELOG still heads these entries `## Unreleased`; the cycle's state PR dates it on `main` | GitHub release (Latest, tag → `47a1df5e`) | 2026-11-29 | https://github.com/stempeck/agentfactory/releases/tag/v0.6.0 |
 
 *LinkedIn (short-form) was **SKIPPED** this cycle by operator decision (#108: "I'll post the next
 one to LinkedIn. Not this one."). The draft `cycle-af-c967c569-linkedin.md` stays ready with the
@@ -41,7 +44,34 @@ to the part where it publishes a release, no actually medium article or marketin
 Tier B drafts were written, Medium and LinkedIn are SKIP, and no social row is claimed. The v0.5.0
 release and its CHANGELOG section are the only surfaces that told #135.*
 
-## Untold backlog (updated cycle af-4073aec6)
+*Cycle af-b6091b1a (2026-11-29): LinkedIn **SKIPPED** by operator decision (#144: "APPROVE + MEDIUM (no
+LinkedIn)"). No short-form draft was written and no LinkedIn row is claimed. The operator published Medium
+under his own title, with 4 topics of his choosing and no subtitle.*
+
+## Untold backlog (updated cycle af-b6091b1a)
+Now told (cycle af-b6091b1a): #143's two new agents, `rapid-soldesign-engineer` and `design-phase-impl`,
+head-on in Medium, the README (new section 4) and the v0.6.0 release. Supporting beats got one paragraph
+each in the article, plus README and release notes: per-step cost (`af telemetry report`), the Floor **Up**
+button, pane scrollback, and the `feature-workflow` dispatch chain. The article claims no run result.
+
+Top 3 for next cycle (ranked):
+1. **The issue-to-merge chain, run for real.** The operator's own title points here ("GitHub issues turned
+   into autonomous solution design, plan, implementation, code review with fixes ready to merge"). Tell
+   `feature-workflow` (plan → engineer → `fable-review` → `fable-increment`) with one real run's result and
+   its per-step cost from `af telemetry report`. It needs a real run first: this cycle claimed none, and the
+   dispatch labels don't exist in this repo (no `LABELS` reply at deliver).
+2. **Advisory findings become healing pull requests** (#135, carried #1 from af-4073aec6). v0.6.0 adds
+   on-demand heals: any red audit of the default branch files its healing issues, including one started by
+   `gh workflow run test.yml`. It fits the security positioning (#125). Confirm the dispatcher route on a
+   real advisory before telling it.
+3. **Agents run on the context window they really get** (#135, carried). HIGH pain and reach, never told
+   as a story. Demo: one `WINDOW` alarm line and one refused `af up`.
+
+Still untold (carried): the dogfooding story told head-on (this cycle the agent cut v0.6.0 with binaries
+within minutes of the merge); the durable memory vault with pinned rulings, as "recover AND remember"; a
+reference security-scanner integration for `fable-secure` (#128, still OPEN), to be told when it ships.
+
+## Prior backlog (cycle af-4073aec6)
 Now told (cycle af-4073aec6), in the v0.5.0 release notes and CHANGELOG only: all of #135. None of it has
 a README section or a social piece. The strongest #135 items are still untold as stories (see Top 3).
 

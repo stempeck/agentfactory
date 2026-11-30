@@ -54,6 +54,7 @@ state.json
 !.agentfactory/models.json
 !.agentfactory/startup.json
 !.agentfactory/litellm.yaml
+!.agentfactory/litellm.codex-subscription.yaml
 !.agentfactory/messaging.json
 !.agentfactory/plugins.json
 # Decision O-3 (issue #329 P5a): .agentfactory/telemetry.json and secrets/telemetry.auth are

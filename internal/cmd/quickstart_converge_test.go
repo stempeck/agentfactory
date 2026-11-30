@@ -759,6 +759,7 @@ func cvInstallFn(extra string) string {
 }
 
 func TestConvergeProbeDecisions(t *testing.T) {
+	t.Parallel()
 	content := readQuickstart(t)
 
 	t.Run("openobserve probe is hoisted out of setup_telemetry", func(t *testing.T) {
@@ -2569,6 +2570,7 @@ func wtrRunJobActive(t *testing.T, active string, state []byte) int {
 }
 
 func TestQuickstartWaiterKeysOnTerminalPhase(t *testing.T) {
+	t.Parallel()
 	wtrWaiterSuite(t, readQuickstart(t))
 }
 

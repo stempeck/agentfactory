@@ -3,7 +3,7 @@
 Notable changes to agentfactory. The project began 2026-05-01; snapshot tags `V001`–`V012`
 mark pre-release checkpoints. `v0.1.0` is the first formal release.
 
-## Unreleased
+## v0.6.0 — 2026-11-29
 
 Two new agents take a reviewed plan to a pull request, phase by phase; every formula step reports
 what it cost; agent panes keep their history; and the web console restarts stopped work. (#143)

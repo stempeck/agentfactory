@@ -86,6 +86,9 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.27.4'
+          # A long-lived self-hosted runner already holds the Go module and build caches from earlier
+          # jobs, so the Actions cache downloads them again and fails on the module files already there.
+          cache: ${{ runner.environment == 'github-hosted' }}
       - run: go version
       # Issue #435: this lane's header declares "no external backend on PATH", yet
       # TestWebBridgeHostListenerRoundTrip (internal/cmd/quickdocker_test.go) extracts and
@@ -134,6 +137,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.27.4'
+          cache: ${{ runner.environment == 'github-hosted' }}
       - run: go version
       # The web console lives in its OWN Go module (web/go.mod, module
       # github.com/stempeck/agentfactory-web) and is INVISIBLE to the root `unit` job's
@@ -178,6 +182,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.27.4'
+          cache: ${{ runner.environment == 'github-hosted' }}
       - run: go version
       - name: install system deps (tmux for internal/cmd/integration_test.go; libsqlite3-0 so the Python issue-store's sqlite3 can load libsqlite3.so.0)
         run: sudo apt-get update && sudo apt-get install -y tmux libsqlite3-0
@@ -246,6 +251,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.27.4'
+          cache: ${{ runner.environment == 'github-hosted' }}
       - run: go version
       # `make check-regen` builds + installs `af`, runs agent-gen-all.sh --no-build to
       # regenerate internal/templates/roles/ from the current formulas, then

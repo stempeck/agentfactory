@@ -607,6 +607,7 @@ _converge_report`)
 // ---------------------------------------------------------------------------------------------
 
 func TestQuickstartK17PythonLockResult(t *testing.T) {
+	t.Parallel()
 	t.Run("a_failed_user_site_install_is_FAILED_and_ledgered", func(t *testing.T) {
 		b := k17NewBox(t)
 		r := b.call(k17Pass, "K17_SUDO_RC=1", "K17_INSTALL_RC=1")
@@ -702,6 +703,7 @@ _lock_drift python-lock py/requirements.txt "$k3" "$n"`, tc.env)
 // ---------------------------------------------------------------------------------------------
 
 func TestQuickstartK17DryRunErrorRow(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name                string
 		env                 []string
@@ -837,6 +839,7 @@ func TestQuickstartK17SetupLitellmLockRow(t *testing.T) {
 // ---------------------------------------------------------------------------------------------
 
 func TestQuickstartK17GatewayStop(t *testing.T) {
+	t.Parallel()
 	for _, session := range []bool{false, true} {
 		for _, changed := range []bool{false, true} {
 			for _, apt := range []bool{false, true} {
@@ -952,6 +955,7 @@ func TestQuickstartK17SystemSiteGuard(t *testing.T) {
 }
 
 func TestQuickstartK17Telemetry(t *testing.T) {
+	t.Parallel()
 	box := func(t *testing.T, version string, up bool) *k17Box {
 		b := k17NewBox(t)
 		if version != "" {
