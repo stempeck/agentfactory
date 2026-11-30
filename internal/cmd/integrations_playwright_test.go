@@ -434,6 +434,7 @@ func pwRunCheck(t *testing.T, f refBudgetFixture, script string, env ...string) 
 // With no coreutils timeout to record a bound, each budget is measured as the poll ticks a hung
 // (or slow) fake makes check.sh spend before it gives up.
 func TestPlaywrightCheck_InnerBudgetsFitCheckTimeout(t *testing.T) {
+	t.Parallel()
 	f := pwCheckFixture(t)
 	m, err := config.LoadIntegrationManifestNamed(f.dir, "playwright")
 	if err != nil {

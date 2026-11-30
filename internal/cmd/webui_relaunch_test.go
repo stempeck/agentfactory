@@ -18,6 +18,7 @@ import (
 // a real process: the fake pids are only directory names and stub output, and the launched
 // "console" is a script that records the AF_ROOT it was given.
 func TestInstallRecipeFindsRunningConsoleRoot(t *testing.T) {
+	t.Parallel()
 	script := rlScriptPath(t)
 
 	t.Run("linux/AF_ROOT from environ", func(t *testing.T) {
@@ -231,6 +232,7 @@ func TestInstallRecipeFindsRunningConsoleRoot(t *testing.T) {
 // Under CI the script must not look at processes at all. The decline runs over a fixture that does
 // launch without the variable, on both platforms' reads.
 func TestInstallRecipeRelaunchDeclinesUnderCI(t *testing.T) {
+	t.Parallel()
 	script := rlScriptPath(t)
 
 	fixtures := map[string]func(t *testing.T, sb rlSandbox) (procRoot, root string){

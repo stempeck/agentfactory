@@ -166,6 +166,7 @@ cp "$FAKE/${url##*/}" "$out"
 }
 
 func TestInstallGh(t *testing.T) {
+	t.Parallel()
 	const v = "2.99.1"
 	arm, armSum := ghReleaseTarball(t, v, "arm64", v)
 	amd, amdSum := ghReleaseTarball(t, v, "amd64", v)

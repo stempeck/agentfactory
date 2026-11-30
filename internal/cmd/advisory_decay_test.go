@@ -675,6 +675,7 @@ func acknowledged(e advisoryException, fix string) advisoryException {
 }
 
 func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
+	t.Parallel()
 	bashPath, err := exec.LookPath("bash")
 	if err != nil {
 		t.Skip("bash not on PATH; the advisory audit is a bash script")
@@ -709,6 +710,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 	r := auditRunner{t: t, bash: bashPath, fake: fake}
 
 	t.Run("static", func(t *testing.T) {
+		t.Parallel()
 		src := string(script)
 		info, err := os.Stat(shipped)
 		if err != nil || info.Mode()&0o111 == 0 {
@@ -737,6 +739,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 	})
 
 	t.Run("shipped locks and register pass at the earliest recheck_by", func(t *testing.T) {
+		t.Parallel()
 		raw := []byte(readRepoFile(t, advisoryRegisterPath))
 		register, err := decodeAdvisoryExceptions(raw)
 		if err != nil {
@@ -802,7 +805,8 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 		before := listDir(t, filepath.Join(root, "py")) + listDir(t, filepath.Join(root, ".github"))
 		// Not r.recorded: a missing record must not stop the subtests below, which pin the shipped register.
 		recPath := filepath.Join(t.TempDir(), "record.json")
-		if res := r.run(shipped, db, earliest, "ADVISORY_AUDIT_RECORD="+recPath); res.exit != 0 {
+		pycachePrefix := t.TempDir()
+		if res := r.run(shipped, db, earliest, "ADVISORY_AUDIT_RECORD="+recPath, "PYTHONPYCACHEPREFIX="+pycachePrefix); res.exit != 0 {
 			t.Errorf("exit = %d, want 0\n%s%s", res.exit, res.stdout, res.stderr)
 		}
 		if _, err := os.Stat(recPath); err != nil {
@@ -812,6 +816,9 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 		}
 		if after := listDir(t, filepath.Join(root, "py")) + listDir(t, filepath.Join(root, ".github")); after != before {
 			t.Errorf("the audit wrote into the repository:\nbefore %s\nafter  %s", before, after)
+		}
+		if compiled := repoBytecode(t, pycachePrefix, root); len(compiled) != 0 {
+			t.Errorf("the audit compiled the repository's Python, which outside this test writes py/__pycache__: %q", compiled)
 		}
 		db.assertNoStrayCalls()
 
@@ -983,6 +990,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 	}
 
 	t.Run("a vulnerable lock line fails", func(t *testing.T) {
+		t.Parallel()
 		db := vulnerableDB(t)
 		wantAuditExit(t, r.run(auditTree(t, script, vulnerableIssueLock, baseGatewayLock, baseRegister()), db, "2026-01-15"), false, "aiohttp", "GHSA-2fqr-mr3j-6wp8")
 		wantAuditExit(t, r.run(auditTree(t, script, baseIssueLock, baseGatewayLock, baseRegister()), db, "2026-01-15"), true)
@@ -990,6 +998,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 	})
 
 	t.Run("an expired entry fails naming its id", func(t *testing.T) {
+		t.Parallel()
 		reg := append(baseRegister(), auditException("AF-TEST-EXPIRED", nil, adNoPin, "2026-01-01", "2026-01-30"))
 		tree := auditTree(t, script, baseIssueLock, baseGatewayLock, reg)
 		db := newAuditDB(t)
@@ -998,6 +1007,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 	})
 
 	t.Run("transport errors and bad answers fail closed", func(t *testing.T) {
+		t.Parallel()
 		excused := append(baseRegister(), auditException("GHSA-2fqr-mr3j-6wp8", []string{"CVE-2026-54279", "PYSEC-2026-2112"}, vulnerableAiohttp, "2026-01-01", "2026-01-31"))
 		tree := auditTree(t, script, vulnerableIssueLock, baseGatewayLock, excused)
 		wantAuditExit(t, r.run(tree, vulnerableDB(t), "2026-01-15"), true)
@@ -1031,6 +1041,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 	})
 
 	t.Run("a silent oracle fails", func(t *testing.T) {
+		t.Parallel()
 		tree := auditTree(t, script, baseIssueLock, baseGatewayLock, baseRegister())
 		db := newAuditDB(t)
 		db.osv("PyPI\tunrelated\t1.0\tGHSA-xxxx")
@@ -1041,6 +1052,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 	})
 
 	t.Run("an entry excuses an advisory through any of its aliases", func(t *testing.T) {
+		t.Parallel()
 		for _, tc := range []struct {
 			name    string
 			entry   advisoryException
@@ -1077,6 +1089,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 	}
 
 	t.Run("a backport listed in patched_versions is not affected", func(t *testing.T) {
+		t.Parallel()
 		backport := ghAdvisory("GHSA-3cv6-jpf6-8222", "", ghVuln{"<1.94.0", patched("1.96.2, 1.95.1, 1.94.3, 1.93.2, 1.92.2")})
 		wantAuditExit(t, litellmAdvisoryRun(t, "1.93.2", backport, baseRegister()), true)
 		wantAuditExit(t, litellmAdvisoryRun(t, "1.93.5", backport, baseRegister()), true)
@@ -1084,6 +1097,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 	})
 
 	t.Run("version ranges compare numerically", func(t *testing.T) {
+		t.Parallel()
 		multi := ghAdvisory("GHSA-7hp6-4w63-5g45", "", ghVuln{">= 1.91.0, < 1.100.4", patched("1.100.4")}, ghVuln{">= 1.103.0, <1.103.1", patched("1.103.1")})
 		for v, affected := range map[string]bool{"1.100.3": true, "1.100.4": false, "1.99.0": true, "1.90.9": false, "1.103.0": true, "1.103.1": false} {
 			wantAuditExit(t, litellmAdvisoryRun(t, v, multi, baseRegister()), !affected)
@@ -1097,6 +1111,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 	})
 
 	t.Run("an unparseable range fails closed unless registered", func(t *testing.T) {
+		t.Parallel()
 		freeText := ghAdvisory("GHSA-3jpx-57gj-w458", "CVE-2025-64744", ghVuln{"All (before fix)", patched("TBD (maintainers will fill once fixed)")})
 		tree := auditTree(t, script, baseIssueLock, baseGatewayLock, baseRegister())
 		db := newAuditDB(t)
@@ -1107,6 +1122,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 	})
 
 	t.Run("a multi-row advisory with an unparseable row fails closed unless registered", func(t *testing.T) {
+		t.Parallel()
 		notAffected, unreadable := ghVuln{"< 1.0.0", patched("1.0.0")}, ghVuln{"All (before fix)", patched("TBD")}
 		const reported = "UNEXCUSED GHSA-mrow-0000-0001 [] GitHub BerriAI/litellm 1.93.2 (unparseable)"
 		// Only an unparseable row AFTER a "no" row needs the comparator to overrule the status it already holds.
@@ -1123,6 +1139,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 	})
 
 	t.Run("an advisory with no alias is reported field by field", func(t *testing.T) {
+		t.Parallel()
 		db := newAuditDB(t)
 		db.osv(auditControlLine, "PyPI\taiohttp\t3.12.15\tGHSA-osvn-0000-0001")
 		db.vuln("GHSA-osvn-0000-0001")
@@ -1153,6 +1170,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 	})
 
 	t.Run("an entry excuses only the package and version it was reviewed for", func(t *testing.T) {
+		t.Parallel()
 		belowFix := ghAdvisory("GHSA-pinv-0000-0001", "", ghVuln{"< 1.94.0", patched("1.94.0")})
 		reviewedFor := func(pin auditPin) []advisoryException {
 			return append(baseRegister(), auditException("GHSA-pinv-0000-0001", nil, pin, "2026-01-01", "2026-01-31"))
@@ -1206,12 +1224,14 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 	})
 
 	t.Run("an advisory on page 2 is not missed", func(t *testing.T) {
+		t.Parallel()
 		db := newAuditDB(t)
 		db.ghPages("BerriAI/litellm", []map[string]any{neverMatching("GHSA-base-berr-0001")}, []map[string]any{ghAdvisory("GHSA-pag2-0000-0001", "", ghVuln{"< 1.94.0", patched("1.94.0")})})
 		wantAuditExit(t, r.run(auditTree(t, script, baseIssueLock, baseGatewayLock, baseRegister()), db, "2026-01-15"), false, "GHSA-pag2-0000-0001")
 	})
 
 	t.Run("OSV queries are chunked at 500 and name every pin", func(t *testing.T) {
+		t.Parallel()
 		pins := []auditPin{{"pip", "26.2.2"}, {"foo", "1.0"}}
 		for i := 0; i < 500; i++ {
 			pins = append(pins, auditPin{fmt.Sprintf("pkg-%03d", i), "1.0.0"})
@@ -1239,6 +1259,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 	})
 
 	t.Run("GH_TOKEN goes only to GitHub", func(t *testing.T) {
+		t.Parallel()
 		tree := auditTree(t, script, baseIssueLock, baseGatewayLock, baseRegister())
 		db := newAuditDB(t)
 		wantAuditExit(t, r.run(tree, db, "2026-01-15", "GH_TOKEN=test-token"), true)
@@ -1285,6 +1306,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 	}
 
 	t.Run("a go-prefixed toolchain pin is queried without its prefix", func(t *testing.T) {
+		t.Parallel()
 		db := newAuditDB(t)
 		// OSV reads go1.99.1 as a version string no stdlib range excludes, so the prefixed query
 		// is the false positive that must never reach the report.
@@ -1306,6 +1328,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 	})
 
 	t.Run("npm pins and the integration lock are audited through OSV", func(t *testing.T) {
+		t.Parallel()
 		db := newAuditDB(t)
 		wantAuditExit(t, r.run(baseTree(t), db, "2026-01-15"), true)
 		queried(t, db,
@@ -1321,6 +1344,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 	})
 
 	t.Run("vendor versions come from quickstart.sh", func(t *testing.T) {
+		t.Parallel()
 		db := newAuditDB(t)
 		db.ghPages("cli/cli", []map[string]any{ghAdvisory("GHSA-clix-0000-0001", "", ghVuln{"< 2.100.0", patched("2.100.0")})})
 		wantAuditExit(t, r.run(baseTree(t), db, "2026-01-15"), false, "GHSA-clix-0000-0001", "cli/cli "+auditSyntheticVersions["GH_VERSION"])
@@ -1333,6 +1357,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 	})
 
 	t.Run("an unmapped _VERSION constant fails closed", func(t *testing.T) {
+		t.Parallel()
 		db := newAuditDB(t)
 		unmapped := auditTreeWith(t, script, baseIssueLock, baseGatewayLock, baseRegister(), auditQuickstart(t, map[string]string{"FOO_VERSION": "1.2.3"}), auditNpmLock())
 		wantAuditExit(t, r.run(unmapped, db, "2026-01-15"), false, "FOO_VERSION")
@@ -1341,6 +1366,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 	})
 
 	t.Run("the nodejs rule fails only on a newer same-major security release", func(t *testing.T) {
+		t.Parallel()
 		// The pin's own security flag means it CONTAINS fixes (D-36); v96.6.0 is older than the pin
 		// numerically but newer as a string.
 		base := []auditNodeRelease{{"v97.9.0", true}, {"v96.51.0", false}, {"v96.50.1", true}, {"v96.49.0", true}, {"v96.6.0", true}, {"v95.99.0", true}}
@@ -1355,6 +1381,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 	})
 
 	t.Run("a nodejs end-of-life within 90 days warns without failing", func(t *testing.T) {
+		t.Parallel()
 		db := newAuditDB(t)
 		db.nodeSchedule(auditNodeMajor, "2026-03-01")
 		wantAuditExit(t, r.run(baseTree(t), db, "2026-01-15"), true, "end-of-life", "2026-03-01")
@@ -1367,6 +1394,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 	})
 
 	t.Run("a pin that no longer resolves fails", func(t *testing.T) {
+		t.Parallel()
 		gh, goV := auditSyntheticVersions["GH_VERSION"], strings.TrimPrefix(auditSyntheticVersions["GO_TOOLCHAIN_VERSION"], "go")
 		codex, claude, oo := auditSyntheticVersions["CODEX_VERSION"], auditSyntheticVersions["CLAUDE_CODE_VERSION"], auditSyntheticVersions["OPENOBSERVE_VERSION"]
 		assets := []string{"https://registry.npmjs.org/@openai/codex/-/codex-" + codex + ".tgz"}
@@ -1418,6 +1446,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 	})
 
 	t.Run("every input error fails closed with its own message", func(t *testing.T) {
+		t.Parallel()
 		// A broken input also starves the checks after it, so a non-zero exit survives deleting the
 		// check under test; only its message pins it.
 		offMajor := "95.50.1-1nodesource1"
@@ -1517,6 +1546,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 	}
 
 	t.Run("record unexcused finding is grouped by key", func(t *testing.T) {
+		t.Parallel()
 		tree := auditTree(t, script, vulnerableIssueLock, baseGatewayLock, baseRegister())
 		_, rec := r.recorded(t, tree, vulnerableDB(t), "2026-01-15", 1)
 		if rec.ExitClass != "finding" || len(rec.Findings) != 1 {
@@ -1543,6 +1573,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 	})
 
 	t.Run("record unexcused finding lists the entry reviewed for another version", func(t *testing.T) {
+		t.Parallel()
 		reg := append(baseRegister(), auditException("GHSA-2fqr-mr3j-6wp8", []string{"CVE-2026-54279", "PYSEC-2026-2112"}, auditPin{"aiohttp", "3.12.14"}, "2026-01-01", "2026-01-31"))
 		_, rec := r.recorded(t, auditTree(t, script, vulnerableIssueLock, baseGatewayLock, reg), vulnerableDB(t), "2026-01-15", 1)
 		f := rec.find(t, "unexcused", "aiohttp@3.12.15")
@@ -1553,6 +1584,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 	})
 
 	t.Run("record expired entries are grouped by key", func(t *testing.T) {
+		t.Parallel()
 		rec := expiredRun(t)
 		if got := rec.classKeys(); !reflect.DeepEqual(got, []string{"expired litellm@1.93.2", "expired pkg@1"}) {
 			t.Fatalf("findings = %v, want one expired finding per entry key", got)
@@ -1582,6 +1614,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 	})
 
 	t.Run("record expired finding names where the key is pinned", func(t *testing.T) {
+		t.Parallel()
 		rec := expiredRun(t)
 		if got := rec.find(t, "expired", "litellm@1.93.2").PinnedIn; !reflect.DeepEqual(got, []auditPinLocation{{"PyPI", ""}, {"GitHub", "BerriAI/litellm"}}) {
 			t.Errorf("litellm@1.93.2 pinned_in = %+v, want the gateway lock then the BerriAI/litellm vendor pin", got)
@@ -1592,6 +1625,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 	})
 
 	t.Run("record expired and excused fixable on one key are one finding", func(t *testing.T) {
+		t.Parallel()
 		keysAt := func(rec auditRecord, key string) []string {
 			var out []string
 			for _, f := range rec.Findings {
@@ -1645,6 +1679,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 	})
 
 	t.Run("record node behind is a finding", func(t *testing.T) {
+		t.Parallel()
 		db := newAuditDB(t)
 		db.nodeIndex(auditNodeRelease{"v96.52.0", true}, auditNodeRelease{"v96.50.1", true})
 		res, rec := r.recorded(t, baseTree(t), db, "2026-01-15", 1)
@@ -1670,6 +1705,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 	})
 
 	t.Run("record infrastructure only exits 3", func(t *testing.T) {
+		t.Parallel()
 		db := newAuditDB(t)
 		db.faults("querybatch=transport")
 		_, rec := r.recorded(t, baseTree(t), db, "2026-01-15", 3)
@@ -1700,6 +1736,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 	})
 
 	t.Run("record osv outage with a vendor finding exits 1", func(t *testing.T) {
+		t.Parallel()
 		db := newAuditDB(t)
 		db.faults("querybatch=transport")
 		db.ghPages("BerriAI/litellm", []map[string]any{ghAdvisory("GHSA-noal-0000-0001", "", ghVuln{"< 1.94.0", patched("1.94.0")})})
@@ -1717,6 +1754,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 		}
 	})
 
+	// Serial: it lists the temp root that every sibling subtest creates its run directories under.
 	t.Run("record unset variable writes no file", func(t *testing.T) {
 		for name, run := range map[string]func(t *testing.T) (string, auditDB){
 			"a finding": func(t *testing.T) (string, auditDB) {
@@ -1741,6 +1779,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 	})
 
 	t.Run("record relative path is a setup error", func(t *testing.T) {
+		t.Parallel()
 		tree := baseTree(t)
 		db := newAuditDB(t)
 		treeRoot := filepath.Dir(filepath.Dir(tree))
@@ -1759,6 +1798,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 	})
 
 	t.Run("record unwritable path exits 2", func(t *testing.T) {
+		t.Parallel()
 		file := filepath.Join(t.TempDir(), "file")
 		if err := os.WriteFile(file, []byte("a regular file\n"), 0o644); err != nil {
 			t.Fatal(err)
@@ -1788,6 +1828,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 	})
 
 	t.Run("record api github branch stays get only", func(t *testing.T) {
+		t.Parallel()
 		fn := regexp.MustCompile(`(?ms)^http\(\) \{\n.*?^\}`).FindString(string(script))
 		arm := regexp.MustCompile(`(?s)https://api\.github\.com/\*\)(.*?);;`).FindStringSubmatch(fn)
 		if arm == nil {
@@ -1801,6 +1842,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 	})
 
 	t.Run("excused fixable without fix_available fails", func(t *testing.T) {
+		t.Parallel()
 		res, rec := litellmRecorded(t, "1.93.2", pinv, append(baseRegister(), pinvEntry), 1)
 		hasLine(t, res.stderr, probePinv)
 		hasLine(t, res.stdout, "excused   GHSA-pinv-0000-0001 [] GitHub BerriAI/litellm 1.93.2 (yes) (register: GHSA-pinv-0000-0001)")
@@ -1834,6 +1876,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 	})
 
 	t.Run("excused fixable acknowledged passes", func(t *testing.T) {
+		t.Parallel()
 		res, rec := litellmRecorded(t, "1.93.2", pinv, append(baseRegister(), acknowledged(pinvEntry, "1.94.0")), 0)
 		if strings.Contains(res.stderr, "although") {
 			t.Errorf("an acknowledged fix still printed the probe line:\n%s", res.stderr)
@@ -1848,6 +1891,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 	})
 
 	t.Run("excused fixable ignores a fix at or below the pin", func(t *testing.T) {
+		t.Parallel()
 		for name, adv := range map[string]map[string]any{"a patched version below the pin": rw8w, "an unparseable patched version": tbd} {
 			t.Run(name, func(t *testing.T) {
 				id := adv["ghsa_id"].(string)
@@ -1870,6 +1914,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 	})
 
 	t.Run("record unexcused fixed excludes a fix at or below the pin", func(t *testing.T) {
+		t.Parallel()
 		_, rec := openobserveRecorded(t, rw8w, baseRegister(), 1)
 		f := rec.find(t, "unexcused", ooKey)
 		a := onlyAdvisory(t, f)
@@ -1888,6 +1933,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 	})
 
 	t.Run("record unexcused fixed excludes git range shas", func(t *testing.T) {
+		t.Parallel()
 		gitRun := func(t *testing.T, ranges ...map[string]any) auditFinding {
 			db := newAuditDB(t)
 			db.osv(auditControlLine, "PyPI\taiohttp\t3.12.15\tGHSA-gitr-0000-0001")
@@ -1909,16 +1955,19 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 	})
 
 	t.Run("record unexcused fixed routes an unparseable candidate to fixed_raw", func(t *testing.T) {
+		t.Parallel()
 		_, rec := openobserveRecorded(t, tbd, baseRegister(), 1)
 		wantNoFix(t, rec.find(t, "unexcused", ooKey), "TBD (maintainers will fill once fixed)")
 	})
 
 	t.Run("record unexcused fix published is false on the no fix path", func(t *testing.T) {
+		t.Parallel()
 		_, rec := r.recorded(t, auditTree(t, script, vulnerableIssueLock, baseGatewayLock, baseRegister()), vulnerableDB(t), "2026-01-15", 1)
 		wantNoFix(t, rec.find(t, "unexcused", "aiohttp@3.12.15"), "")
 	})
 
 	t.Run("record and probe agree on the fix", func(t *testing.T) {
+		t.Parallel()
 		db := newAuditDB(t)
 		db.osv(auditControlLine, "PyPI\taiohttp\t3.12.15\tGHSA-agre-0000-0001", "PyPI\taiohttp\t3.12.14\tGHSA-agre-0000-0001")
 		db.vulnFixed("GHSA-agre-0000-0001", "PyPI", "aiohttp", "3.13.0")
@@ -1960,6 +2009,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 	})
 
 	t.Run("record does not change the printed output", func(t *testing.T) {
+		t.Parallel()
 		expiredReg := append(baseRegister(), auditException("AF-TEST-EXPIRED", nil, adNoPin, "2026-01-01", "2026-01-30"))
 		for name, fixture := range map[string]func(t *testing.T) (string, auditDB, string){
 			"clean": func(t *testing.T) (string, auditDB, string) { return baseTree(t), newAuditDB(t), "2026-01-15" },
@@ -2026,7 +2076,8 @@ func listDir(t *testing.T, dir string) string {
 	}
 	var names []string
 	for _, e := range entries {
-		// Integration tests in other packages import the repo's py/ while this package runs.
+		// Integration tests in other packages import the repo's py/ while this package runs. The
+		// audit's own bytecode is caught by repoBytecode instead.
 		if e.Name() == "__pycache__" {
 			continue
 		}
@@ -2034,4 +2085,63 @@ func listDir(t *testing.T, dir string) string {
 	}
 	sort.Strings(names)
 	return strings.Join(names, ",")
+}
+
+// Under PYTHONPYCACHEPREFIX, Python writes each module's bytecode beneath the prefix at the absolute
+// directory of its source, which it spells by the real path, so the repository's land under prefix/root.
+func repoBytecode(t *testing.T, prefix, root string) []string {
+	t.Helper()
+	real, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirs := []string{root}
+	if real != root {
+		dirs = append(dirs, real)
+	}
+	var found []string
+	for _, dir := range dirs {
+		mirror := filepath.Join(prefix, dir)
+		if _, err := os.Stat(mirror); os.IsNotExist(err) {
+			continue
+		}
+		for _, f := range refWalk(t, mirror) {
+			found = append(found, filepath.Join(dir, f))
+		}
+	}
+	return found
+}
+
+func TestRepoBytecodeSeesWhatPythonCompilesFromTheRepository(t *testing.T) {
+	t.Parallel()
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not on PATH")
+	}
+	root := findModuleRoot(t)
+	prefix := t.TempDir()
+	// python3 runs with the environment it was found in, because setup-python's build cannot load
+	// libpython without that environment's LD_LIBRARY_PATH. Inherited PYTHON* settings are dropped:
+	// PYTHONDONTWRITEBYTECODE or PYTHONSAFEPATH would change what this test observes.
+	var env []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "PYTHON") {
+			env = append(env, kv)
+		}
+	}
+	env = append(env, "PYTHONPYCACHEPREFIX="+prefix)
+
+	if res := refRun(t, t.TempDir(), env, "", python, "-c", "import json"); res.exit != 0 {
+		t.Fatalf("python3 -c 'import json' exited %d: %s", res.exit, res.stderr)
+	}
+	if got := repoBytecode(t, prefix, root); len(got) != 0 {
+		t.Errorf("a run that imported only the standard library reported repository bytecode %q", got)
+	}
+
+	if res := refRun(t, root, env, "", python, "-c", "import py"); res.exit != 0 {
+		t.Fatalf("python3 -c 'import py' in the repository exited %d: %s", res.exit, res.stderr)
+	}
+	if got := repoBytecode(t, prefix, root); len(got) == 0 {
+		t.Error("python3 compiled the repository's py package under the prefix, but repoBytecode saw nothing")
+	}
 }

@@ -133,6 +133,7 @@ func qgExpectEveryGoCallLocal(t *testing.T, log string) {
 }
 
 func TestQuickstartGoEnvWriteFollowsTheConvergedPrefix(t *testing.T) {
+	t.Parallel()
 	pin := quickstartPin(t, "GO_TOOLCHAIN_VERSION")
 
 	t.Run("a failed Go converge never persists the +auto switch (H-3)", func(t *testing.T) {
@@ -619,6 +620,7 @@ func (g *qgGh) expectNothingRetired(t *testing.T, r cvRun) {
 }
 
 func TestQuickstartInstallGhRetiresTheAptBuild(t *testing.T) {
+	t.Parallel()
 	content := readQuickstart(t)
 
 	t.Run("install_gh hands /usr/local/bin to a top-level _retire_apt_gh", func(t *testing.T) {

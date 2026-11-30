@@ -288,6 +288,7 @@ func (c *igClaude) wantNpmSaw(t *testing.T, log, want string) {
 // ~/.local/bin/claude before quickstart verifies its build, so every rejection of that build must put
 // the previous link back (or remove a link that would dangle) before the npm last resort runs.
 func TestQuickstartInstallerGuardsClaudeRestoresLink(t *testing.T) {
+	t.Parallel()
 	bodyProbe := quickstartPin(t, "EMSIGN_G3_BODY_PROBE")
 	for _, a := range igArches {
 		a := a
@@ -414,6 +415,7 @@ func TestQuickstartInstallerGuardsClaudeRestoresLink(t *testing.T) {
 // verified premise: on npm's real layout the check already reads the hard-linked platform binary.
 // The installer channel's refusals are pinned by TestQuickstartInstallerGuardsClaudeRestoresLink.
 func TestQuickstartInstallerGuardsClaudeChannels(t *testing.T) {
+	t.Parallel()
 	fixtures := []struct{ name, line string }{
 		{"the emSign label", "emSign ECC Root CA - G3"},
 		{"only the emSign body", quickstartPin(t, "EMSIGN_G3_BODY_PROBE")},

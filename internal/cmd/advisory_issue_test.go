@@ -291,6 +291,7 @@ const (
 // changes (#755). It reads the record and nothing else; these subtests drive the shipped script against
 // a gh stub, as agentfactory-pro, where the loop files.
 func TestAdvisoryIssueFiler(t *testing.T) {
+	t.Parallel()
 	bashPath, err := exec.LookPath("bash")
 	if err != nil {
 		t.Skip("bash not on PATH; the filer is a bash script")
@@ -374,6 +375,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	}
 
 	t.Run("static", func(t *testing.T) {
+		t.Parallel()
 		info, err := os.Stat(filer)
 		if err != nil {
 			t.Fatalf("stat %s: %v", advisoryIssueRel, err)
@@ -420,6 +422,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("the harness sets only variables the filer or its gh stub reads", func(t *testing.T) {
+		t.Parallel()
 		harness := readRepoFile(t, "internal/cmd/advisory_issue_test.go")
 		src := readRepoFile(t, advisoryIssueRel)
 		seen := map[string]bool{}
@@ -437,6 +440,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("gh stub is reached", func(t *testing.T) {
+		t.Parallel()
 		fr := file(t, valid(), nil)
 		fr.reachedGh(t)
 		if first := fr.calls[0]; len(first) < 2 || first[0] != "label" || first[1] != "list" {
@@ -445,6 +449,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("files one locked issue per pin with both labels and the four fields", func(t *testing.T) {
+		t.Parallel()
 		rec := filerRecord("finding", oauthlibFinding(), litellmExpiredFinding())
 		rec["errors"] = []any{"osv querybatch: HTTP 503"}
 		fr := file(t, rec, nil)
@@ -599,6 +604,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	const oauthMarker = "<!-- advisory-decay-key: unexcused oauthlib@4.0.0 -->"
 
 	t.Run("rerun files nothing", func(t *testing.T) {
+		t.Parallel()
 		fr := file(t, valid(), openIssue(7, oauthTitle, "Healing issue.\n"+oauthMarker+"\n", true))
 		wantExit(t, fr, 0)
 		fr.reachedGh(t)
@@ -648,6 +654,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("infrastructure record files nothing", func(t *testing.T) {
+		t.Parallel()
 		rec := filerRecord("infrastructure")
 		errs := []any{}
 		for i := 0; i < 60; i++ {
@@ -664,6 +671,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("dry run makes no gh call", func(t *testing.T) {
+		t.Parallel()
 		empty := func(dir string) { _ = os.WriteFile(filepath.Join(dir, "labels.json"), []byte("[]"), 0o644) }
 		fr := file(t, valid(), empty, "ADVISORY_ISSUE_DRY_RUN=1")
 		wantExit(t, fr, 0)
@@ -677,6 +685,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("missing record fails", func(t *testing.T) {
+		t.Parallel()
 		absent := filepath.Join(t.TempDir(), "absent.json")
 		fr := file(t, nil, nil, "ADVISORY_AUDIT_RECORD="+absent)
 		wantExit(t, fr, 1)
@@ -688,6 +697,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("missing label fails", func(t *testing.T) {
+		t.Parallel()
 		fr := file(t, valid(), func(dir string) {
 			_ = os.WriteFile(filepath.Join(dir, "labels.json"), []byte(`[{"name":"agentic"}]`), 0o644)
 		})
@@ -711,6 +721,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("invalid field fails", func(t *testing.T) {
+		t.Parallel()
 		adv := func(rec map[string]any) map[string]any {
 			return rec["findings"].([]any)[0].(map[string]any)["advisories"].([]any)[0].(map[string]any)
 		}
@@ -770,6 +781,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("unknown class fails", func(t *testing.T) {
+		t.Parallel()
 		f := oauthlibFinding()
 		f["class"] = "bogus"
 		fr := file(t, filerRecord("finding", f), nil)
@@ -784,6 +796,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("out of grammar fixed_raw is not rendered", func(t *testing.T) {
+		t.Parallel()
 		const tbd = "TBD (maintainers will fill once fixed)"
 		fr := file(t, filerRecord("finding", vendorUnexcusedFinding("openobserve@v1.1.2", "GHSA-3jpx-57gj-w458", "openobserve/openobserve", []any{}, tbd, false)), nil)
 		wantExit(t, fr, 0)
@@ -810,6 +823,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("dedupe hit relocks an unlocked issue", func(t *testing.T) {
+		t.Parallel()
 		fr := file(t, valid(), openIssue(7, oauthTitle, oauthMarker+"\n", false))
 		wantExit(t, fr, 0)
 		if n := len(fr.verb("issue", "create")); n != 0 {
@@ -822,6 +836,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("label list passes an explicit limit", func(t *testing.T) {
+		t.Parallel()
 		fr := file(t, valid(), func(dir string) {
 			var labels []map[string]string
 			for i := 0; i < 38; i++ {
@@ -845,6 +860,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("exit_class and findings must agree", func(t *testing.T) {
+		t.Parallel()
 		for name, tc := range map[string]struct {
 			record map[string]any
 			want   string
@@ -865,6 +881,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("a create that prints no issue URL fails", func(t *testing.T) {
+		t.Parallel()
 		fr := file(t, valid(), func(dir string) {
 			_ = os.WriteFile(filepath.Join(dir, "create.out"), []byte("https://github.com/"+filerRepo+"/pull/7\n"), 0o644)
 		})
@@ -878,6 +895,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("a failed lock after create fails the step", func(t *testing.T) {
+		t.Parallel()
 		fr := file(t, valid(), func(dir string) { _ = os.WriteFile(filepath.Join(dir, "gh.faults"), []byte("issue lock\n"), 0o644) })
 		wantExit(t, fr, 1)
 		if !strings.Contains(fr.res.stdout, "advisory issue: filed #101 https://github.com/"+filerRepo+"/issues/101") {
@@ -889,6 +907,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("open issues are listed once per run", func(t *testing.T) {
+		t.Parallel()
 		fr := file(t, filerRecord("finding", oauthlibFinding(), litellmExpiredFinding()), nil)
 		wantExit(t, fr, 0)
 		if n := len(fr.apiReads("/issues?")); n != 1 {
@@ -946,6 +965,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	}
 
 	t.Run("audit record feeds the filer", func(t *testing.T) {
+		t.Parallel()
 		for name, tc := range map[string]struct {
 			record      func(t *testing.T) string
 			want, avoid []string
@@ -977,6 +997,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("an expired key with a published fix files one issue that names it", func(t *testing.T) {
+		t.Parallel()
 		db := newAuditDB(t)
 		db.ghPages("BerriAI/litellm", []map[string]any{ghAdvisory("GHSA-g5ff-637f-6q2m", "", ghVuln{"< 1.95.0", patched("1.95.0")})})
 		reg := append(baseRegister(), auditException("GHSA-g5ff-637f-6q2m", nil, auditPin{"litellm", "1.93.2"}, "2026-01-01", "2026-01-30"))
@@ -1009,6 +1030,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("no fix published renders the exception path", func(t *testing.T) {
+		t.Parallel()
 		fr := file(t, filerRecord("finding", vendorUnexcusedFinding("openobserve@v1.1.2", "GHSA-rw8w-37p9-mrrp", "openobserve/openobserve", []any{}, "v0.5.2", false)), nil)
 		wantExit(t, fr, 0)
 		body := fr.onlyBody(t)
@@ -1023,6 +1045,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("oauthlib shaped record renders the fixed version", func(t *testing.T) {
+		t.Parallel()
 		raw := oauthlibAudited(t)
 		var rec auditRecord
 		if err := json.Unmarshal([]byte(raw), &rec); err != nil || len(rec.Findings) != 1 || len(rec.Findings[0].Advisories) != 1 || rec.Findings[0].Advisories[0].Repo != "" {
@@ -1048,6 +1071,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 		}
 	}
 	t.Run("litellm expired renders the renewal path", func(t *testing.T) {
+		t.Parallel()
 		fr := file(t, filerRecord("finding", litellmExpiredFinding()), nil)
 		wantExit(t, fr, 0)
 		body := fr.onlyBody(t)
@@ -1082,6 +1106,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("empty optional fields are neither validated nor rendered", func(t *testing.T) {
+		t.Parallel()
 		f := oauthlibFinding()
 		f["register"] = []any{}
 		fr := file(t, filerRecord("finding", f, openobserveExpiredFinding(expiredEntry("GHSA-rw8w-37p9-mrrp", ""))), nil)
@@ -1103,6 +1128,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("a folded expired finding takes the fix it names", func(t *testing.T) {
+		t.Parallel()
 		dod := func(body string) string { return section(body, "## Definition of done", "## Run") }
 		t.Run("litellm renews and acknowledges", func(t *testing.T) {
 			f := excusedFixable(litellmExpiredFinding(expiredEntry("GHSA-g5ff-637f-6q2m", "")), [3]string{"GHSA-g5ff-637f-6q2m", "GHSA-g5ff-637f-6q2m", "1.95.0"})
@@ -1157,6 +1183,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("node behind names the apt pin", func(t *testing.T) {
+		t.Parallel()
 		fr := file(t, filerRecord("finding", nodeBehindFinding()), nil)
 		wantExit(t, fr, 0)
 		if where := section(fr.onlyBody(t), "Where it is pinned", "What fixes it"); !strings.Contains(where, "NODE_APT_VERSION") || !strings.Contains(where, "apt") {
@@ -1165,6 +1192,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("litellm expired names both pin locations", func(t *testing.T) {
+		t.Parallel()
 		fr := file(t, filerRecord("finding", litellmExpiredFinding()), nil)
 		wantExit(t, fr, 0)
 		where := section(fr.onlyBody(t), "Where it is pinned", "What fixes it")
@@ -1176,6 +1204,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("litellm excused fixable renders the acknowledgement path", func(t *testing.T) {
+		t.Parallel()
 		fr := file(t, filerRecord("finding", litellmExcusedFixableFinding()), nil)
 		wantExit(t, fr, 0)
 		body := fr.onlyBody(t)
@@ -1188,6 +1217,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("scoped npm key is filed in backticks", func(t *testing.T) {
+		t.Parallel()
 		raw := audited(t, baseIssueLock, baseGatewayLock, func(db auditDB) {
 			db.osv(auditControlLine, "npm\t@anthropic-ai/claude-code\t2.9.998\tGHSA-ccde-0000-0001")
 			db.vuln("GHSA-ccde-0000-0001")
@@ -1206,6 +1236,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("failed open-issue read files nothing", func(t *testing.T) {
+		t.Parallel()
 		faulted := func(read string, setup func(dir string)) func(dir string) {
 			return func(dir string) {
 				if setup != nil {
@@ -1294,6 +1325,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	}
 
 	t.Run("KR-3 a run whose commit is no longer the head files nothing", func(t *testing.T) {
+		t.Parallel()
 		fr := file(t, valid(), headIs(filerNewerSHA))
 		wantExit(t, fr, 0)
 		fr.reachedGh(t)
@@ -1308,6 +1340,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("KR-3 the head is read after the open issues and before every create", func(t *testing.T) {
+		t.Parallel()
 		fr := file(t, filerRecord("finding", oauthlibFinding(), litellmExpiredFinding()), nil)
 		wantExit(t, fr, 0)
 		heads := fr.apiReads("/git/ref/heads/")
@@ -1346,6 +1379,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("KR-3 the head read fails closed", func(t *testing.T) {
+		t.Parallel()
 		fr := file(t, valid(), func(dir string) { _ = os.WriteFile(filepath.Join(dir, "gh.faults"), []byte("api head\n"), 0o644) })
 		if fr.res.exit != 1 || !strings.Contains(fr.res.stderr, "::error::") || !strings.Contains(fr.res.stderr, "git/ref/heads/main") {
 			t.Errorf("exit %d; a failed head read must fail the step naming the read:\n%s", fr.res.exit, fr.res.stderr)
@@ -1378,6 +1412,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("KR-3 GITHUB_SHA and GITHUB_REF are checked before any gh call", func(t *testing.T) {
+		t.Parallel()
 		for name, env := range map[string]string{
 			"GITHUB_SHA unset":      "GITHUB_SHA=",
 			"GITHUB_SHA short":      "GITHUB_SHA=abc",
@@ -1401,6 +1436,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("a rehearsal of any ref prints without a branch ref", func(t *testing.T) {
+		t.Parallel()
 		fr := file(t, valid(), nil, "ADVISORY_ISSUE_DRY_RUN=1", "GITHUB_REF=refs/tags/V1")
 		wantExit(t, fr, 0)
 		if !strings.Contains(fr.res.stdout, oauthTitle) {
@@ -1410,6 +1446,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("an open issue whose body is null still dedupes and does not break the read", func(t *testing.T) {
+		t.Parallel()
 		fr := file(t, valid(), func(dir string) {
 			_ = os.WriteFile(filepath.Join(dir, "issues.json"), []byte(`[{"number":5,"title":"filed by hand","body":null},{"number":7,"title":"`+oauthTitle+`","body":null}]`), 0o644)
 		})
@@ -1420,6 +1457,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("KR-3 the body names the audited commit", func(t *testing.T) {
+		t.Parallel()
 		body := file(t, valid(), nil).onlyBody(t)
 		if want := filerRunURL + " at commit `" + filerSHA + "`"; !strings.Contains(body, want) {
 			t.Errorf("the body's run line does not name the commit (%q):\n%s", want, body)
@@ -1427,6 +1465,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("KR-4 the open issues are read from the issues table, not search", func(t *testing.T) {
+		t.Parallel()
 		fr := file(t, valid(), nil)
 		wantExit(t, fr, 0)
 		if n := len(fr.verb("issue", "list")); n != 0 {
@@ -1466,6 +1505,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("KR-4 a raiser that runs after another files nothing again", func(t *testing.T) {
+		t.Parallel()
 		rec := filerRecord("finding", oauthlibFinding(), litellmExpiredFinding())
 		first := file(t, rec, nil)
 		wantExit(t, first, 0)
@@ -1484,6 +1524,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("the job summary counts filed, already-open and failed issues", func(t *testing.T) {
+		t.Parallel()
 		summaryOf := func(t *testing.T, record any, setup func(dir string), env ...string) (filerRun, string) {
 			t.Helper()
 			path := filepath.Join(t.TempDir(), "summary.md")
@@ -1626,6 +1667,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	}
 
 	t.Run("KR-10 every finding class states the pin rule", func(t *testing.T) {
+		t.Parallel()
 		for name, record := range classRecords() {
 			t.Run(name, func(t *testing.T) {
 				fr := file(t, record, nil)
@@ -1675,6 +1717,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	}
 
 	t.Run("KR-10 every remedy path carries the sentences a responder acts on", func(t *testing.T) {
+		t.Parallel()
 		const (
 			forcedMoves  = "move any pin the move requires by the same rule, not to its newest release"
 			holdCovered  = "Hold the pin only if the evidence shows the advisory cannot affect agentfactory in every way agentfactory installs, configures and runs it; evidence that covers only some of those ways does not excuse it."
@@ -1728,6 +1771,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	const completedMove = "- Every component whose pin moved is shown to still do its job in agentfactory (ADR-030, a completed move): for the gateway that is ADR-024's session-shaped probe, `af config models check <profile> --first`, passing on the moved pin."
 
 	t.Run("KR-10 the definition of done asks for the moved component to be shown working", func(t *testing.T) {
+		t.Parallel()
 		for name, record := range classRecords() {
 			t.Run(name, func(t *testing.T) {
 				fr := file(t, record, nil)
@@ -1742,6 +1786,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("KR-10 the ban rejects the old hold wording, not the probe ADR-030 cites for gateway moves", func(t *testing.T) {
+		t.Parallel()
 		for _, old := range []string{
 			"`litellm@1.93.2` stays pinned under ADR-024 / operator decision D21 (its pin moves only on a session-shaped probe), so this finding takes the exception path although 1.95.0 is published.",
 			"Move the pin `oauthlib@4.0.0` to a fixed version: 4.0.1. An exception entry is not an acceptable resolution when a fixed version is published — the audit's `excused-fixable` probe fails it.",
@@ -1757,6 +1802,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("KR-10 litellm takes the same remedy as any other package", func(t *testing.T) {
+		t.Parallel()
 		for name, f := range map[string]func() map[string]any{
 			"unexcused, fix published": litellmUnexcusedFinding,
 			"expired":                  func() map[string]any { return litellmExpiredFinding() },
@@ -1781,6 +1827,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("KR-10 a hold path asks for operator acceptance and a move path deletes the stale entries", func(t *testing.T) {
+		t.Parallel()
 		deletes := regexp.MustCompile("delete (the register entries for|the entries that excuse) `[^`]+`")
 		for name, record := range classRecords() {
 			t.Run(name, func(t *testing.T) {
@@ -1806,6 +1853,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("KR-10 the filer names no package and no superseded decision", func(t *testing.T) {
+		t.Parallel()
 		src := strings.ReplaceAll(readRepoFile(t, advisoryIssueRel), "py/litellm-requirements.txt", "py/LOCK.txt")
 		for _, banned := range []*regexp.Regexp{regexp.MustCompile(`(?i)\blitellm\b`), regexp.MustCompile(`\bD21\b`)} {
 			if loc := banned.FindStringIndex(src); loc != nil {
@@ -1815,6 +1863,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("one pin, one issue", func(t *testing.T) {
+		t.Parallel()
 		t.Run("Go stdlib and toolchain from GO_TOOLCHAIN_VERSION", func(t *testing.T) {
 			g := goPair()
 			fr := file(t, filerRecord("finding", oauthlibFinding(), g[0], g[1]), nil)
@@ -1951,6 +2000,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("an issue names everything its fix changes", func(t *testing.T) {
+		t.Parallel()
 		g := goPair()
 		fr := file(t, filerRecord("finding", g[0], g[1], nodeBehindFinding(), oauthlibFinding()), nil)
 		wantExit(t, fr, 0)
@@ -1984,6 +2034,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 
 	})
 	t.Run("a pull request that moves the Go pin only where its issue says passes the parity check", func(t *testing.T) {
+		t.Parallel()
 		v := strings.TrimPrefix(goToolchainPinRe.FindStringSubmatch(readRepoFile(t, "quickstart.sh"))[1], "go")
 		live := pinFinding("Go", "stdlib", v, "GO-2026-6859")
 		live2 := pinFinding("Go", "toolchain", v, "GO-2026-6848")
@@ -2002,6 +2053,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("the definition of done includes make test", func(t *testing.T) {
+		t.Parallel()
 		dod := section(file(t, valid(), nil).bodies[101], "## Definition of done", "## Run")
 		for _, want := range []string{"`make test` passes on this pull request's branch", "`make test` cannot see this finding"} {
 			if !strings.Contains(dod, want) {
@@ -2011,6 +2063,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("other pins are named, never fenced off from a forced move", func(t *testing.T) {
+		t.Parallel()
 		g := goPair()
 		fr := file(t, filerRecord("finding", oauthlibFinding(), g[0], g[1]), nil)
 		wantExit(t, fr, 0)
@@ -2024,6 +2077,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("dedupe is per pin", func(t *testing.T) {
+		t.Parallel()
 		g := goPair()
 		rec := func() map[string]any { return filerRecord("finding", oauthlibFinding(), g[0], g[1]) }
 		for name, open := range map[string]func(dir string){
@@ -2068,6 +2122,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("the same code files as the public repository", func(t *testing.T) {
+		t.Parallel()
 		fr := file(t, valid(), nil, "GITHUB_REPOSITORY=stempeck/agentfactory")
 		wantExit(t, fr, 0)
 		for _, c := range fr.calls {
@@ -2081,6 +2136,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("the filer names no repository and never writes the register or runs git", func(t *testing.T) {
+		t.Parallel()
 		src := readRepoFile(t, advisoryIssueRel)
 		for desc, re := range map[string]string{
 			"a stempeck/ literal (the repository comes from GITHUB_REPOSITORY)": `stempeck/`,
@@ -2094,6 +2150,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	})
 
 	t.Run("the filer's sibling pins are the audit's two-package lines", func(t *testing.T) {
+		t.Parallel()
 		var audit, filer []string
 		for _, m := range regexp.MustCompile(`printf '(\S+) (\S+) %s\\n(\S+) (\S+) %s\\n'`).FindAllStringSubmatch(readRepoFile(t, auditScriptRel), -1) {
 			if m[1] != m[3] {
