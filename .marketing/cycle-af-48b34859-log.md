@@ -305,3 +305,29 @@ GATE-3 VERDICT: PASS
   - LinkedIn: **SKIP** (already skipped by the approved #151 plan, and the operator confirms it).
   - Both pieces go into the cycle report as skipped. Release: the operator directs us to proceed to the release stage.
   - Notify issue #153 is closed with a resolution comment.
+
+## SELF-REVIEW
+
+Reviewed `git diff origin/main...HEAD` (merge-base `3a3cbe48`; 4 commits: `5e41808f`, `89d5f369`, `d873786e`,
+`a48d4243`). The first three are already on main, squash-merged as `346c1df8` via #152. `git diff origin/main HEAD`
+is only this cycle's log and the draft's Decision form.
+
+- Stale claims: none reintroduced. The README §5 and CHANGELOG `## Unreleased` text matches the GATE-3 verified
+  record. "Twenty-eight formulas" still holds (28 `*.formula.toml` in `internal/cmd/install_formulas`). README
+  quick-start numbering runs 1–5 with no gap or duplicate.
+- Relative links: `docs/architecture/adrs/ADR-031-remoteonly-guard.md` and `USING_LITELLM.md` both exist. No other
+  new links.
+- Markdown: code fences are balanced (README and CHANGELOG fence counts are even), and the new table cells keep the
+  three-column pipe layout. The new text has no TODO, FIXME or debug cruft.
+- Cruft: the diff names no files outside `README.md`, `CHANGELOG.md` and `.marketing/cycle-af-48b34859-*`. The
+  figure PNG is the article's real-output screenshot and is meant to be there. The working-copy edit to
+  `.agentfactory/agents/marketing-cycle/CLAUDE.md` (a worktree path rewrite made by the harness) is not a cycle change.
+  It is left uncommitted.
+- Privacy mode: COMMITTED. `git check-ignore` does not exclude `.marketing/`, and the cycle artifacts appear alongside
+  the doc changes, which is what committed mode expects.
+- Finding to carry forward (not a defect in the diff): CHANGELOG's new section is headed `## Unreleased`. The operator
+  has ordered a release, so the release stage must date the heading to the release tag (the runbook §2 says "semver tag"; a new feature on v0.6.0 makes it v0.7.0)
+  with a follow-up on main, as v0.6.0 was dated by #148.
+- Finding fixed: the GATE-4 Decision form and log record were uncommitted at entry. Committed as `a48d4243`.
+
+SELF-REVIEW VERDICT: PASS
