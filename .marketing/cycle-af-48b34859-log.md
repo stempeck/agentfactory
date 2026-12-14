@@ -245,3 +245,63 @@ GATE-3 VERDICT: PASS
   the Go standard library".
 - Also verified for the draft: v0.6.0 `mergepatrol.formula.toml` filed a "Resolve merge conflicts" task and
   then "**Skip this PR**" on a true conflict (the "used to get skipped" line).
+
+## GATE-4 — HOLD for operator draft approval
+
+- The draft `cycle-af-48b34859-medium.md` ends with an untouched `## Operator Decision` form
+  (READY/EDITED/SKIP). LinkedIn: SKIP by the approved plan (#151), so there is no second draft.
+- Review surface = GitHub PR (runbook §0). Branch pushed; PR #152 opened
+  (https://github.com/stempeck/agentfactory/pull/152) with the Tier A summary and the Medium draft inline,
+  figure embedded from the branch.
+- Notify issue #153 "MARKETING CYCLE af-48b34859: drafts awaiting your edit" points at #152.
+- HOLDING (2026-12-14). An untouched form does not advance. A decision is accepted from a #152
+  comment/review or a #153 comment that no agent was asked to write.
+- Fidelity mail during the hold (af-d8d593c7, af-de008d90, af-6a9d6787, all STEP_FIDELITY on af-f285207f):
+  each was marked `ok:false`, but its own reasoning concluded the hold was compliant or should be `ok:true`.
+  Each concern was answered with evidence and not by re-executing:
+  (1) the draft's `## Operator Decision` form is untouched (Decision/Notes `______`), in the working copy and
+  on the pushed branch at `d873786e`;
+  (2) notify issue #153 is OPEN (created 2026-12-14T02:55:26Z) and points at PR #152;
+  (3) the background watcher polls all four decision channels — `issues/152/comments`,
+  `pulls/152/reviews`, `pulls/152/comments`, `issues/153/comments` — counting only `stempeck`. The first
+  watcher was re-armed after it woke on CLAassistant's PR comment.
+  Operator replies so far: 0 on every channel. Still HOLDING.
+- 2026-12-14T03:52Z session recycled at the compaction boundary, and the watcher died with it. Re-checked
+  after resume: the form is still untouched, the PR #152 head is still `d873786e`, #153 is OPEN, and
+  `stempeck` has 0 replies on any channel. The watcher is re-armed (`gate4-watch.sh`, same four channels
+  plus PR head/state). Still HOLDING.
+- 2026-12-14T05:53Z the watchdog relaunched the session (progress backstop: no step progress, which is expected
+  during a HOLD). Re-checked: the form is still untouched (`- Decision: ______`), the PR #152 head is still
+  `d873786e` and OPEN with reviewDecision REVIEW_REQUIRED, #153 is OPEN, and `stempeck` has 0 replies on all four
+  channels (only CLAassistant has commented). The watcher is re-armed and now also wakes on a direct edit to the
+  draft's Decision line or on #153 leaving OPEN. Still HOLDING. `--phase-complete` was not run.
+- Fidelity mail af-5f6478b4 (STEP_FIDELITY on af-f285207f, turn ending 05:52:44Z): marked `ok:false`, but its own
+  reasoning concludes "no material violation is shown, so the verdict is compliant". Answered with evidence, not
+  re-execution: the Decision keyword check is the untouched form (`- Decision: ______`, 1 match); the notify issue
+  was already created in an earlier turn: #153 https://github.com/stempeck/agentfactory/issues/153, OPEN;
+  `stempeck` replies = 0 on all four channels; the watcher is alive. Still HOLDING.
+- 2026-12-14T07:54Z the watchdog relaunched the session again (progress backstop: no step progress, which is expected
+  during a HOLD). Re-checked: the form is still untouched (`- Decision: ______`, line 83), the PR #152 head is still
+  `d873786e`, OPEN, REVIEW_REQUIRED, and was last updated 02:55:20Z. #153 is OPEN and was last updated 02:55:26Z.
+  `stempeck` has 0 replies on all four channels (the one #152 comment is CLAassistant's). The watcher is re-armed.
+  Still HOLDING. `--phase-complete` was not run.
+- 2026-12-14T09:55Z the session was relaunched after the 07:54Z re-check (watchdog progress backstop, which is expected
+  during a HOLD). Re-checked: the form is still untouched (`- Decision: ______`, line 83), the PR #152 head is still
+  `d873786e`, OPEN, REVIEW_REQUIRED, and was last updated 02:55:20Z. #153 is OPEN and was last updated 02:55:26Z.
+  `stempeck` has 0 replies on all four channels. The watcher is re-armed. Still HOLDING. `--phase-complete` was not run.
+- 2026-12-14T11:55Z the session was relaunched again (watchdog progress backstop, which is expected during a HOLD).
+  Re-checked: the form is still untouched (`- Decision: ______`, line 83), the PR #152 head is still `d873786e`, OPEN,
+  REVIEW_REQUIRED, and was last updated 02:55:20Z. #153 is OPEN and was last updated 02:55:26Z. `stempeck` has 0 replies
+  on all four channels (the one #152 comment is CLAassistant's). The watcher is re-armed. Still HOLDING.
+  `--phase-complete` was not run.
+- **GATE-4 RESOLVED — 2026-12-14T12:44Z.** The watcher woke at 12:44:27Z on PR #152 → MERGED. `stempeck` merged #152 at
+  12:43:26Z (merge commit `346c1df8`, head `d873786e` unchanged). 43 s later the operator sent af mail af-f2832e91 from
+  the web console: "APPROVED - merged, please proceed to release stage, we will not be actually posting the Medium
+  article or LinkedIn for this update, however we should proceed with the release." The merge on GitHub by
+  `stempeck` corroborates the mail.
+  - Medium draft: **SKIP** (not posted this cycle), transcribed into the draft's form with provenance. The text was not
+    edited, so there is no new voice calibration source, the runbook Voice section is unchanged, and the paste vehicle is
+    not re-rendered.
+  - LinkedIn: **SKIP** (already skipped by the approved #151 plan, and the operator confirms it).
+  - Both pieces go into the cycle report as skipped. Release: the operator directs us to proceed to the release stage.
+  - Notify issue #153 is closed with a resolution comment.
