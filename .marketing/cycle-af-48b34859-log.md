@@ -331,3 +331,13 @@ is only this cycle's log and the draft's Decision form.
 - Finding fixed: the GATE-4 Decision form and log record were uncommitted at entry. Committed as `a48d4243`.
 
 SELF-REVIEW VERDICT: PASS
+
+## TESTS (Step 15)
+
+- `make test` (the runbook's test command) at HEAD `af0ff123`, the same code as main `346c1df8` (docs and `.marketing/`
+  only on top of `3a3cbe48`): exit 0, 23 `ok` packages, 0 FAIL. The log is in the git-ignored
+  `agents/marketing-cycle/maketest-head.log`.
+- `make build`: exit 0 (skills in sync, `./af` built).
+- CI on main: the `test` push run for the merge commit `346c1df8` is in progress (started 12:43:29Z). The scheduled run on
+  `3a3cbe48` at 05:28Z passed, which means main's daily advisory-decay job, red since 2026-12-02, is green again now
+  that #150 moved the pins. The release waits for the `346c1df8` run to pass.
