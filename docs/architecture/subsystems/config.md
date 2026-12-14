@@ -52,6 +52,7 @@ All paths are rooted at `<root>/.agentfactory/` (`paths.go:10` `const dotDir = "
 - `<root>/.agentfactory/agents/` — `AgentsDir(root)` (`paths.go:14`)
 - `<root>/.agentfactory/agents/<name>/` — `AgentDir(root, name)` (`paths.go:15`)
 - `<root>/.agentfactory/.factory-root` — optional redirect file read by `FindFactoryRoot` (`root.go:23-29`) that points from a worktree root to the real factory root.
+- remoteonly: the remote-only state and log files (`.remoteonly`, `.remoteonly.log`, `.remoteonly-events.log`) and the held-edit dir sit under `ConfigDir(root)`, but they are owned by `internal/cmd`, not by a path helper here, because they are not JSON configuration; the degraded marker lives under `.runtime/`, not `ConfigDir`.
 
 Root resolution order in `FindFactoryRoot(startDir)` (`root.go:11-40`):
 1. If `<startDir>/config/factory.json` exists AND `<startDir>/.agentfactory/factory.json` does not, fail with a migration hint (`root.go:14-18`). Old-layout diagnostic, cited commit subject "run 'af install --init' to migrate to new layout".

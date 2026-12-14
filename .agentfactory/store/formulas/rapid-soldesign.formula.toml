@@ -942,10 +942,16 @@ Event-driven throughout. Do NOT poll, sleep, nudge, or keepalive.
    ```bash
    case "$PR_URL" in
      https://*) echo "PR recorded: $PR_URL" ;;
-     *) PR_ERR=$(cat "${AF_WORKTREE:-$AF_ROOT}/.agentfactory/agents/${AF_ACTOR}/.work/gh-pr-create.err" 2>/dev/null)
-        echo "$PR_ERR" >&2
-        af mail send {{orchestrator}} -s "ESCALATE: PR creation failed in rapid-soldesign" \
-          -m "gh pr create did not return a URL: $PR_URL $PR_ERR"; exit 1 ;;
+     *) DELIVERY_BRANCH=""
+        if [ "$(af remoteonly status --json 2>/dev/null | jq -r .state 2>/dev/null)" = on ]; then DELIVERY_BRANCH=$(git branch --show-current); fi
+        case "$DELIVERY_BRANCH" in
+          ?*) PR_URL="$DELIVERY_BRANCH"
+              echo "Remote-only delivery is on: branch $PR_URL is the delivery (no pull request)." ;;
+          *) PR_ERR=$(cat "${AF_WORKTREE:-$AF_ROOT}/.agentfactory/agents/${AF_ACTOR}/.work/gh-pr-create.err" 2>/dev/null)
+             echo "$PR_ERR" >&2
+             af mail send {{orchestrator}} -s "ESCALATE: PR creation failed in rapid-soldesign" \
+               -m "gh pr create did not return a URL: $PR_URL $PR_ERR"; exit 1 ;;
+        esac ;;
    esac
    # Persist for finalize — {{pr_url}} never renders, and finalize otherwise falls back
    # to re-deriving it from the branch.

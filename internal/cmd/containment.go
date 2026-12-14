@@ -27,18 +27,23 @@ import (
 // in/out-of-bounds via the pure worktree.Contains primitive, and on drift delivers
 // exactly one deduped self-addressed corrective (an urgent WORKTREE_CONTAINMENT bead
 // through the sendContainmentMail seam, plus hookSpecificOutput.additionalContext on
-// stdout) with OBSERVABLE delivery failure — and ALWAYS exits 0 (ADR-007: hooks never
-// block). It is a containment guard, not a sandbox: undecidable shells (cd $(...),
-// eval, ${VAR}) are an accepted, documented residual.
+// stdout) with OBSERVABLE delivery failure. It ALWAYS exits 0 and only informs about
+// worktree escapes; while remote-only delivery is on it also refuses a command that
+// would open a new pull request, under ADR-007's remote-only exception, because it is
+// the one hook every Bash call already passes through. It is a containment guard, not
+// a sandbox: undecidable shells (cd $(...), eval, ${VAR}) are an accepted, documented
+// residual.
 var containmentCheckCmd = &cobra.Command{
 	Use:   "containment-check",
 	Short: "Detect and report worktree-boundary escapes (PreToolUse hook).",
 	Long: `Containment-check intercepts Claude Code's PreToolUse hook to detect when an
 agent's command targets a path OUTSIDE its assigned worktree boundary (where it could
-contaminate the shared store). On drift it informs the agent (it never blocks — ADR-007)
-via a deduped self-addressed urgent bead and same-loop additionalContext. The boundary
-is resolved from session env only (AF_WORKTREE else config.FindLocalRoot), never from
-the drifted working directory. It always exits 0.`,
+contaminate the shared store). On drift it informs the agent via a deduped
+self-addressed urgent bead and same-loop additionalContext; it only informs about
+worktree escapes. The boundary is resolved from session env only (AF_WORKTREE else
+config.FindLocalRoot), never from the drifted working directory. While remote-only
+delivery is on, it refuses a command that would open a new pull request, under
+ADR-007's remote-only exception. It always exits 0.`,
 	RunE: runContainmentCheck,
 }
 
@@ -55,47 +60,56 @@ type containmentPayload struct {
 }
 
 func runContainmentCheck(cmd *cobra.Command, _ []string) error {
-	p, ok := readContainmentPayloadFromStdin()
-	if !ok {
-		// No usable payload (terminal stdin or decode error): nothing to check.
-		// Never block (ADR-007).
+	p, outcome := readContainmentHookPayload(cmd)
+	switch outcome {
+	case containmentPayloadNone:
 		return nil
+	case containmentPayloadInvalid:
+		remoteonlyGuardPayloadError()
+		return nil
+	}
+	return runContainmentCheckCore(cmd.OutOrStdout(), p)
+}
+
+type containmentPayloadOutcome int
+
+const (
+	containmentPayloadUsable containmentPayloadOutcome = iota
+	// containmentPayloadNone is a terminal or unstattable stdin: nobody piped a payload.
+	containmentPayloadNone
+	// containmentPayloadInvalid is a piped stdin that does not decode, an empty one included: the harness
+	// sent something, so the remote-only guard records it rather than failing open in silence.
+	containmentPayloadInvalid
+)
+
+// readContainmentHookPayload is shared by af containment-check and af remoteonly guard, so both carriers of
+// the remote-only guard see the same payload, with an empty cwd filled from the process's own.
+func readContainmentHookPayload(cmd *cobra.Command) (containmentPayload, containmentPayloadOutcome) {
+	in := cmd.InOrStdin()
+	if f, ok := in.(*os.File); ok {
+		stat, err := f.Stat()
+		if err != nil || (stat.Mode()&os.ModeCharDevice) != 0 {
+			return containmentPayload{}, containmentPayloadNone
+		}
+	}
+	var p containmentPayload
+	if err := json.NewDecoder(in).Decode(&p); err != nil {
+		return containmentPayload{}, containmentPayloadInvalid
 	}
 	if p.Cwd == "" {
 		if wd, err := getWd(); err == nil {
 			p.Cwd = wd
 		}
 	}
-	return runContainmentCheckCore(cmd.OutOrStdout(), p)
-}
-
-// readContainmentPayload decodes the hook JSON from r. Mirrors prime.go's
-// readHookPayload: a decode failure yields ok=false rather than an error, because
-// a hook must never block on a malformed payload.
-func readContainmentPayload(r io.Reader) (containmentPayload, bool) {
-	var p containmentPayload
-	if err := json.NewDecoder(r).Decode(&p); err != nil {
-		return containmentPayload{}, false
-	}
-	return p, true
-}
-
-// readContainmentPayloadFromStdin reads the payload from stdin, guarding against a
-// terminal (os.ModeCharDevice) the same way prime.go does.
-func readContainmentPayloadFromStdin() (containmentPayload, bool) {
-	stat, err := os.Stdin.Stat()
-	if err != nil {
-		return containmentPayload{}, false
-	}
-	if (stat.Mode() & os.ModeCharDevice) != 0 {
-		return containmentPayload{}, false
-	}
-	return readContainmentPayload(os.Stdin)
+	return p, containmentPayloadUsable
 }
 
 // runContainmentCheckCore is the testable core. It returns nil on EVERY path
 // (ADR-007). out receives the same-loop hookSpecificOutput.additionalContext nudge.
 func runContainmentCheckCore(out io.Writer, p containmentPayload) error {
+	if remoteonlyGuardDecide(out, p) {
+		return nil
+	}
 	role := os.Getenv("AF_ROLE")
 
 	// 1. Resolve the session-fixed boundary (CMP-3 / D-4 / D-5). NEVER the factory-root

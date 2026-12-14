@@ -2,11 +2,13 @@
 
 **Status:** Accepted (extended 2026-06-15 — "no escalation into a void"; amended
 2026-08-31 — one enumerated exception: the dispatch capacity-admission gate,
-#672; see *Amendments* below)
+#672; amended 2026-12-01 — one enumerated exception: the remote-only guard;
+see *Amendments* below)
 **Date:** 2026-03-23 (quality-gate `dac416a`); 2026-04-10
 (fidelity-gate `871e9f9`); extended 2026-06-15 (no-escalation-into-a-void);
 amended 2026-08-31 (enumerated exception — dispatch capacity-admission gate,
-operator decision — #668/#672)
+operator decision — #668/#672); amended 2026-12-01 (enumerated exception —
+the remote-only guard, operator decision 2026-12-02)
 
 ## Context
 
@@ -305,6 +307,69 @@ them makes the guard non-conforming, and it does not widen this exception:
 
 Reference: ruling R1; `internal/cmd/plugin_guard.go:15-153` (the command),
 `internal/claude/config/settings-autonomous.json:38-59` (its hook wiring).
+
+## Amendment (2026-12-01): One enumerated exception — the remote-only guard
+
+**Status:** Accepted (operator decision, 2026-12-02). The broad rule stands. This
+amendment grants ONE further exemption, named below. Like the 2026-08-31
+amendment, it defines no exempt class and no process for adding one.
+
+### Context
+
+An operator can turn off the opening of new pull requests for a whole factory
+with `af remoteonly on`, so that agents deliver on branches pushed to origin.
+Formula steps that open a pull request keep running in sessions launched before
+the switch. Mail after the fact cannot undo the act: by the time an agent reads
+it, the pull request exists. For this one decision, as for sub-agent dispatch,
+the prohibition costs more than the property it protects.
+
+### Decision
+
+One exception is enumerated:
+
+**The remoteonly guard** may refuse a tool call that would open a new pull
+request. Two hook commands carry it. For the Bash route, the PreToolUse hook
+that already runs on every Bash call:
+
+**`af containment-check`**
+
+and, for the MCP route, a PreToolUse hook on tools named `mcp__…__create_pull_request`: `af remoteonly guard`.
+
+[ADR-031](ADR-031-remoteonly-guard.md) records the route table, the fallbacks
+and the routes the guard does not cover. The exception is valid only while ALL
+of the following hold; violating any of them makes the guard non-conforming —
+it does not widen this exception:
+
+1. **No evaluator in the decision path.** The remoteonly guard's verdict is a
+   string classification of the tool call and one read of the mode's state
+   file. No LLM call, no external judgment service.
+2. **Fail-open on any input-resolution error**, with a record where one can be
+   written: the remoteonly guard admits the call and appends a `guard-error`
+   line to the remote-only events log.
+3. **Structurally inert when the state file does not read `on`**: the
+   remoteonly guard cannot refuse then, by construction.
+4. **Every refusal is recorded**: the remoteonly guard appends one `refused`
+   line per refusal, and `af remoteonly status` shows it.
+5. **Scope is the opening of a new pull request only.** The remoteonly guard
+   may refuse no other tool call under this amendment; every other
+   pull-request action, and every push, still works.
+
+### Consequences
+
+- The broad rule stands for everything else. This amendment changes neither
+  the 2026-08-31 exception nor the 2026-09-29 proposal.
+- This amendment is precedent for nothing; conditions 1–5 bound this one
+  exemption and are not a template.
+- `af containment-check` still exits 0 on every path and still only informs
+  about worktree escapes; it refuses only under this exception, and only
+  while the mode reads `on`.
+- A refusal is a PreToolUse `deny` decision, never a non-zero exit, so a
+  broken guard cannot be mistaken for a refusal.
+
+Reference: [ADR-031](ADR-031-remoteonly-guard.md);
+`internal/cmd/remoteonly_guard.go` (the decision),
+`internal/cmd/containment.go` (the Bash carrier),
+`internal/claude/config/settings-autonomous.json` (the hook wiring).
 
 ## Corpus links
 

@@ -1,16 +1,21 @@
 # Inputs of py/litellm-requirements.txt (the LiteLLM gateway lock). Regenerate both locks with `make lock`.
 -r requirements.in  # one interpreter: the issue-store pins hold in the gateway closure too
 -c requirements.txt  # shared packages keep the issue-store lock's exact versions
-litellm[proxy]==1.111.0  # ADR-030: lowest release with no known advisory (GHSA-w5h5-479w-p5hx fixed in 1.111.0)
+litellm[proxy]==1.112.2  # ADR-030: lowest release with no known advisory (GHSA-mr5r-2ffj-28wp fixed in 1.112.2)
 httpx2==2.12.0  # ADR-030: lowest release clearing GHSA-8xx6-hgc6-gc2m (litellm[proxy] requires httpx2>=2.10.0)
 httpcore2==2.12.0  # ADR-030: httpx2 2.12.0 requires httpcore2==2.12.0
 simpleeval==1.0.5  # ADR-030: lowest release clearing GHSA-44vg-5wv2-h2hg (casbin requires simpleeval>=0.9.11)
+semver==3.1.3  # ADR-030: lowest release clearing GHSA-3qgw-g8j9-rcg4 (litellm[proxy] requires semver>=3.0.4,<4)
+mako==1.4.2  # ADR-030: lowest release clearing GHSA-5639-2j2p-m4mx (alembic, which litellm[proxy] requires, requires Mako)
+protobuf==5.29.6  # ADR-030: lowest release clearing GHSA-7gcm-g887-7qv7 (opentelemetry-proto, which litellm[proxy] requires, requires protobuf>=5.0,<8.0)
 cryptography>=50.0.0  # GHSA-g6cj-pr64-35w5 (litellm caps <51)
 oauthlib>=4.0.1  # GHSA-xpv3-w29h-x7cv, GHSA-hj66-6f7g-4r5v, GHSA-3jp2-3mrg-2vxc
-filelock>=4.2.1  # GHSA-69hj-f68j-2879, GHSA-8mx5-7m5m-r77g
+filelock==4.4.2  # ADR-030: lowest release with no known advisory (GHSA-wr33-425q-xc9r, GHSA-57mj-2m8m-5rrq fixed in 4.4.2, GHSA-fc9f-wpf7-548x in 4.3.3; litellm[proxy] requires filelock>=3.16.1,<5)
 certifi>=2026.10.19  # GHSA-6q48-6c7w-9gw2
 PyJWT>=2.15.0  # GHSA-42vr-xj54-vc7v, GHSA-x33g-cr3x-6449
 urllib3>=2.8.0  # GHSA-vxq7-64xx-v4gw, GHSA-8988-9cw3-xx77, GHSA-gh4c-6fx4-qh6g
 mcp==2.3.0  # ADR-030: litellm[proxy] requires mcp>=2.3.0, a release with no known advisory (GHSA-84m7-p3x7-pcfv fixed on 2.x in 2.2.0)
 opentelemetry-api>=1.45.2  # GHSA-mf5v-w3w3-f6cg
 dnspython>=2.9.2  # GHSA-vvf4-9x63-8xvv
+meteorjson==3.13.0  # #836: Trail of Bits' fork of orjson 3.13 fixing PYSEC-2026-4403, PYSEC-2026-4404, PYSEC-2026-4405, PYSEC-2026-4406, which no orjson release fixes
+meteorjson-orjson==0.1.0  # #836: its startup hook resolves every `import orjson` to meteorjson, so the orjson litellm requires is never imported; dropping this pin does not uninstall it, because bootstrap only installs, so the change that drops it must also uninstall meteorjson-orjson from every factory that installed it, then meteorjson

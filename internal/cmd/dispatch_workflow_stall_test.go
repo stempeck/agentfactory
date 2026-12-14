@@ -609,7 +609,7 @@ func TestWorkflowStall_TransientGhErrorDoesNotClear(t *testing.T) {
 
 			stubLinkedPRsFunc(t, func(int) ([]int, error) { return nil, errors.New("HTTP 502") })
 			outcome, reason := evaluatePhase(context.Background(), store, "owner/repo", issueItem(c.phase), "issue",
-				c.entry(complete.ID), cfg.Mappings, &cfg.Workflows[0], c.phase)
+				c.entry(complete.ID), cfg.Mappings, &cfg.Workflows[0], c.phase, nil, nil)
 			if outcome != phaseRetry || !strings.Contains(reason, "HTTP 502") {
 				t.Errorf("evaluatePhase on a gh error = (%v, %q), want phaseRetry with a reason naming the error", outcome, reason)
 			}

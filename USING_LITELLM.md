@@ -38,10 +38,14 @@ Codex CLI session is already authenticated.
 The normal bootstrap runs first; the gateway setup runs last, is idempotent, and
 can be rerun anytime. It:
 
-- installs `litellm[proxy]==1.111.0` and its whole dependency closure from the
+- installs `litellm[proxy]==1.112.2` and its whole dependency closure from the
   hash lock `py/litellm-requirements.txt` (`--require-hashes --only-binary :all:`,
   so a tampered or source-only package fails the install instead of building).
   A recreated container loses pip installs — rerun the flag after recreating.
+  The lock also installs `meteorjson-orjson`, whose startup hook makes
+  `import orjson` load meteorjson, a fork of orjson, in every Python that uses
+  the same site-packages (your user's, or the system's when bootstrap runs as
+  root), so your own code that imports orjson there gets meteorjson too.
   When the lock would change anything, the running gateway is stopped first
   and relaunched on the new build. Rerunning `--litellm` reconciles the running
   gateway against what this run would launch: an in-place version upgrade or a

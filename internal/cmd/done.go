@@ -5,11 +5,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -152,6 +155,18 @@ func runDoneCore(ctx context.Context, cwd string, phaseComplete bool, gate strin
 	// 2c. Verify step was primed (agent read instructions via af prime)
 	if err := checkStepPrimed(ctx, cwd, step.ID, store); err != nil {
 		_ = recordDoneTimestamp(cwd, step.ID, false, "")
+		return err
+	}
+
+	// 2d. K13: a delivering run's last close waits until its commits are on origin. A rejection
+	// records no close timestamp: unprimed entries feed checkDoneVelocity's escalation, and an
+	// agent retries a rejected close quickly.
+	closingGate := ""
+	if phaseComplete {
+		closingGate = gate
+	}
+	deliveryVerified, err := checkRemoteonlyDelivery(ctx, store, cwd, factoryRoot, agentName, instanceID, step.ID, closingGate)
+	if err != nil {
 		return err
 	}
 
@@ -405,7 +420,156 @@ func runDoneCore(ctx context.Context, cwd string, phaseComplete bool, gate strin
 	}
 
 	// 6. All complete — mail WORK_DONE
+	// The delivered record is written here, before sendWorkDoneAndCleanup's completion guard,
+	// because the last close has already succeeded: a guard-forced re-run reaches WORK_DONE
+	// without passing K13 again, so it would otherwise never be recorded.
+	if deliveryVerified {
+		ctx = withWorkDoneDelivery(ctx, recordRemoteonlyDelivered(cwd, factoryRoot, agentName, instanceID))
+	}
 	return sendWorkDoneAndCleanup(ctx, store, cwd, factoryRoot, instanceID, phaseComplete)
+}
+
+// checkRemoteonlyDelivery is K13. It reports whether it saw every commit of a delivering run on
+// origin, which is what licenses the delivered record; it rejects the close when it saw one
+// that is not. Whatever it cannot decide admits the close and records a guard-error, because a
+// close that can never succeed strands the run (DD:318).
+func checkRemoteonlyDelivery(ctx context.Context, store issuestore.Store, cwd, root, agent, instanceID, stepID, closingGate string) (bool, error) {
+	if !remoteonlyEnabled(root) {
+		return false, nil
+	}
+	// The factory's own checkout can carry commits that are not this run's.
+	if readWorktreeID(cwd) == "" {
+		return false, nil
+	}
+	open, err := store.List(ctx, issuestore.Filter{
+		Parent:   instanceID,
+		Statuses: []issuestore.Status{issuestore.StatusOpen},
+	})
+	if err != nil {
+		_ = appendRemoteonlyEvent(root, remoteonlyEventGuardError, agent, "steps")
+		return false, nil
+	}
+	for _, iss := range open {
+		if iss.ID != stepID && iss.ID != closingGate {
+			return false, nil
+		}
+	}
+	if !remoteonlyRunDelivers(ctx, store, root, agent, instanceID) {
+		return false, nil
+	}
+	// Without origin, rev-list --not --remotes=origin counts every commit, and the close could
+	// never succeed.
+	if runGitDetect(cwd, "git", "remote", "get-url", "origin") == "" {
+		_ = appendRemoteonlyEvent(root, remoteonlyEventGuardError, agent, "no-origin")
+		return false, nil
+	}
+	unpushed, err := strconv.Atoi(runGitDetect(cwd, "git", "rev-list", "--count", "HEAD", "--not", "--remotes=origin"))
+	if err != nil {
+		_ = appendRemoteonlyEvent(root, remoteonlyEventGuardError, agent, "git")
+		return false, nil
+	}
+	if unpushed > 0 {
+		return false, errors.New(remoteonlyDeliveryRejection)
+	}
+	return true, nil
+}
+
+// remoteonlyRunDelivers is K13's condition 4. Two shipped review formulas commit on purpose to a
+// branch they must never push; neither holds a pull-request command nor is ever refused one, so
+// this is what keeps their runs closable.
+func remoteonlyRunDelivers(ctx context.Context, store issuestore.Store, root, agent, instanceID string) bool {
+	steps, stepsErr := store.List(ctx, issuestore.Filter{Parent: instanceID, IncludeClosed: true})
+	if stepsErr == nil {
+		for _, s := range steps {
+			if slices.ContainsFunc(remoteonlyFencedBlocks(s.Description), remoteonlyBlockRefused) {
+				return true
+			}
+		}
+	}
+	eventsReadable, refused := remoteonlyRefusedSince(ctx, store, root, agent, instanceID)
+	if stepsErr != nil && !eventsReadable {
+		_ = appendRemoteonlyEvent(root, remoteonlyEventGuardError, agent, "unreadable")
+	}
+	return refused
+}
+
+// remoteonlyBlockRefused recovers a classifier panic so that one malformed step description
+// cannot make af done unusable; such a block counts as a block that failed to lex.
+func remoteonlyBlockRefused(block string) (refused bool) {
+	defer func() {
+		if recover() != nil {
+			refused = false
+		}
+	}()
+	route, err := classifyRemoteonly("Bash", block)
+	return err == nil && route != ""
+}
+
+// remoteonlyRefusedSince reports whether the events log holds a refused line for agent at or after
+// the instance's creation. The first result says whether that could be read at all, which
+// remoteonlyEventsSince cannot say: it reads a missing file and an unreadable one alike as empty.
+func remoteonlyRefusedSince(ctx context.Context, store issuestore.Store, root, agent, instanceID string) (readable, refused bool) {
+	if agent == "" {
+		return false, false
+	}
+	info, err := os.Stat(remoteonlyEventsFile(root))
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return true, false
+	case err != nil || !info.Mode().IsRegular():
+		return false, false
+	}
+	f, err := os.Open(remoteonlyEventsFile(root))
+	if err != nil {
+		return false, false
+	}
+	_ = f.Close()
+	inst, err := store.Get(ctx, instanceID)
+	if err != nil || inst.CreatedAt.IsZero() {
+		return false, false
+	}
+	for _, e := range remoteonlyEventsSince(root, inst.CreatedAt) {
+		if e.Kind == remoteonlyEventRefused && e.Fields[0] == agent {
+			return true, true
+		}
+	}
+	return true, false
+}
+
+// recordRemoteonlyDelivered appends the delivered event and returns the WORK_DONE sentence. The
+// branch and head come from git, never from the agent. symbolic-ref rather than
+// getCurrentGitBranch, which returns the literal "HEAD" when detached.
+func recordRemoteonlyDelivered(cwd, root, agent, instanceID string) string {
+	branch := runGitDetect(cwd, "git", "symbolic-ref", "--short", "-q", "HEAD")
+	if branch == "" {
+		_ = appendRemoteonlyEvent(root, remoteonlyEventGuardError, agent, "detached")
+		return ""
+	}
+	sha := checkoutCommit(cwd)
+	if sha == "" {
+		_ = appendRemoteonlyEvent(root, remoteonlyEventGuardError, agent, "git")
+		return ""
+	}
+	_ = appendRemoteonlyEvent(root, remoteonlyEventDelivered, agent, instanceID, branch, sha)
+	return fmt.Sprintf("Delivered on branch %s at %s.", branch, sha)
+}
+
+// workDoneDeliveryKey carries the delivery sentence into sendWorkDoneAndCleanup without changing
+// its signature, which its test callers pin, and without moving its body into a sibling, which the
+// source pins on its completion admission read.
+type workDoneDeliveryKey struct{}
+
+func withWorkDoneDelivery(ctx context.Context, sentence string) context.Context {
+	return context.WithValue(ctx, workDoneDeliveryKey{}, sentence)
+}
+
+func workDoneDeliveryFrom(ctx context.Context) string {
+	// cobra hands a command built directly in a test a nil context (see withVerbTelemetry).
+	if ctx == nil {
+		return ""
+	}
+	sentence, _ := ctx.Value(workDoneDeliveryKey{}).(string)
+	return sentence
 }
 
 // stepCumTokensDelta answers how many tokens this step consumed, or refuses to answer.
@@ -698,8 +862,13 @@ func sendWorkDoneAndCleanup(ctx context.Context, store issuestore.Store, cwd, fa
 
 	// Get formula name from instance bead title.
 	formulaName := instanceID
-	if iss, err := store.Get(ctx, instanceID); err == nil && iss.Title != "" {
+	iss, issErr := store.Get(ctx, instanceID)
+	if issErr == nil && iss.Title != "" {
 		formulaName = iss.Title
+	}
+	var runStarted time.Time
+	if issErr == nil {
+		runStarted = iss.CreatedAt
 	}
 
 	caller := readFormulaCaller(cwd)
@@ -786,7 +955,11 @@ func sendWorkDoneAndCleanup(ctx context.Context, store issuestore.Store, cwd, fa
 
 	var mailErr error
 	if caller != "" {
-		mailErr = sendWorkDoneMail(caller, instanceID, formulaName, totalSteps)
+		if sentence := workDoneDeliveryFrom(ctx); sentence != "" {
+			mailErr = sendDeliveredWorkDoneMail(caller, instanceID, formulaName, totalSteps, sentence)
+		} else {
+			mailErr = sendWorkDoneMail(caller, instanceID, formulaName, totalSteps)
+		}
 		if mailErr != nil {
 			fmt.Fprintf(os.Stderr, "warning: failed to send WORK_DONE mail to %s for formula %s (%s): %v\n",
 				caller, formulaName, instanceID, mailErr)
@@ -815,7 +988,7 @@ func sendWorkDoneAndCleanup(ctx context.Context, store issuestore.Store, cwd, fa
 		// function the instance_start record uses, so the instruction the agent receives and the
 		// posture every record of this run states come from one reading (#678 K10).
 		tokenomicsOn := tokenomicsState(factoryRoot) == telemetry.TokenomicsStateOn
-		fired, agent, instruction, reason := evaluateImprovementFire(cwd, factoryRoot, instanceID, caller, formulaName, shouldTerminate, tokenomicsOn)
+		fired, agent, instruction, reason := evaluateImprovementFire(cwd, factoryRoot, instanceID, caller, formulaName, shouldTerminate, tokenomicsOn, runStarted)
 		switch {
 		case fired:
 			improvementFired = true
@@ -1064,9 +1237,28 @@ var deliverImprovementNudge = func(sessionName, message string) error {
 	return tmux.NewTmux().NudgeSession(sessionName, message)
 }
 
+const remoteonlyDeliveryRejection = "remote-only delivery is on and this run's commits are not on origin. " +
+	"Push them to the branch your step names (for an existing pull request's branch: git push origin HEAD:<that branch>); " +
+	"otherwise git push -u origin HEAD. Then run af done again."
+
+func workDoneBody(stepCount int, formulaName, sentence string) string {
+	body := fmt.Sprintf("All %d steps complete for formula %s.", stepCount, formulaName)
+	if sentence == "" {
+		return body
+	}
+	return body + " " + sentence
+}
+
 // sendWorkDoneMail shells out to `af mail send` to notify the dispatcher.
 // Declared as a var so tests can override it to inject failures (seam pattern).
 var sendWorkDoneMail = func(caller, instanceID, formulaName string, stepCount int) error {
+	return sendDeliveredWorkDoneMail(caller, instanceID, formulaName, stepCount, "")
+}
+
+// sendDeliveredWorkDoneMail is sendWorkDoneMail with the delivery sentence of a close that K13
+// verified. A sibling rather than a fifth parameter, so the overrides of sendWorkDoneMail keep
+// intercepting every close that did not deliver.
+var sendDeliveredWorkDoneMail = func(caller, instanceID, formulaName string, stepCount int, sentence string) error {
 	if isTestBinary() {
 		return nil
 	}
@@ -1079,7 +1271,7 @@ var sendWorkDoneMail = func(caller, instanceID, formulaName string, stepCount in
 		return fmt.Errorf("cannot find af binary")
 	}
 	subject := fmt.Sprintf("WORK_DONE: %s", instanceID)
-	body := fmt.Sprintf("All %d steps complete for formula %s.", stepCount, formulaName)
+	body := workDoneBody(stepCount, formulaName, sentence)
 	cmd := exec.Command(afPath, "mail", "send", caller, "-s", subject, "-m", body)
 	cmd.Env = os.Environ()
 

@@ -144,7 +144,7 @@ af subagent-observe                                       # PostToolUse Task|Age
 `af fidelity off` is an operator action — it is refused inside an af-managed agent session, so run it
 from a host shell. The other four are hooks, not commands to run by hand. Claude Code invokes
 `af turn evidence` and `af turn interventions` from the Stop hooks to build the evidence the judge
-grades; `af dispatch-admit` before every `Task` launch, the one hook that may refuse — it returns a
+grades; `af dispatch-admit` before every `Task` launch, one of the hooks that may refuse — it returns a
 `deny` telling the agent to launch sub-agents one at a time when the shared backend pool would be
 oversubscribed; and `af subagent-observe` after every `Task` or `Agent` completion, where it mails a
 `TOKENOMICS_DISPATCH` reminder only when the `af dispatch-admit` gate has recorded a refusal. What each
@@ -162,6 +162,32 @@ af formula agent-gen <name>                                # Generate specialist
 af formula agent-gen <name> -o                             # Dry run — print rendered CLAUDE.md to stdout
 af formula agent-gen <name> --delete 
 ```
+
+### Remote-only delivery
+
+`af remoteonly on` makes every agent deliver its work on a branch on origin instead of opening a
+new pull request. Everything else on pull requests keeps working: comments, reviews, edits, marking
+ready, merging, closing, and pushes to a branch that already has a pull request.
+`af remoteonly off` returns agents to opening pull requests.
+
+```bash
+af remoteonly on        # stop new pull requests; agents push branches instead
+af remoteonly off       # agents open pull requests again
+af remoteonly status    # current state, who set it and when, and what is waiting for you
+```
+
+Run `on` and `off` from a host shell, not inside an agent session. They take effect at once, for
+sessions already running too, and neither edits a formula. While the mode is on, a dispatch workflow
+finishes at its last phase that does not need a pull request, checks that run only on pull requests
+do not run, and an improvement edit that changes pull-request text is held for you. A formula with
+its own `remoteonly` input keeps working as written. This is a guardrail against accidental pull
+requests, never a security boundary.
+
+After upgrading af, re-provision with `af install --init`, which also refreshes the hook scripts and store
+formulas, before the first `on`. `on` refuses until the `af` that agent hooks run is the upgraded build: put it
+where the hook's `PATH` finds it first (`$HOME/go/bin`, `$HOME/.local/bin`, `$HOME/bin`, then `PATH`).
+In a session started before the upgrade, an MCP tool that would open a pull request is refused only after you
+stop and start that session (`af down <agent>`, then `af up <agent>`).
 
 ### Dispatch Commands & Configuration
 
@@ -372,6 +398,7 @@ Then: `af install researcher && af up researcher`
 | `SessionStart` | Session opens | Three independent entries, in the order the settings declare them: `af prime --hook` (session header, worktree block, startup directive, current formula step, checkpoint, and the economics/advisory blocks; no identity, because the harness already loaded the agent's `CLAUDE.md`), `af mail check --inject` (mail not yet delivered to this session), and `af memory check --inject` (the agent's top notes from its learnings vault). Each entry is budgeted separately because the harness replaces any single hook string over roughly 10,000 characters with a short preview, and matching hooks run in parallel, so no entry may depend on another having run. |
 | `PreCompact` | Context compaction | `af compact-handoff` (interactive agents: `af compact-handoff --interactive`) — checkpoint and recycle the session. The fresh session gets its identity from `CLAUDE.md`, which the harness loads the way it does for any session, and the recycle prompt's `af prime` restores the current formula step. |
 | `UserPromptSubmit` | Each prompt | `af mail check --inject` — deliver mail not yet delivered to this session |
+| `PreToolUse` | Before a tool call | `af containment-check` (every `Bash`, `Write` and `Edit` call) tells the agent when a command reaches outside its worktree; while remote-only delivery is on (`af remoteonly on`), it also refuses a Bash command that would open a new pull request and tells the agent to push its branch instead. `af remoteonly guard` refuses an MCP tool that creates a pull request (`mcp__…__create_pull_request`) while remote-only delivery is on. `af dispatch-admit` (every `Task` or `Agent` launch) refuses a sub-agent launch that would oversubscribe the shared backend pool. |
 | `PermissionRequest`, `Elicitation` | An MCP permission prompt or elicitation (autonomous agents only) | `af plugin guard-event permission\|elicitation` — with an integration pin present, denies the prompt (an autonomous agent has nobody to answer it) and mails `INTEGRATION_GUARD_DENIED <integration>:` once; without a pin it passes the event through. See [USING_PLUGINS.md](USING_PLUGINS.md#integrations-af-integrationtoml). |
 | `Stop` | Each response | `quality-gate.sh` — haiku grades against 7 generic principles, mails verdict on failure. **Off by default** — `af quality on` (or `echo on > "$(af root)/.agentfactory/.quality-gate"`) to enable. |
 | `Stop` | Each response | `fidelity-gate.sh` — haiku grades against the *current formula step's* title + description and mails a `STEP_FIDELITY` verdict on failure. Fires only while a formula is active (`.runtime/hooked_formula`). **On by default** — `af fidelity off` to disable (an operator action, refused inside an af-managed agent session); `af fidelity off --agent <name>` records a per-agent override that `af fidelity status` lists. See [Fidelity gate not running](#fidelity-gate-not-running). |

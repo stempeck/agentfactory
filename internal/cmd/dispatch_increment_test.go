@@ -225,7 +225,7 @@ func TestEvaluatePhase_StaleRecordedPhaseDoesNotAdvance(t *testing.T) {
 		Labels: labels("agentic", "feature-workflow", "pr-review")}
 
 	outcome, _ := evaluatePhase(context.Background(), store, "owner/repo", item, "pr",
-		entry, cfg.Mappings, wf, "pr-review")
+		entry, cfg.Mappings, wf, "pr-review", nil, nil)
 
 	if outcome != phaseIncomplete {
 		t.Errorf("evaluatePhase with stale entry.Phase=%q vs live phase=%q = %v, want phaseIncomplete (the next phase must be re-slung, never silently skipped)",

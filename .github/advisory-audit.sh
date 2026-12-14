@@ -187,10 +187,11 @@ function vparse(v, a,    s, rel, pre, parts, n, i) {
   if (n > 4) return 0
   for (i = 1; i <= 4; i++) a[i] = (i <= n) ? parts[i] + 0 : 0
   sub(/^[-.]/, "", pre)
-  if (pre == "") { a[5] = 3; a[6] = 0; return 1 }
-  if (pre ~ /^(a|alpha)[.]?[0-9]*$/) a[5] = 0
-  else if (pre ~ /^(b|beta)[.]?[0-9]*$/) a[5] = 1
-  else if (pre ~ /^(rc|c)[.]?[0-9]*$/) a[5] = 2
+  if (pre == "") { a[5] = 4; a[6] = 0; return 1 }
+  if (pre ~ /^dev[.]?[0-9]*$/) a[5] = 0
+  else if (pre ~ /^(a|alpha)[.]?[0-9]*$/) a[5] = 1
+  else if (pre ~ /^(b|beta)[.]?[0-9]*$/) a[5] = 2
+  else if (pre ~ /^(rc|c)[.]?[0-9]*$/) a[5] = 3
   else return 0
   gsub(/[^0-9]/, "", pre); a[6] = pre + 0
   return 1

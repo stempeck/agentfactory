@@ -83,6 +83,9 @@ func TestMain(m *testing.M) {
 	}
 	userScopeEnvFn = func() map[string]json.RawMessage { return nil }
 	ensureSlingWatchdog = func(*cobra.Command, string) {}
+	// `af remoteonly on` and human status compare the af the hook PATH resolves with this binary;
+	// under test this binary is cmd.test, so without the default every `on` would refuse.
+	remoteonlyHookAfCheck = func() (remoteonlyHookAf, error) { return remoteonlyHookAf{found: true, same: true}, nil }
 	// A settle reached by an untagged test would otherwise read the runner's real ~/.claude.
 	emptyConfigDir, err := os.MkdirTemp("", "af-cmd-claude-config-")
 	if err != nil {

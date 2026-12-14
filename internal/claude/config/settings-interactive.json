@@ -23,6 +23,15 @@
             "command": "export PATH=\"$HOME/go/bin:$HOME/.local/bin:$HOME/bin:$PATH\" && af dispatch-admit"
           }
         ]
+      },
+      {
+        "matcher": "mcp__.*__create_pull_request",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "export PATH=\"$HOME/go/bin:$HOME/.local/bin:$HOME/bin:$PATH\" && af remoteonly guard"
+          }
+        ]
       }
     ],
     "PostToolUse": [

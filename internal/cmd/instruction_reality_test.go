@@ -231,7 +231,7 @@ func shippedInstructionRefs(t *testing.T) []afRef {
 func renderedImprovementInstruction() string {
 	return fmt.Sprintf(improvementInstructionTemplate,
 		"example", "/factory/.agentfactory/store/formulas/example.formula.toml", "example", "example") +
-		improvementEfficiencyClause
+		improvementEfficiencyClause + improvementRemoteonlyClause
 }
 
 // scaffoldDirectiveText is the agents.json af seeds for its built-in roles, so a rewrite of

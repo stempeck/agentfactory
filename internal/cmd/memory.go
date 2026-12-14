@@ -503,7 +503,28 @@ type listed struct {
 type memoryListRow struct {
 	listed
 	pinned  bool
+	marked  bool
 	created time.Time
+}
+
+// remoteonlyMarking is read once per invocation so every vault a verb serves is judged against the
+// same intervals and the same mode.
+type remoteonlyMarking struct {
+	intervals []remoteonlyInterval
+	on        bool
+}
+
+func readRemoteonlyMarking(root string, now time.Time) remoteonlyMarking {
+	return remoteonlyMarking{intervals: remoteonlyOnIntervals(root, now), on: remoteonlyEnabled(root)}
+}
+
+// apply sets Marker in place, before any Slice, so every budget that measures an entry charges it.
+func (m remoteonlyMarking) apply(notes []memory.Note) {
+	for i := range notes {
+		if remoteonlyMarks(notes[i], m.intervals, m.on) {
+			notes[i].Marker = remoteonlyNoteMarker
+		}
+	}
 }
 
 var memoryListTypes = []string{memory.TypeGotcha, memory.TypeModelBehavior, memory.TypeOps, memory.TypeOutcome, memory.TypeImprovement}
@@ -530,6 +551,7 @@ func runMemoryList(cmd *cobra.Command, _ []string) error {
 	}
 
 	now := time.Now().UTC()
+	marking := readRemoteonlyMarking(root, now)
 	var rows []listed
 	var textRows []memoryListRow
 	for _, agent := range targets {
@@ -537,6 +559,7 @@ func runMemoryList(cmd *cobra.Command, _ []string) error {
 		if err != nil {
 			return err
 		}
+		marking.apply(notes)
 		pinned := map[string]bool{}
 		for _, p := range memory.Pins(notes, now) {
 			pinned[p.ID] = true
@@ -547,7 +570,7 @@ func runMemoryList(cmd *cobra.Command, _ []string) error {
 				Status: memoryStatusOf(n), Created: memoryCreatedOf(n), Subject: memorySubjectOf(n), Run: n.Run,
 			}
 			rows = append(rows, l)
-			textRows = append(textRows, memoryListRow{listed: l, pinned: pinned[n.ID], created: n.Created})
+			textRows = append(textRows, memoryListRow{listed: l, pinned: pinned[n.ID], marked: n.Marker != "", created: n.Created})
 		}
 	}
 
@@ -589,20 +612,35 @@ func memoryListText(rows []memoryListRow, allRows bool) []byte {
 	var buf bytes.Buffer
 	w := tabwriter.NewWriter(&buf, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "AGENT\tID\tTYPE\tSTATUS\tFORMULA\tSUBJECT")
+	marked := 0
 	for _, r := range rows {
-		status := r.Status
+		var marks []string
 		if r.pinned {
+			marks = append(marks, "pinned")
+		}
+		if r.marked {
+			marks = append(marks, "marked")
+			marked++
+		}
+		status := r.Status
+		if len(marks) > 0 {
 			if qualified, ok := strings.CutSuffix(status, ")"); ok {
-				status = qualified + ", pinned)"
+				status = qualified + ", " + strings.Join(marks, ", ") + ")"
 			} else {
-				status += " (pinned)"
+				status += " (" + strings.Join(marks, ", ") + ")"
 			}
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", r.Agent, r.ID, dashIfEmpty(r.Type), status, dashIfEmpty(r.Formula), r.Subject)
 	}
 	w.Flush()
-	if allRows || buf.Len() <= startupMemoryListBytes {
-		return buf.Bytes()
+	// Printed only when something is marked, so a factory that never used the mode lists exactly
+	// what it listed before.
+	countLine := ""
+	if marked > 0 {
+		countLine = fmt.Sprintf(remoteonlyMarkedCountFormat, marked)
+	}
+	if allRows || buf.Len()+len(countLine) <= startupMemoryListBytes {
+		return append(buf.Bytes(), countLine...)
 	}
 
 	overflow := func(n int) string {
@@ -612,13 +650,13 @@ func memoryListText(rows []memoryListRow, allRows bool) []byte {
 	kept := lines[0]
 	shown := 0
 	for _, line := range lines[1 : 1+len(rows)] {
-		if len(kept)+len(line)+len(overflow(len(rows)-shown-1)) > startupMemoryListBytes {
+		if len(kept)+len(line)+len(countLine)+len(overflow(len(rows)-shown-1)) > startupMemoryListBytes {
 			break
 		}
 		kept += line
 		shown++
 	}
-	return []byte(kept + overflow(len(rows)-shown))
+	return []byte(kept + countLine + overflow(len(rows)-shown))
 }
 
 func runMemoryShow(cmd *cobra.Command, args []string) error {
@@ -633,6 +671,7 @@ func runMemoryShow(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	readRemoteonlyMarking(root, time.Now().UTC()).apply(notes)
 	for _, n := range notes {
 		if n.ID != args[0] {
 			continue
@@ -660,6 +699,10 @@ func runMemoryShow(cmd *cobra.Command, args []string) error {
 		}
 		if !n.Expires.IsZero() {
 			fmt.Fprintf(out, "expires:  %s\n", n.Expires.UTC().Format(time.DateOnly))
+		}
+		if n.Marker != "" {
+			fmt.Fprintf(out, "\n%s\n%s\n", n.Marker, n.Body)
+			return nil
 		}
 		fmt.Fprintf(out, "\n%s\n", n.Body)
 		return nil
@@ -792,6 +835,14 @@ func runMemoryPin(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("pin refused: note %s has no subject a session could read; give it a first line, then pin again", args[0])
 	}
 	now := time.Now().UTC()
+	// Measured as session start serves the block, remote-only markers included; n is a copy, so it
+	// is taken again from the marked notes.
+	readRemoteonlyMarking(root, now).apply(notes)
+	for _, m := range notes {
+		if m.ID == n.ID {
+			n = m
+		}
+	}
 	current := memory.Pins(notes, now)
 	// n is counted once, so pinning an already pinned note is never refused for its own bytes.
 	var with []memory.Note
@@ -1035,11 +1086,14 @@ func runMemoryStatus(cmd *cobra.Command, _ []string) error {
 	fmt.Fprintln(w, "AGENT\tACTIVE\tGRADUATED\tEXPIRED\tMALFORMED\tBYTES\tDUE\tFLAGGED")
 	total := 0
 	var pinLines strings.Builder
+	// The pinned figures must match what session start serves, so a pin a marker pushes out is reported.
+	marking := readRemoteonlyMarking(root, now)
 	for _, agent := range agents {
 		notes, err := memory.List(root, agent, memory.Filter{})
 		if err != nil {
 			return err
 		}
+		marking.apply(notes)
 		pinLines.WriteString(memoryStatusPinLines(agent, notes, now))
 		var active, graduated, expired, malformed, bytes, due, flagged int
 		for _, n := range notes {
@@ -1147,6 +1201,7 @@ func runMemoryCheck(cmd *cobra.Command, _ []string) (err error) {
 	// fixture by moving the clock instead of sleeping (slice.go:107-114).
 	b.Now = time.Now().UTC()
 	b.Formula = memoryScopeKey(wd)
+	readRemoteonlyMarking(root, b.Now).apply(notes)
 	served := memory.Slice(notes, b)
 	pins := memory.Pins(notes, b.Now)
 	rendered := 0

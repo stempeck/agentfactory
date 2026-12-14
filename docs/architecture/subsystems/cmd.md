@@ -26,7 +26,10 @@
 | `af step current` | `internal/cmd/step.go:92` | Emits single-line JSON with `state` ∈ {no_formula, blocked, all_complete, ready, error} for fidelity-gate Stop hook (jq-parsed; shape pinned by `TestStepCurrent_SchemaSnapshot`) |
 | `af fidelity [on|off]` | `internal/cmd/fidelity.go:35` | Toggles `<factoryRoot>/.fidelity-gate` file |
 | `af quality [on|off]` | `internal/cmd/quality.go:29` | Toggles `<factoryRoot>/.quality-gate` file |
+| `af remoteonly [on\|off\|status]`, hidden `af remoteonly guard` | `internal/cmd/remoteonly.go:227` | `on` and `off` toggle remote-only delivery and are refused in an agent session; `status` and `status --json` are open to anyone; `guard` is the MCP-only PreToolUse entry, and the Bash route lives in `af containment-check` |
 | (internal) `outputCommandPreflight` | `internal/cmd/preflight.go:187` | Scans current step description for referenced CLI commands, warns when any are missing from PATH; used inline by `outputFormulaContext` (`internal/cmd/prime.go:439`) |
+
+The remote-only state file `.remoteonly`, the toggle log `.remoteonly.log` and the events log `.remoteonly-events.log`, all under `<root>/.agentfactory/`, are owned by `internal/cmd` (`remoteonlyFile`, `remoteonlyLogFile`, `remoteonlyEventsFile`); `internal/config` has no path helper for them because they are not JSON configuration.
 
 ## Seams (what it touches)
 
