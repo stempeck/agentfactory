@@ -484,3 +484,22 @@ PHASE-6 VERDICT: PASS
 - Persisted in committed mode. #152 had already merged, so the ledger, report, log, publish checklist, Decision form,
   paste-vehicle removal and the CHANGELOG `## Unreleased` → `## v0.7.0 — 2026-12-14` heading go on a short
   `marketing/cycle-af-48b34859-state` branch off `main`, which is PR'd immediately.
+
+## STEP-21 — cleanup (2026-12-14)
+
+- The state PR from Phase 7 is #155 (https://github.com/stempeck/agentfactory/pull/155), from
+  `marketing/cycle-af-48b34859-state` off `main` `346c1df8`.
+- Manifest gate: `cycle-af-48b34859-screen-refusal.png` matched no artifact pattern. It is declared in the runbook's
+  `## Standing Assets` because the unpublished Medium draft on `main` embeds it, it is next cycle's top candidate, and it
+  is real output from a scratch factory that cannot cheaply be recaptured. This follows the af-a6b105d1 precedent and is
+  visible to the operator in #155. The rerun prints "MANIFEST: all files accounted for".
+- Paste vehicles: none left in `.marketing/`. The only other copy was inside the release build tree
+  `agents/marketing-cycle/release-v0.7.0/src/`, which is deleted.
+- The git-ignored agent-dir scratch is deleted: the release build tree (the assets are already on the release and
+  verified), the `af-head` scratch binary, the `make test` logs, the issue and PR body drafts, the GATE-4 watcher
+  script, and `fig-src/` (paste-check screenshot, figure sources). `md2paste.py` was saved verbatim to the memory vault
+  first, and the report and checklist now point there instead of the git-ignored path. `release-build.sh` and
+  `release-notes.sh` were already in the vault (2026-11-29 note).
+- Stash: the one entry, `stash@{0}` "wt-52363c-pr733-cruft-claudemd", belongs to another worktree's session (the stash
+  stack is shared), so it was left alone. The working-copy edit to `agents/marketing-cycle/CLAUDE.md` is the harness's
+  worktree path rewrite, not cycle work, and is left uncommitted.

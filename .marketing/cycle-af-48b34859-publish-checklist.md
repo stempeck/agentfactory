@@ -21,7 +21,7 @@ recorded SKIP below. The steps stay here in case you change your mind later. The
 - **Paste vehicle:** `.marketing/cycle-af-48b34859-paste.html`, with the figure
   `cycle-af-48b34859-screen-refusal.png` in the same folder. It is not refreshed this cycle: nothing is
   being published, and its only link is the repo. Phase 6 deletes it as regenerable scaffolding, and
-  `fig-src/md2paste.py` rebuilds it from the `.md` if you publish later.
+  `md2paste.py` (kept verbatim in the marketing-cycle memory vault) rebuilds it from the `.md` if you publish later.
 - Mechanics, if you publish later: open the vehicle in a browser, select everything BELOW the dashed
   line, copy it and paste it over the story BODY. Put the title and the italic subtitle in their own
   fields; the subtitle doubles as the Google meta description. Use the 5 runbook topics. Before you

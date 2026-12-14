@@ -49,7 +49,7 @@ with binaries six minutes after the merge.
   article or LinkedIn for this update, however we should proceed with the release." The draft
   `cycle-af-48b34859-medium.md` is on `main` and unpublished, with its real-output figure
   `cycle-af-48b34859-screen-refusal.png`. Its paste vehicle was removed in Phase 6, and
-  `fig-src/md2paste.py` can rebuild it.
+  `md2paste.py` (kept verbatim in the marketing-cycle memory vault) can rebuild it.
 - **LinkedIn:** SKIP. The approved plan on #151 was "Medium only", and the same mail confirms it. No
   short-form draft was written.
 - **CHANGELOG heading at the tag:** #152 merged before the `## Unreleased` → `## v0.7.0 — 2026-12-14`
