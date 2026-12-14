@@ -341,3 +341,46 @@ SELF-REVIEW VERDICT: PASS
 - CI on main: the `test` push run for the merge commit `346c1df8` is in progress (started 12:43:29Z). The scheduled run on
   `3a3cbe48` at 05:28Z passed, which means main's daily advisory-decay job, red since 2026-12-02, is green again now
   that #150 moved the pins. The release waits for the `346c1df8` run to pass.
+
+## SELF-VERIFY
+
+Contract: the Step 4 record (no `.designs/af-48b34859/design-doc.md`, so the contract is the approved runbook plus the
+bead af-48b34859 / PR #150 assignment). Checked point by point.
+
+- **Tier A: every STALE claim fixed, nothing unverified added: PASS.**
+  - S1 (README has no `af remoteonly`): fixed by README §5 "Deliver on branches instead of pull requests" and the
+    Command Reference line `af remoteonly on|off|status …`.
+  - S2 (CHANGELOG has no #150): fixed by the `## Unreleased` section with three subsections. The heading gets its
+    release date at the release stage (SELF-REVIEW carry-forward).
+  - S3 (mergepatrol undersold): the Formulas table Review row now says "a merge workflow that resolves merge
+    conflicts itself".
+  - Every added claim is in the GATE-3 record (verdict PASS). Nothing has been added to the diff since GATE-3
+    except the `.marketing/` records.
+- **Tier B: every draft operator-resolved, none self-approved: PASS, with one documented deviation.**
+  - Medium `cycle-af-48b34859-medium.md`: **SKIP**, from the operator's af mail af-f2832e91 (12:44:09Z). It came
+    43 s after #152 was merged at 12:43:26Z, and the operator relayed it into this session. No agent was asked to
+    write it, and I did not merge #152.
+  - LinkedIn: **SKIP** under the approved #151 plan ("Medium only"), confirmed in the same mail.
+  - Deviation: the operator gave the decision in af mail, not on the form. I wrote the keyword into the form,
+    quoted the mail verbatim with its provenance, and recorded "Transcribed by the agent". The operator's channel
+    is GitHub, and a #152 comment or review would have been the equivalent resolution. But the operator chose the
+    web console and backed it with the merge, so their stated decision wins. SKIP is the most conservative reading,
+    since it publishes nothing.
+- **Tier law: no external posts by the agent: PASS.**
+  - Everything the agent wrote went to the operator's own GitHub repo: issues #151 and #153, PR #152, and #151
+    comments 7685873226 and 7685996747. Plus #153 comment 7699310470. The comment `APPROVE` (7685862579) is the
+    operator's.
+  - Nothing was posted, scheduled or submitted to Medium, LinkedIn or any community, and per the mail nothing
+    will be this cycle.
+  - Caveat: `gh api user` is `stempeck`, so agent and operator writes share one login on GitHub. The attribution
+    above comes from the agent's own action records in this log, not from the login.
+- **Voice law: PASS.** No draft came back EDITED. The one mechanics change to the operator's own words (#149 quote,
+  "PR's" → "PRs") is listed in the draft's "Changes the agent made to YOUR text" block. The draft's single em dash
+  sits in the `[FIGURE: …]` placeholder note, which is not paste copy. No voice calibration source was added this
+  cycle.
+- **Branch → PR, only the operator merges, never push to `main`: PASS.** #152 was merged by `stempeck` with merge
+  commit `346c1df8`, committer "GitHub", which is a web merge. The agent only pushed `af/marketing-cycle-405f90`.
+- **Privacy mode: PASS.** The runbook mode is COMMITTED. `git check-ignore` leaves `.marketing/` tracked, and the
+  cycle artifacts show in `git diff --stat origin/main...HEAD` next to README/CHANGELOG.
+
+SELF-VERIFY VERDICT: PASS
