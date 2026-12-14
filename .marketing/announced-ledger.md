@@ -21,6 +21,8 @@ history but absent here are the untold backlog.
 | #143 flagship "a reviewed plan becomes a pull request": two new agents. **`rapid-soldesign-engineer`** (`af sling --agent rapid-soldesign-engineer "<plan PR URL>"`) runs every phase in order; for each one a fresh `design-phase-impl` writes the spec and a fresh `fable-implement` builds it. Each phase must pass `make build && make test`, progress is committed to the PR as `engineering-progress.md` so an interrupted run resumes, and the run finishes on green CI and mails `COMPLETE`/`BLOCKED`; `--var start_phase`, `--var impl_name`. **`design-phase-impl`** writes one phase per dispatch and re-reads every file it touches. Supporting beats: the console Sling form comes pre-filled, the `feature-workflow` dispatch chain, per-step cost in `af telemetry report` and the console Telemetry view, the Floor **Up** button. Two real figures: a pipeline diagram and a live Sling screen | Medium article "GitHub issues turned into autonomous solution design, plan, implementation, code review with fixes ready to merge" (operator's title; drafted as "I hand my agent factory a reviewed plan. It hands me back a pull request.") | 2026-11-29 | https://medium.com/@glennstempeck/my-factory-could-already-take-a-github-issue-all-the-way-to-a-reviewed-design-and-a-phased-aaa59c59175e |
 | Tier A docs refresh for #143: new README section "4. Hand the factory a reviewed plan, get back a pull request" (`rapid-soldesign-plan` → `rapid-soldesign-engineer`, or `design-phase-impl` + `fable-implement` one phase at a time; prerequisites: authenticated `gh`, working `make build`/`make test`, CI on pull requests), formula count 26→**28** (+`rapid-soldesign-engineer`, +`design-phase-impl`), the Floor **Up** button and session scrollback, telemetry as per-step timing, tokens and list-price dollars (turned on by `af install --agents` unless `--no-telemetry`), a pointer to prebuilt release binaries; CHANGELOG `## Unreleased` section for #143 | GitHub README/CHANGELOG (PR #145, merged to `main` `47a1df5e`) | 2026-11-29 | https://github.com/stempeck/agentfactory/pull/145 |
 | v0.6.0 release (#143): two new agents take a reviewed plan to a pull request (`rapid-soldesign-engineer`, `design-phase-impl`, the `feature-workflow` dispatch chain); every formula step reports what it cost (`af telemetry report`, the console Telemetry view, 13-month / 250 MiB retention); agent panes keep their history, and the Floor restarts stopped work (**Up**, `open_step_id`/`open_step_title` in `af agents list --json`); LiteLLM 1.111.0 / gh 2.106.0 pins (ADR-030) and on-demand advisory heals; prebuilt binaries (`af` + `webui`, linux amd64/arm64, `SHA256SUMS`). #145 merged before the heading rename, so the tagged CHANGELOG still heads these entries `## Unreleased`; the cycle's state PR dates it on `main` | GitHub release (Latest, tag → `47a1df5e`) | 2026-11-29 | https://github.com/stempeck/agentfactory/releases/tag/v0.6.0 |
+| Tier A docs refresh for #150: new README section "5. Deliver on branches instead of pull requests" (`af remoteonly on` / `off` / `status`; refused before the call runs whether via `gh` or an MCP tool, ADR-031; comments, reviews, edits, ready, merge, close and pushes to an existing pull request keep working; the fidelity gate, dispatch and `af done` follow the mode; `on`/`off` from a host shell only), the Command Reference line `af remoteonly on\|off\|status`, the Review formula row "a merge workflow that resolves merge conflicts itself", the `/github-issue` skill row "with key results you can measure"; CHANGELOG `## Unreleased` section for #150 | GitHub README/CHANGELOG (PR #152, merged to `main` `346c1df8`) | 2026-12-14 | https://github.com/stempeck/agentfactory/pull/152 |
+| v0.7.0 release (#150): one switch stops new pull requests factory-wide so agents deliver on branches (`af remoteonly`, ADR-031 guard); mergepatrol resolves true merge conflicts itself (keeps both sides, regenerates, runs your tests, lands with `--merge`); `github-issue` key results that measure outcomes; pins off known advisories (litellm 1.112.2, filelock 4.4.2, semver 3.1.3, Go 1.27.5, Node.js 22.24.0, meteorjson for orjson PYSEC-2026-4403 to 4406); prebuilt binaries (`af` + `webui`, linux amd64/arm64, `SHA256SUMS`). #152 merged before the heading rename, so the tagged CHANGELOG still heads these entries `## Unreleased`; the cycle's state PR dates it on `main` | GitHub release (Latest, tag → `346c1df8`) | 2026-12-14 | https://github.com/stempeck/agentfactory/releases/tag/v0.7.0 |
 
 *LinkedIn (short-form) was **SKIPPED** this cycle by operator decision (#108: "I'll post the next
 one to LinkedIn. Not this one."). The draft `cycle-af-c967c569-linkedin.md` stays ready with the
@@ -48,7 +50,35 @@ release and its CHANGELOG section are the only surfaces that told #135.*
 LinkedIn)"). No short-form draft was written and no LinkedIn row is claimed. The operator published Medium
 under his own title, with 4 topics of his choosing and no subtitle.*
 
-## Untold backlog (updated cycle af-b6091b1a)
+*Cycle af-48b34859 (2026-12-14): Medium **and** LinkedIn **SKIPPED** by operator decision (af mail
+af-f2832e91: "we will not be actually posting the Medium article or LinkedIn for this update, however we should
+proceed with the release"). LinkedIn was never drafted ("Medium only", #151). The Medium draft
+`cycle-af-48b34859-medium.md`, with its real refusal figure, is on `main` unpublished, so no social row is
+claimed. The README and the v0.7.0 release are the surfaces that told #150.*
+
+## Untold backlog (updated cycle af-48b34859)
+Now told (cycle af-48b34859), in the README (new section 5), the CHANGELOG and the v0.7.0 release notes only:
+`af remoteonly` head-on; mergepatrol's conflict resolution as one formula-table phrase plus a release-notes
+section; `github-issue` key results as one skill-table phrase; and the #150 pins. None of it has a social piece.
+
+Top 3 for next cycle (ranked):
+1. **Deliver on branches instead of pull requests** (`af remoteonly`, #150). The approved-shape Medium draft
+   `cycle-af-48b34859-medium.md` is on `main`, with a real-output figure (two refusals, two admits,
+   `af remoteonly status` counting them). The operator can post it whenever they come back to social;
+   re-verify its claims against the then-current `af` first.
+2. **The issue-to-merge chain, run for real** (carried #1 from af-b6091b1a). Tell `feature-workflow` with one
+   real run's result and its per-step cost. It still needs a real run and the dispatch labels.
+3. **The daily audit caught it, the pins moved** (#150; pairs with the carried "advisory findings become
+   healing pull requests", #135). It is demonstrable from real CI: twelve red scheduled runs from 2026-12-02,
+   then green on 2026-12-14 at `3a3cbe48`, including a fork swap (meteorjson) where no upstream fix exists.
+   It fits the security positioning (#125).
+
+Still untold (carried): **mergepatrol resolves merge conflicts itself**, to be told once a real resolution is on
+record; agents run on the context window they really get (#135); the dogfooding story told head-on; the durable
+memory vault ("recover AND remember"); a reference security-scanner integration for `fable-secure` (#128), to be
+told when it ships.
+
+## Prior backlog (cycle af-b6091b1a)
 Now told (cycle af-b6091b1a): #143's two new agents, `rapid-soldesign-engineer` and `design-phase-impl`,
 head-on in Medium, the README (new section 4) and the v0.6.0 release. Supporting beats got one paragraph
 each in the article, plus README and release notes: per-step cost (`af telemetry report`), the Floor **Up**

@@ -3,7 +3,7 @@
 Notable changes to agentfactory. The project began 2026-05-01; snapshot tags `V001`–`V012`
 mark pre-release checkpoints. `v0.1.0` is the first formal release.
 
-## Unreleased
+## v0.7.0 — 2026-12-14
 
 One switch stops new pull requests factory-wide so agents deliver on branches; mergepatrol
 resolves merge conflicts itself; and the gateway, Go and Node.js pins move off known advisories.
