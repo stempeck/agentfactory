@@ -384,3 +384,34 @@ bead af-48b34859 / PR #150 assignment). Checked point by point.
   cycle artifacts show in `git diff --stat origin/main...HEAD` next to README/CHANGELOG.
 
 SELF-VERIFY VERDICT: PASS
+
+## Step 17 — Deliver: Tier A PR merged, release cut
+
+- The Tier A PR is **#152** (https://github.com/stempeck/agentfactory/pull/152). It was opened at GATE-4, because the
+  runbook routes review to a PR, and that PR is the operator surface for both drafts and Tier A. No second PR was
+  opened: #152 already carried README + CHANGELOG + the cycle records.
+  - The operator `stempeck` merged it at 12:43:26Z as `346c1df8`.
+  - PR CI was green: unit, integration, web-unit, regen, advisory-decay, supply-chain-lint, toml-conformance.
+    license/cla is the CLA bot, not CI.
+  - `346c1df8^{tree}` == `d873786e^{tree}` == `74c1d37b`, so the PR-tested tree is exactly main. I tagged at
+    once without waiting for the post-merge push run (memory 2026-11-01 "tag at once").
+- Release recommendation + CI + main health posted on #152 (issuecomment-7699433561). The manager has the org record by
+  af mail.
+- Release decision: **YES** (operator mail af-f2832e91: "however we should proceed with the release").
+  - **v0.7.0** published at https://github.com/stempeck/agentfactory/releases/tag/v0.7.0, with `--target main`
+    after confirming `origin/main` == `346c1df8`. The tag resolves to `346c1df8`. It is Latest, not a draft or
+    prerelease.
+  - Title: "v0.7.0 — deliver on branches instead of pull requests, mergepatrol resolves merge conflicts, pins off
+    known advisories".
+  - Notes: the CHANGELOG `## Unreleased` section at `346c1df8` plus Downloads, produced by `release-notes.sh`.
+    Relative links (ADR-031, USING_LITELLM.md) are rewritten to `blob/v0.7.0/…`, because a relative link
+    resolves against `/releases/tag/` on GitHub and would 404. v0.5.0's notes carry one such broken link.
+  - Assets: `agentfactory_v0.7.0_linux_{amd64,arm64}.tar.gz` + `SHA256SUMS`, built deterministically by
+    `release-build.sh v0.7.0 346c1df8` with Go 1.27.5 (= the test.yml pin), `CGO_ENABLED=0`, `-trimpath`, no
+    `main.sourceRoot`.
+  - amd64 `e0a62454dde0ae596ba602153a8a4ddf42317194e66aa67f6417d9dc54d797ea`
+  - arm64 `7fb1412bc0f1eec7ce12f4216bb00a2ad228018f3fc4703757f8ab63a6fe6ed9`
+  - Verified from the published copy: `gh release download` → `sha256sum -c` OK for both, and the arm64 `af --version`
+    → `af version v0.7.0`.
+- Carry-forward: the CHANGELOG heading at the tag is still `## Unreleased`, and the notes say so. The close-out PR
+  dates it `## v0.7.0 — 2026-12-14` on main, as #148 did for v0.6.0.
