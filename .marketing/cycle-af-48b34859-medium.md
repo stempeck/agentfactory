@@ -80,7 +80,11 @@ Learn it, Live it, Share it!
         Nothing else in it changed: "turn-on", "ALL" and "Remote Branches" are yours as written. -->
 
 ## Operator Decision
-- Decision: ______
+- Decision: SKIP
   (READY to approve for publishing; EDITED — you changed the text, I re-check mechanics only;
    SKIP to drop this piece this cycle.)
-- Notes: ______
+- Notes: Transcribed by the agent from the operator's af mail af-f2832e91 (web console, 2026-12-14T12:44:09Z),
+  sent 43 s after stempeck merged PR #152 (2026-12-14T12:43:26Z, merge 346c1df8). Verbatim: "APPROVED - merged,
+  please proceed to release stage, we will not be actually posting the Medium article or LinkedIn for this
+  update, however we should proceed with the release." Not posting this cycle = SKIP. The text was not edited,
+  so there is no new voice calibration source.
