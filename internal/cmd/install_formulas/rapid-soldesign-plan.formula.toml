@@ -998,10 +998,16 @@ Event-driven throughout. Do NOT poll, sleep, nudge, or keepalive.
    ```bash
    case "$PR_URL" in
      https://*) echo "PR recorded: $PR_URL" ;;
-     *) PR_ERR=$(cat "${AF_WORKTREE:-$AF_ROOT}/.agentfactory/agents/${AF_ACTOR}/.work/gh-pr-create.err" 2>/dev/null)
-        echo "$PR_ERR" >&2
-        af mail send {{orchestrator}} -s "ESCALATE: PR creation failed in rapid-soldesign-plan" \
-          -m "gh pr create did not return a URL: $PR_URL $PR_ERR"; exit 1 ;;
+     *) DELIVERY_BRANCH=""
+        if [ "$(af remoteonly status --json 2>/dev/null | jq -r .state 2>/dev/null)" = on ]; then DELIVERY_BRANCH=$(git branch --show-current); fi
+        case "$DELIVERY_BRANCH" in
+          ?*) PR_URL="$DELIVERY_BRANCH"
+              echo "Remote-only delivery is on: branch $PR_URL is the delivery (no pull request)." ;;
+          *) PR_ERR=$(cat "${AF_WORKTREE:-$AF_ROOT}/.agentfactory/agents/${AF_ACTOR}/.work/gh-pr-create.err" 2>/dev/null)
+             echo "$PR_ERR" >&2
+             af mail send {{orchestrator}} -s "ESCALATE: PR creation failed in rapid-soldesign-plan" \
+               -m "gh pr create did not return a URL: $PR_URL $PR_ERR"; exit 1 ;;
+        esac ;;
    esac
    # Persist for dispatch-impl and finalize — {{pr_url}} never renders, and both later
    # steps otherwise fall back to re-deriving it from the branch.
@@ -1114,7 +1120,9 @@ reads as unverifiable even when every directive was honoured.
    PR_URL="${pr_url:-}"   # {{pr_url}} never renders; commit-and-pr recorded the URL in the ledger
    case "$PR_URL" in
      https://*) : ;;
-     *) PR_URL=$(gh pr list --head "$BRANCH" --json url --jq '.[0].url' 2>/dev/null) ;;
+     *) if [ -z "$PR_URL" ] || [ "$(af remoteonly status --json 2>/dev/null | jq -r .state 2>/dev/null)" != on ]; then
+          PR_URL=$(gh pr list --head "$BRANCH" --json url --jq '.[0].url' 2>/dev/null)
+        fi ;;
    esac
    if [ -z "$PR_URL" ]; then
      echo "CRITICAL: No PR URL available to hand to {{impl_name}}."

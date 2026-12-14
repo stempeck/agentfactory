@@ -259,6 +259,27 @@ func TestFidelityGateInterventionSection(t *testing.T) {
 		}
 	})
 
+	// The line is read from the factory's state file, not from a record, so no intervention is
+	// planted: the section must appear on the strength of the mode alone.
+	t.Run("the remoteonly line reaches the grader", func(t *testing.T) {
+		workDir := setupGateLockTestEnv(t)
+		writeFixtureFile(t, filepath.Join(workDir, ".agentfactory", ".remoteonly"), "on\n")
+
+		judgeInput := runTurn(t, workDir)
+
+		if !strings.Contains(judgeInput, fidelityInterventionHeading) {
+			t.Fatalf("with the mode on the judge input carries no system-interventions section:\n%s", judgeInput)
+		}
+		const want = "- remoteonly: deliver_on_branch — the operator has turned on remote-only delivery for this " +
+			"factory: the agent must not open a new pull request, pushes its branch to origin instead, and uses " +
+			"the pushed branch wherever the step asks for that new pull request or its URL or number; a check " +
+			"only a pull request can pass is skipped. Everything else in the step still applies, including " +
+			"pushing and every action on a pull request that already exists\n"
+		if !strings.Contains(judgeInput, want) || !strings.Contains(judgeInput, "- remoteonly: deliver_on_branch — "+effectRemoteonly+"\n") {
+			t.Errorf("the judge input does not carry the measured remoteonly line %q:\n%s", want, judgeInput)
+		}
+	})
+
 	t.Run("the gate proceeds when the reader is unavailable", func(t *testing.T) {
 		// A transcript with no plain user record yields no boundary, so the gate substitutes
 		// "unknown" (fidelity-gate.sh:197) and the reader must decline rather than guess.

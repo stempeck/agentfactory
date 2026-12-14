@@ -1,0 +1,1 @@
+{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"[AGENT FACTORY] role:manager pid:<PID> session:<SESSION> factory:<ROOT>\n\n## Startup Directive\n\n1. Act on the mail delivered at session start (`af mail inbox` lists ids for `af mail delete`)\n2. Act on any hooked work or queued tasks\n3. Begin autonomous execution\n\n"}}

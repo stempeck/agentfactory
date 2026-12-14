@@ -44,6 +44,7 @@ anchored to file:line or commit SHA.
 | [028](ADR-028-starter-configs-derive-from-source-clone.md) | Starter configs derive from the bootstrapping source clone; af ships no copy of them | Proposed | Extends ADR-020; `internal/cmd/seed_configs.go`; issue #654, PR #655 |
 | [029](ADR-029-prediction-and-observation-the-record-is-memory-not-an-authority.md) | Prediction and observation; the record is memory, not an authority | Proposed | `internal/config/models.go`, `internal/cmd/window_facts.go`, `internal/cmd/window_gate.go`, `internal/cmd/window_detector.go`, `internal/memory/pinned.go`, `internal/cmd/memory_injected.go` |
 | [030](ADR-030-pins-move-to-the-lowest-advisory-free-version-and-hold-while-they-meet-the-bar.md) | A pin moves to the lowest compatible version with no known advisories, and holds while no advisory can affect agentfactory; a standalone tool moves to its newest release with no known advisory | Accepted | Extends ADR-026 and ADR-027; written against `411c5577` |
+| [031](ADR-031-remoteonly-guard.md) | While remote-only delivery is on, a PreToolUse guard refuses a tool call that would open a new pull request, and nothing else; it fails open with a record | Accepted | Amends ADR-007; `internal/cmd/remoteonly_guard.go`, `internal/cmd/containment.go`, `internal/cmd/remoteonly_classify.go` |
 
 ---
 

@@ -233,6 +233,15 @@ func TestUsingLitellmDocContract(t *testing.T) {
 				"USING_LITELLM.md says %q", qsMatch[1], docMatch[1])
 		}
 	})
+
+	t.Run("the orjson redirect is stated exactly while the gateway lock installs it", func(t *testing.T) {
+		_, installed := readInstallLocks(t)[installLocks[1]]["meteorjson-orjson"]
+		if stated := strings.Contains(content, "meteorjson-orjson"); stated != installed {
+			t.Errorf("USING_LITELLM.md names meteorjson-orjson: %v, but %s pins it: %v; its startup hook makes "+
+				"`import orjson` load meteorjson in every Python that uses the same site-packages, so the doc "+
+				"says so exactly while the lock installs it", stated, installLocks[1], installed)
+		}
+	})
 }
 
 // t17LitellmBullet returns one top-level list item, from its opening line through the line before

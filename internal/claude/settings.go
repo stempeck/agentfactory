@@ -54,3 +54,7 @@ func EnsureSettings(workDir string, roleType RoleType) error {
 	settingsPath := filepath.Join(claudeDir, "settings.json")
 	return os.WriteFile(settingsPath, data, 0644)
 }
+
+// RemoteonlyGuardCommand is the PreToolUse hook command both templates register. It carries the same
+// PATH prefix as every other hook command so `af` resolves inside a hook's minimal env.
+const RemoteonlyGuardCommand = "export PATH=\"$HOME/go/bin:$HOME/.local/bin:$HOME/bin:$PATH\" && af remoteonly guard"

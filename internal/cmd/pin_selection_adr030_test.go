@@ -13,7 +13,7 @@ import (
 // adr030Selected are the pins whose version ADR-030's rule selected and the resolver would not reach on
 // its own: seeded `make lock` resolves an unpinned or floored package to its newest compatible release.
 // It is a lower bound; adr030Names adds every lock-input line whose comment cites ADR-030.
-var adr030Selected = []string{"litellm", "idna", "httpx2", "httpcore2", "simpleeval", "mcp"}
+var adr030Selected = []string{"litellm", "idna", "httpx2", "httpcore2", "simpleeval", "mcp", "semver", "sqlalchemy", "mako", "protobuf", "filelock"}
 
 var lockInputs = []string{"py/requirements.in", "py/litellm-requirements.in"}
 
@@ -108,7 +108,8 @@ func readLockInputs(t *testing.T) map[string]string {
 
 // TestKR3LockInputsPinTheADR030Selection pins the selection, not its correctness: whether each version is
 // still the lowest with no known advisory is a fact about OSV, BerriAI and PyPI on the day, which the
-// advisory-decay job measures and an offline test cannot.
+// advisory-decay job measures and an offline test cannot. A selection can also rest on an advisory source
+// the job does not audit.
 func TestKR3LockInputsPinTheADR030Selection(t *testing.T) {
 	t.Run("the shipped inputs and locks", func(t *testing.T) {
 		inputs := readLockInputs(t)

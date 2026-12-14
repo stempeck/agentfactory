@@ -79,6 +79,9 @@ type Note struct {
 	Standing bool
 	// Body is the Markdown text after the frontmatter, preserved verbatim.
 	Body string
+	// Marker is a serve-time line printed above the entry. It is computed per read from factory
+	// state and is never encoded or parsed, so it cannot persist into the vault.
+	Marker string
 	// Malformed reports that the frontmatter failed the restricted dialect. Such a note is
 	// served body-only to status so an operator can find and fix it, and is never served to
 	// injection. It is a value, not an error: the parse happens on a hook path.

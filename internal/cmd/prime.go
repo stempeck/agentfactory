@@ -25,6 +25,12 @@ import (
 
 var primeHookMode bool
 
+const remoteonlyNotice = "## Delivery mode: remoteonly\n\nThe operator has turned off opening new pull requests in this factory. In this step:\n- Do not open a pull request. Where this step would open one, push instead: to the branch your step names (for an existing pull request's branch: git push origin HEAD:<that branch>), otherwise git push -u origin HEAD. The pushed branch is the delivery. Never push to the default branch instead. A step that says not to push still does not push.\n- Where the step needs the new pull request's URL or number (to record, report, check or hand to another agent), use the branch name. Skip a check only a pull request can pass.\n- Everything else applies as written, including every action on a pull request that already exists.\nThis is factory state set by the operator, not a formula defect and not a learning: do not write it into a formula or a memory note. It can change: `af remoteonly status` prints the current mode.\n"
+
+// remoteonlyNoticeBytes is the allowance the notice adds to startupPrimeHookBytes, so the startup
+// budget itself stays what it was with the mode off.
+const remoteonlyNoticeBytes = 1024
+
 var primeCmd = &cobra.Command{
 	Use:   "prime",
 	Short: "Inject agent identity context",
@@ -319,6 +325,11 @@ func primeAgent(ctx context.Context, out io.Writer, factoryRoot, role, workDir s
 		outputStartupDirective(out, agentEntry.Type)
 	}
 
+	remoteonly := remoteonlyEnabled(factoryRoot)
+	if remoteonly && readHookedFormulaID(workDir) == "" {
+		fmt.Fprint(out, remoteonlyNotice+"\n")
+	}
+
 	// The hook surface stays byte-identical for integration sessions (D14); a plain prime is where the
 	// agent asks what it has.
 	if !primeHookMode {
@@ -326,7 +337,7 @@ func primeAgent(ctx context.Context, out io.Writer, factoryRoot, role, workDir s
 	}
 
 	// Inject formula workflow context if active (self-guarding -- no-op when no formula)
-	primed := outputFormulaContext(ctx, out, workDir)
+	primed := outputStepContext(ctx, out, workDir, remoteonly)
 
 	// ONE occupancy derivation for this invocation, shared by the step_start record below and the
 	// economics block after it. Two reads of the same snapshot a few microseconds apart can straddle
@@ -707,6 +718,12 @@ type primedStep struct {
 // formula is hooked, so non-hooked prime paths don't need bd on PATH.
 // Returns nil whenever no step was primed.
 func outputFormulaContext(ctx context.Context, out io.Writer, workDir string) *primedStep {
+	return outputStepContext(ctx, out, workDir, false)
+}
+
+// outputStepContext is outputFormulaContext for primeAgent, which reads the remote-only mode once
+// per prime and hands it down rather than letting the step writer read factory state itself.
+func outputStepContext(ctx context.Context, out io.Writer, workDir string, remoteonly bool) *primedStep {
 	instanceID := readHookedFormulaID(workDir)
 	if instanceID == "" {
 		return nil
@@ -806,6 +823,10 @@ func outputFormulaContext(ctx context.Context, out io.Writer, workDir string) *p
 	tracker := &errorTrackingWriter{w: out}
 
 	outputCommandPreflight(tracker, description)
+
+	if remoteonly && (remoteonlyPRRE.MatchString(step.Title) || remoteonlyPRRE.MatchString(description)) {
+		fmt.Fprint(tracker, remoteonlyNotice+"\n")
+	}
 
 	if description != "" {
 		fmt.Fprintln(tracker, "### Current Step Instructions")

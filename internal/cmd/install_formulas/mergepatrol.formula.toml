@@ -251,9 +251,10 @@ If branch doesn't exist for a queued item:
 - Notify the sender that the branch is gone (if mail-sourced)
 - Remove from processing queue
 
-**Already-escalated conflict**: a true conflict leaves the PR open with its label and MERGE_READY
-mail in place, so both sources rediscover it every cycle, and re-running process-branch against an
-unmoved head only re-derives the same conflict and files a duplicate bead. Resolving it requires a
+**Already-escalated conflict**: a true conflict that process-branch escalated instead of resolving
+leaves the PR open with its label and MERGE_READY mail in place, so both sources rediscover it
+every cycle, and re-running process-branch against an unmoved head only re-derives the same
+escalation and files a duplicate bead. Resolving it requires a
 push, which moves the head, so for each remaining item check for an open conflict bead recorded
 against the current head:
 ```bash
@@ -274,6 +275,14 @@ needs = ["queue-scan"]
 description = """
 Pick next branch from queue. Attempt mechanical rebase on current main.
 
+**Where each command runs.** Your shell starts in this agent's directory, not at the repository
+root, and `af` must run from here. Repository commands must not: `git diff --name-only` prints
+root-relative paths, and handed back from this directory `git grep` and `git log -- <path>` match
+nothing and print nothing, so a check that must print nothing passes with conflict markers still in
+the file. Write every pathspec that names a repository file root-anchored, as `':/<path>'`, and run
+every build, lock or test command from the root, as `(cd "$(git rev-parse --show-toplevel)" && <command>)`.
+`CLAUDE.md` and `.claude/settings.json` below are the exception: they are this directory's own files.
+
 **Step 1: Capture the tested head, then checkout and attempt rebase**
 
 Capture the PR head SHA you are about to test BEFORE `temp` diverges from it. merge-push binds the
@@ -293,18 +302,27 @@ the branch was deleted from origin, and the stale tracking ref survives, so ever
 silently proceed against a head that no longer exists. Treat it as handle-failures does a
 branch-caused failure: file a bead naming the PR and the fetch error, and skip this branch.
 
-Set aside your rendered identity file before touching `temp`. Provisioning rewrites this agent's
-`CLAUDE.md` for the worktree, so it sits in the tree as an unstaged change and `git rebase` refuses
-to run on a dirty tree. Park it in the worktree's own git dir — never the shared stash stack —
-and burn-or-loop puts it back. The guard makes a re-entry a no-op, so the parked copy is never
-overwritten by the reverted one:
+Set aside your two provisioned files before touching `temp`. Provisioning rewrites this agent's
+`CLAUDE.md` for the worktree, and re-renders `.claude/settings.json` from the installed `af`
+binary's template, which differs from the committed copy whenever that binary is out of step with
+the checkout. Either can therefore sit in the tree as an unstaged change, and `git rebase` refuses
+to run on a dirty tree. Both are this agent's own provisioning output, not someone else's work, so
+park each in the worktree's own git dir — never the shared stash stack — and burn-or-loop puts
+them back. The guards make a re-entry a no-op, so a parked copy is never overwritten by the
+reverted one:
 ```bash
 IDENTITY_BAK="$(git rev-parse --git-dir)/mergepatrol-identity.bak"
+SETTINGS_BAK="$(git rev-parse --git-dir)/mergepatrol-settings.bak"
 git diff --quiet -- CLAUDE.md || { cp CLAUDE.md "$IDENTITY_BAK" && git checkout -- CLAUDE.md; }
+git diff --quiet -- .claude/settings.json || { cp .claude/settings.json "$SETTINGS_BAK" && git checkout -- .claude/settings.json; }
 git status --porcelain --untracked-files=no
 ```
 If that last command prints anything, the tree holds a change that is not yours to discard: treat it
-as the fetch failure above — file a bead naming the files, and skip this branch.
+as the fetch failure above — file a bead naming the files, and skip this branch. Never widen the
+parking above to make this check pass; only the two provisioned files are yours to set aside.
+If `$SETTINGS_BAK` exists, name it in the cycle summary. A settings render that differs from the
+committed copy means the installed `af` is out of step with the checkout (for example, a missing
+hook entry), and only the operator can fix that, by reinstalling `af`.
 ```bash
 git fetch origin <agent-branch>
 TESTED_HEAD_OID=$(git rev-parse origin/<agent-branch>)
@@ -322,24 +340,33 @@ that moved after you tested it.
 **Re-entering this step**: if handle-failures pushes a fix to the PR head branch, or merge-push
 aborts on a head mismatch, re-run this step **in place** from Step 1 — including Steps 2 and 3, so
 a rebase that now conflicts is still routed to the conflict-fallback rather than left half-done —
-and then re-run `go test ./...` before continuing. That is a re-execution, not a DAG jump —
+and then re-run the test suite the way run-tests runs it before continuing. That is a re-execution, not a DAG jump —
 `af done` only ever advances, so do NOT try to move the formula cursor backwards.
 
 **Step 2: Check rebase result**
 
 The rebase exits with:
-- Exit code 0: Success - proceed to run-tests
+- Exit code 0: Success - proceed to run-tests, unless the merge-commit check below prints non-zero
 - Exit code 1 (conflicts): Conflict detected - proceed to Step 3
+
+A rebase drops merge commits. A branch that carries one (Step 3's conflict resolution leaves one)
+holds part of its content in that commit, so a rebased `temp` that looks clean is not what the
+branch contains. Check before trusting exit code 0:
+```bash
+git rev-list --merges --count origin/{{default_branch}}..origin/<agent-branch>
+```
+If it prints anything but `0`, do not take the rebase path: go to Step 3 sub-step 2 and build
+`temp` by merge, so the PR lands with `--merge`.
 
 To detect conflict state after rebase fails:
 ```bash
 # Check if we're in a conflicted rebase state
-ls .git/rebase-merge 2>/dev/null && echo "CONFLICT_STATE"
+ls "$(git rev-parse --git-dir)/rebase-merge" >/dev/null 2>&1 && echo "CONFLICT_STATE"
 ```
 
 **Step 3: Handle conflicts (if any)**
 
-If rebase SUCCEEDED (exit code 0):
+If rebase SUCCEEDED (exit code 0) and Step 2's merge-commit check printed `0`:
 - Skip to run-tests step (continue normal merge flow)
 
 If rebase FAILED with conflicts:
@@ -367,8 +394,23 @@ work as a merge commit and is still a fast-forward from it, so merge-push's coun
 `gh pr merge <pr-url> --merge` applies — the server-side twin of the merge commit you just built
 and are about to test. Proceed to run-tests — the PR is mergeable.
 
-4. **If the merge ALSO conflicted** (unmerged files present): this is a TRUE conflict
-requiring human resolution.
+4. **If the merge ALSO conflicted** (unmerged files present): this is a TRUE conflict, and
+resolving it is this patrol's job. A task filed for someone else is not a resolution: it has no
+worker, the PR stays open and conflicting, and nothing merges. Escalate (4h) only on the four
+conditions listed there.
+
+The rule for every resolution, from the operator:
+
+> Always prefer upstream main (theirs) when performing a merge that involves a merge conflict, and
+> carefully, surgically, tactfully merge the upstream (theirs) into our PR branch (ours) while
+> integrating the PR branch code (ours) back into the upstream (theirs) carefully to respect the
+> newly introduced code and its intent (which you may need to read from the PR content itself to
+> understand the intent) while respecting the upstream changes. Once you have successfully merged
+> theirs into ours and believe you're done, push back to the branch and wait for CI to go green on
+> all tests before completing the merge.
+
+Upstream main is `origin/{{default_branch}}`. In the merge of 4c it is `theirs` and the PR branch
+is `ours`.
 
    a. **Restore a clean state** (do NOT leave repo conflicted; remove the throwaway temp):
 ```bash
@@ -377,15 +419,153 @@ git checkout --detach origin/{{default_branch}}   # step off temp so it can be d
 git branch -D temp
 ```
 
-   b. **Record conflict metadata**:
+   b. **Read what each side set out to do**, before editing anything. The PR's intent is in its
+   title, body and diff. Upstream's is in the commits that touched the files sub-step 2 listed:
 ```bash
-MAIN_SHA=$(git rev-parse origin/{{default_branch}})
-BRANCH_SHA=$(git rev-parse origin/<agent-branch>)
+gh pr view <pr-url> --json title,body -q '.title, .body'
+gh pr diff <pr-url>
+git log --oneline origin/<agent-branch>..origin/{{default_branch}} -- ':/<each conflicted file>'
 ```
 
-   c. **Create conflict-resolution task**:
-Substitute the literal SHAs from 4b: its shell variables do not survive into a new invocation, and
-queue-scan matches on the `Branch SHA:` line, so an empty one defeats its rediscovery check.
+   c. **Merge upstream into the PR branch**, on a work branch cut from the PR head:
+```bash
+git checkout -B fixwork origin/<agent-branch>
+git merge --no-ff --no-edit origin/{{default_branch}}
+git diff --name-only --diff-filter=U
+```
+
+   d. **Resolve each conflicted file by hand**:
+   - Take upstream's side of the hunk as the starting text, then put the PR's change back on top
+     of it, written against upstream's new shape.
+   - Where both sides add separate things in the same place (list entries, table rows, test
+     cases, imports), keep both, upstream's first.
+   - Where both cannot stand as written, upstream's text stays and the PR's change is rewritten
+     to reach its intent against it.
+   - Never settle a whole file or the whole merge for one side (`git checkout --ours` or
+     `--theirs`, `-X ours`, `-X theirs`): that throws away the other side's work.
+   - A generated file (a lock, a rendered output, anything the repository builds from other
+     files) is never hand-merged. Resolve its inputs, then regenerate it with the repository's
+     own command, run from the repository root. Do the same for a generated file that merged
+     without conflict when both sides changed its inputs.
+   - Change nothing else. No refactor and no unrelated fix rides a resolution.
+
+   e. **Prove the merge is complete, then commit and push**. Stage each file you resolved or
+   regenerated by name. The second and third commands must print nothing (no unmerged file, no
+   leftover conflict marker) and the tests must pass on the merged tree. Run the suite the way
+   run-tests does: the repository's own test target, in the foreground with a 10-minute command
+   timeout, its result read in the same turn:
+```bash
+git add -- ':/<each resolved or regenerated file>'
+git diff --name-only --diff-filter=U
+git grep -nE '^(<<<<<<< |>>>>>>> )' -- ':/<each resolved file>'
+(cd "$(git rev-parse --show-toplevel)" && make test; echo "TEST_RC=$?")
+```
+   A test failure the resolution caused is fixed here, in the files you resolved, before anything
+   is pushed. One that also fails on the unmerged PR head, or on `origin/{{default_branch}}`
+   alone, is not the resolution's: note it and go on, and handle-failures classifies it after
+   run-tests. A failure that reports the host instead of the code is not a result yet: run-tests
+   says how to re-run it. Only when that block is clean:
+```bash
+git commit -m "merge: {{default_branch}} into <agent-branch>, resolving conflicts in <files>"
+git push origin HEAD:<agent-branch>
+git rev-parse HEAD
+```
+   If a repository hook refuses the commit, that is condition 4 of 4h. Never pass `--no-verify`
+   and never alter your environment to get past it: the hook is the repository's rule, and a
+   merge that carries upstream's change to a file the hook guards looks to it like your change.
+
+   A plain push, never a forced one: `fixwork` is the PR head plus one merge commit. A rejected
+   push means the branch moved: re-enter this step in place from Step 1. Its fetch reads the head
+   that moved (`origin/<agent-branch>` is a local tracking ref, and a rejected push leaves it
+   where it was), and Steps 2 and 3 route whatever the new head needs. Write the printed SHA down.
+
+   f. **Say what you did, on the PR**, so the author and the operator can check the resolution:
+```bash
+gh pr comment <pr-url> --body "mergepatrol merged {{default_branch}} into this branch to resolve a merge conflict.
+<one line per conflicted file: what upstream changed, what this PR changed, how the two were combined>
+<each generated file regenerated, and the command used>"
+```
+
+   g. **Wait for CI to go green on the pushed head.** Which checks count: a check that is also
+   failing on the current head of `{{default_branch}}` does not block, because this PR did not
+   turn it red and cannot turn it green. A check that fails here and passes there does block. The
+   block applies that rule itself: it reads the checks failing on `{{default_branch}}` once, and
+   leaves those names out of the verdict. Run it with a 10-minute command timeout. It reads the
+   PR's checks every 30 seconds and ends on `fail`, on `pass` read twice in a row (one passing
+   check can register before the others exist), or after about 8 minutes:
+```bash
+PUSHED=<the SHA 4e printed>
+BASE_RED=$( { gh api "repos/{owner}/{repo}/commits/{{default_branch}}/check-runs?per_page=100" -q '[.check_runs[] | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out") | .name]'; gh api "repos/{owner}/{repo}/commits/{{default_branch}}/status" -q '[.statuses[] | select(.state == "failure" or .state == "error") | .context]'; } | jq -s 'add // [] | unique' )
+BASE_RED="${BASE_RED:-[]}"
+STATE=none; LAST=none
+for i in $(seq 1 17); do
+  HEAD_NOW=$(gh pr view <pr-url> --json headRefOid -q .headRefOid)
+  CHECKS=$(gh pr checks <pr-url> --json name,bucket 2>/dev/null)
+  CHECKS="${CHECKS:-[]}"
+  STATE=$(echo "$CHECKS" | jq -r --argjson base "$BASE_RED" 'if length == 0 then "none" else [.[] | select(.name as $n | any($base[]; . == $n) | not) | .bucket] | if any(. == "fail" or . == "cancel") then "fail" elif any(. == "pending") then "pending" else "pass" end end')
+  STATE="${STATE:-none}"
+  [ "$HEAD_NOW" = "$PUSHED" ] || STATE=head-moved
+  echo "$(date -u +%H:%M:%SZ) head=$HEAD_NOW checks=$STATE"
+  if [ "$STATE" = fail ] || [ "$STATE" = head-moved ]; then break; fi
+  if [ "$STATE" = pass ] && [ "$LAST" = pass ]; then break; fi
+  LAST="$STATE"
+  sleep 30
+done
+echo "CI_STATE=$STATE"
+echo "ALSO_RED_ON_BASE=$(echo "$CHECKS" | jq -r --argjson base "$BASE_RED" '[.[] | select(.bucket == "fail" or .bucket == "cancel") | .name | select(. as $n | any($base[]; . == $n))] | unique | join(", ")')"
+```
+   - `pending`, or `pass` on the last read only: run the block again.
+   - `none`: run it again. Still `none` ten minutes after the push means the repository runs no
+     checks on this PR: record that, then go on exactly as for `pass`, through the rebuild block
+     below. run-tests is then the only test evidence.
+   - `head-moved`: someone else pushed to the branch. Re-enter this step in place from Step 1,
+     whose fetch reads the new head.
+   - `fail`: a check that passes on `{{default_branch}}` failed here. List the checks with
+     `gh pr checks <pr-url>` and read the failing one's log. If the PR branch can fix it, land the
+     fix on the PR head the way handle-failures' "WHERE A FIX YOU AUTHOR MUST LAND" does, then run
+     this block against the new head. If it cannot, that is condition 2 of 4h, not a reason to
+     merge.
+   - `pass`: every check that passes on `{{default_branch}}` passes here. If `ALSO_RED_ON_BASE`
+     names any check, say so on the PR before going on, and name them in the cycle summary:
+```bash
+gh pr comment <pr-url> --body "mergepatrol is merging this PR with these checks red: <the ALSO_RED_ON_BASE names>. Each is also failing on {{default_branch}}, so this PR did not cause it."
+```
+     After `pass`, or `none` for ten minutes, rebuild `temp` from what you pushed and re-capture
+     the tested head. Without this block merge-push has no `temp` to guard and holds the head
+     from before your push. It replaces Step 1 for this PR, because a rebase would drop the merge
+     commit that holds the resolution:
+```bash
+git fetch origin <agent-branch> {{default_branch}}
+TESTED_HEAD_OID=$(git rev-parse origin/<agent-branch>)
+echo "TESTED_HEAD_OID=$TESTED_HEAD_OID"
+git checkout -B temp origin/{{default_branch}}
+git merge --no-ff --no-edit origin/<agent-branch>
+git branch -D fixwork
+```
+     The echoed SHA must equal the one 4e printed; if it does not, the branch moved, so re-enter
+     this step in place from Step 1. If this merge conflicts, `{{default_branch}}` moved while CI
+     ran: run `git merge --abort` and re-enter this step in place from Step 1. Otherwise record
+     the path as conflict-resolved (merge-push lands it with `--merge`) and proceed to run-tests.
+
+   At most three push attempts to one PR branch per cycle: resolution merges and fixes together,
+   counting a push that was rejected. Every re-entry above leads to another attempt, so this cap
+   is what ends the loop. A fourth attempt is condition 2 of 4h.
+
+   h. **Escalate, only when the resolution cannot be finished.** The four conditions:
+   1. The two changes cannot both stand in purpose: upstream removed or replaced what the PR
+      builds on, so keeping the PR's intent would mean undoing upstream's. That is a product
+      decision, not a merge.
+   2. After three push attempts the PR is still not ready to merge: a check that passes on
+      `{{default_branch}}` is still red here, or the branch or `{{default_branch}}` keeps moving
+      under you. Also when such a check cannot be turned green from the PR branch at all.
+   3. CI has not finished two hours after the push.
+   4. A repository hook refuses the resolution commit.
+
+   Step off any work branch first (`git merge --abort` if a merge is open, then
+   `git checkout --detach origin/{{default_branch}}`). Then file the task, tell the manager and
+   say so on the PR. Substitute literal SHAs, read after a fresh `git fetch origin <agent-branch>`:
+   shell variables do not survive into a new invocation, and queue-scan matches on the
+   `Branch SHA:` line, so an empty one defeats its rediscovery check.
 ```bash
 af bead create --type task --priority 1 \
   --title "Resolve merge conflicts: <original-issue-title>" \
@@ -394,50 +574,70 @@ af bead create --type task --priority 1 \
 Original PR: <pr-url>
 Branch: <agent-branch>
 Original Issue: <issue-id>
-Conflict with main at: ${MAIN_SHA}
-Branch SHA: ${BRANCH_SHA}
+Conflict with main at: <SHA of origin/{{default_branch}}>
+Branch SHA: <SHA of origin/<agent-branch>>
+
+## Why mergepatrol did not finish the resolution
+<which of the four conditions, with the evidence: the files and both intents, the red checks, or the hook's output>
 
 ## Instructions
-1. Clone/checkout the branch
-2. Rebase on current main: git rebase origin/{{default_branch}}
-3. Resolve conflicts
-4. Force push: git push -f origin <branch>
-5. Close this task when done
+1. Decide what the PR should do against current {{default_branch}}
+2. Push that to <agent-branch>
+3. Close this task when done
 
-The PR will be re-queued for processing after conflicts are resolved."
+The PR will be re-queued for processing after the branch moves or this task is closed."
+af mail send manager -s "ESCALATION: mergepatrol could not resolve the conflict on <pr-url>" -m "PR: <pr-url>
+Branch: <agent-branch>
+Reason: <which of the four conditions, in one sentence>
+Task: <bead id>
+The PR is open and its branch is intact. Nothing was merged."
+gh pr comment <pr-url> --body "mergepatrol could not finish resolving this PR's conflict with {{default_branch}}: <reason>. It was not merged. Task <bead id> records the details."
 ```
-
-   d. **Skip this PR** (do NOT delete branch):
-- Leave branch intact for conflict resolution
-- Leave PR open (will be re-processed after resolution)
-- Continue to loop-check. This linear DAG has no jump: close each intervening step
-  with an explicit skip reason until `af prime` reports `Step: Check for more work`:
+   Then skip this PR (do NOT delete the branch). This linear DAG has no jump: close each
+   intervening step with an explicit skip reason until `af prime` reports
+   `Step: Check for more work`:
 ```bash
 # Three closes: run-tests, handle-failures, merge-push. Repeat until loop-check.
-af done --skip "True conflict: resolution task filed, branch preserved."
+af done --skip "True conflict not resolved: task filed, manager mailed, branch preserved."
 af prime
 ```
   Use `--skip` with a reason every time; NEVER a bare `af done` (it falsely logs work).
 
 **CRITICAL**: Never delete a branch that has conflicts. The branch contains
 the original work and must be preserved for conflict resolution.
-A rebase conflict alone is NOT a true conflict — only skip after the MERGE check in
+A rebase conflict alone is NOT a true conflict — only resolve after the MERGE check in
 sub-step 2 also fails.
 
-Track: `TESTED_HEAD_OID`, rebase result (success/conflict) and which path was taken (clean rebase
-vs conflict-fallback — merge-push needs it to pick `--rebase` or `--merge`), conflict task ID if
-created."""
+Track: `TESTED_HEAD_OID`, rebase result (success/conflict) and which path was taken (clean rebase,
+conflict-fallback or conflict-resolved — merge-push needs it to pick `--rebase` or `--merge`), for
+a resolved conflict the files and how each was resolved, the pushed SHA, the CI result and any
+`ALSO_RED_ON_BASE` checks, the conflict task ID if one was filed, and whether `.claude/settings.json` was parked
+(generate-summary reports it)."""
 
 [[steps]]
 id = "run-tests"
 title = "Run test suite"
 needs = ["process-branch"]
 description = """
-Run the test suite.
+Run the test suite from the repository root, the way the repository's own test target runs it.
+Your shell starts in this agent's directory, where `./...` matches no package. Read that target's
+`test` recipe BEFORE the first run, not after a failure: an environment it sets up (for example a
+`TMPDIR` on a larger disk) exists because a bare run false-fails without it, so a bare run first
+only buys a second full run. Use the target when the root has one, and `go test ./...` only when
+it has none:
 
 ```bash
-go test ./...
+(cd "$(git rev-parse --show-toplevel)" && make test; echo "TEST_RC=$?")
 ```
+
+Run it in the foreground with a 10-minute command timeout and read `TEST_RC` in the same turn.
+Never background the suite and end your turn to wait for it: the step then sits open with nothing
+driving it until someone nudges the patrol.
+
+A failure that reports the host instead of the code, for example no free space in a temp directory,
+is not a test result yet. Re-run the suite with that resource somewhere it fits (for example
+`TMPDIR` and `GOTMPDIR` on a larger disk) and record both runs: handle-failures classifies only
+what still fails there.
 
 Track results: pass count, fail count, specific failures."""
 
@@ -538,8 +738,8 @@ testing and bind the merge to commits nobody ran tests against.
 below is a placeholder you substitute exactly like `<pr-url>`, and it has exactly two legal values.
 If process-branch rebased cleanly, the happy path is
 `gh pr merge <pr-url> --rebase --match-head-commit "$TESTED_HEAD_OID"`, so substitute `--rebase`.
-If process-branch took the conflict-fallback (sub-step 3, where `temp` is `{{default_branch}}` plus
-a true merge commit), the landing is
+If process-branch built `temp` by merge — the conflict-fallback (sub-step 3) or a conflict it
+resolved (sub-step 4), where `temp` is `{{default_branch}}` plus a true merge commit — the landing is
 `gh pr merge <pr-url> --merge --match-head-commit "$TESTED_HEAD_OID"`, so substitute `--merge`.
 Neither form is ever run without the head binding. process-branch tracked which path it took; if you
 cannot establish which, re-run process-branch rather than guessing. Never run both — the second
@@ -706,14 +906,15 @@ More branches to process?
 
 **Entry paths:**
 - Normal: After successful merge-push
-- Conflict-skip: After process-branch created conflict-resolution task
+- Conflict-skip: After process-branch escalated a conflict it could not resolve
 
 If yes: Return to process-branch with next branch.
 If no: Continue to generate-summary.
 
 **Track for this cycle:**
 - branches_merged: count and names of successfully merged branches
-- branches_conflict: count and names of branches skipped due to conflicts
+- conflicts_resolved: count and names of branches whose conflict the patrol resolved and merged
+- branches_conflict: count and names of branches skipped because a conflict could not be resolved
 - conflict_tasks: IDs of conflict-resolution tasks created
 
 This tracking feeds into generate-summary for the patrol digest."""
@@ -738,7 +939,9 @@ Include in summary:
 - PRs merged on GitHub (count - should match branches merged)
 - MERGE_READY mails deleted (count - should match branches merged)
 - Test results (pass/fail)
-- Branches with conflicts (count, names)
+- Conflicts resolved by the patrol (count, names, the files resolved in each, and any check
+  that was red on both the PR and {{default_branch}} when it merged)
+- Branches skipped with an unresolved conflict (count, names, which escalation condition)
 - Conflict-resolution tasks created (IDs)
 - Issues filed (if any)
 - Any escalations sent
@@ -758,7 +961,13 @@ id = "context-check"
 title = "Check own context limit"
 needs = ["generate-summary"]
 description = """
-Check own context usage.
+Check own context usage. Read it from the run's own telemetry, not from a guess: the step that
+closed last (generate-summary) carries your context as of now.
+```bash
+af telemetry report --agent "$(basename "$PWD")" --json | jq -c '[.rows[] | select(.kind == "step")] | max_by(.end_ts) | {step_title, ctx_used_pct, ctx_tokens_end}'
+```
+A null `ctx_used_pct` (no rows: telemetry is off) means NOT MEASURED, never low. Say so, and judge
+by burn-or-loop's rule of thumb instead.
 
 If context is HIGH (>80%):
 - Write handoff summary
@@ -909,7 +1118,8 @@ End of patrol cycle decision.
 
 **Step 1: Estimate remaining context**
 
-Ask yourself:
+Start from the `ctx_used_pct` context-check read: above 80 is HIGH whatever the questions below
+suggest. Only when it was not measured, ask yourself:
 - Have I processed many branches this cycle?
 - Is the conversation getting long?
 - Am I starting to lose track of earlier context?
@@ -917,14 +1127,17 @@ Ask yourself:
 Rule of thumb: If you've done 3+ merges or processed significant cleanup work,
 it's time for a fresh session.
 
-**Step 2: Restore your rendered identity file (before either branch below)**
+**Step 2: Restore your provisioned files (before either branch below)**
 
-process-branch parked this agent's `CLAUDE.md` so the rebase could run. `af handoff` does not
-re-render it, so without this the next session boots from the reverted copy, whose working
-directory is wrong for this worktree. A no-op when nothing was parked:
+process-branch parked this agent's `CLAUDE.md`, and `.claude/settings.json` when it was dirty, so
+the rebase could run. `af handoff` does not re-render either, so without this the next session
+boots from the reverted copies: a working directory that is wrong for this worktree, and settings
+that provisioning did not write. Each line is a no-op when its file was not parked:
 ```bash
 IDENTITY_BAK="$(git rev-parse --git-dir)/mergepatrol-identity.bak"
+SETTINGS_BAK="$(git rev-parse --git-dir)/mergepatrol-settings.bak"
 [ ! -f "$IDENTITY_BAK" ] || { cp "$IDENTITY_BAK" CLAUDE.md && rm "$IDENTITY_BAK"; }
+[ ! -f "$SETTINGS_BAK" ] || { cp "$SETTINGS_BAK" .claude/settings.json && rm "$SETTINGS_BAK"; }
 ```
 
 **Step 3: Decision tree**

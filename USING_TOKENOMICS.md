@@ -49,7 +49,7 @@ af telemetry compare --formula <f> --surface a|b --before <ids> --after <ids>   
 1. **No step is ever blocked; one launch may be, by one enumerated gate.** No mechanism refuses a
    *step*, fails a hook, or holds a session, and every hook in the loop still exits 0 (ADR-007) — the
    advisory mechanisms can only counsel, hand off at a boundary, or start the *next* session at a
-   reduced effort level. The single enumerated exception (ADR-007 amendment, 2026-08-31) is the
+   reduced effort level. The token-economics exception (ADR-007 amendment, 2026-08-31; ADR-031 records the separate remote-only exception) is the
    pre-act sub-agent-dispatch capacity gate: it may deny *a new sub-agent launch* — never a step,
    never any other tool call — through the PreToolUse permission-decision channel, not a non-zero
    exit. It refuses by arithmetic over an operator-declared backend pool — including a

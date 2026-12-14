@@ -3,6 +3,7 @@
 package cmd
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 
@@ -80,5 +81,51 @@ func TestUsingHookTableMatchesEmbeddedSettings(t *testing.T) {
 		if strings.Contains(row, gone) {
 			t.Errorf("the SessionStart row still carries the pre-#675 claim %q:\n%s", gone, row)
 		}
+	}
+}
+
+// TestUsingHookTableNamesRemoteonlyGuard holds the manual's PreToolUse row against the two hooks that refuse
+// opening a pull request while remote-only delivery is on, and both templates against the row.
+func TestUsingHookTableNamesRemoteonlyGuard(t *testing.T) {
+	for source, role := range map[string]claude.RoleType{
+		"settings-autonomous.json":  claude.Autonomous,
+		"settings-interactive.json": claude.Interactive,
+	} {
+		groups := hookCommandGroups(t, canonicalSettings(t, role), "PreToolUse", source)
+		if len(groups) == 0 {
+			t.Fatalf("%s: no PreToolUse entries", source)
+		}
+		containment := false
+		for _, c := range groups[0] {
+			containment = containment || strings.HasSuffix(c, "af containment-check")
+		}
+		if !containment {
+			t.Errorf("%s: PreToolUse[0] = %q, want a command ending in %q", source, groups[0], "af containment-check")
+		}
+		guard := false
+		for _, g := range groups {
+			for _, c := range g {
+				guard = guard || c == claude.RemoteonlyGuardCommand
+			}
+		}
+		if !guard {
+			t.Errorf("%s: no PreToolUse entry runs %q: %q", source, claude.RemoteonlyGuardCommand, groups)
+		}
+	}
+
+	row := tableRowFor(readUsingAgentfactoryDoc(t), "PreToolUse")
+	if row == "" {
+		t.Fatal("the hook table has no `PreToolUse` row")
+	}
+	for _, cmd := range []string{"af containment-check", "af remoteonly guard"} {
+		if !strings.Contains(row, cmd) {
+			t.Errorf("the PreToolUse row does not name %q:\n%s", cmd, row)
+		}
+	}
+	if strings.Contains(row, ".remoteonly") {
+		t.Errorf("the PreToolUse row names a state file; the manual is for operators:\n%s", row)
+	}
+	if m := regexp.MustCompile(`(#|issue |PR )\d{3,}`).FindString(row); m != "" {
+		t.Errorf("the PreToolUse row cites %q; the manual is for operators:\n%s", m, row)
 	}
 }

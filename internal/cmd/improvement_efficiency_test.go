@@ -72,7 +72,7 @@ func TestImprovementInstructionCarriesEfficiencyClause(t *testing.T) {
 		root := setupTestFactoryForImprovement(t, map[string]bool{"alpha": true})
 		writeFormulaFile(t, root, "fx", true)
 
-		instruction, _, ok := improvementInstruction(root, "Formula: fx", true)
+		instruction, _, ok := improvementInstruction(root, "Formula: fx", true, false)
 		if !ok {
 			t.Fatal("expected improvementInstruction to resolve")
 		}
@@ -93,7 +93,7 @@ func TestImprovementInstructionCarriesEfficiencyClause(t *testing.T) {
 		root := setupTestFactoryForImprovement(t, map[string]bool{"alpha": true})
 		writeFormulaFile(t, root, "fx", true)
 
-		instruction, f, ok := improvementInstruction(root, "Formula: fx", false)
+		instruction, f, ok := improvementInstruction(root, "Formula: fx", false, false)
 		if !ok {
 			t.Fatal("expected improvementInstruction to resolve")
 		}
@@ -145,7 +145,7 @@ func TestImprovementMarkerRecordsTokenomicsState(t *testing.T) {
 			}
 
 			fired, agent, _, reason := evaluateImprovementFire(root, root, "inst-1", "manager",
-				"Formula: fx", false, tokenomicsState(root) == telemetry.TokenomicsStateOn)
+				"Formula: fx", false, tokenomicsState(root) == telemetry.TokenomicsStateOn, time.Time{})
 			if !fired {
 				t.Fatalf("expected fire, got reason=%q", reason)
 			}
@@ -169,7 +169,7 @@ func fireThenEdit(t *testing.T, root, instance, before, after string) string {
 	writeSemanticsFormula(t, root, "fx", before)
 
 	fired, agent, _, reason := evaluateImprovementFire(root, root, instance, "manager",
-		"Formula: fx", false, false)
+		"Formula: fx", false, false, time.Time{})
 	if !fired {
 		t.Fatalf("expected fire, got reason=%q", reason)
 	}

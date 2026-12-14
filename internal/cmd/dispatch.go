@@ -18,6 +18,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/stempeck/agentfactory/internal/config"
+	"github.com/stempeck/agentfactory/internal/formula"
 	"github.com/stempeck/agentfactory/internal/issuestore"
 	"github.com/stempeck/agentfactory/internal/lock"
 	"github.com/stempeck/agentfactory/internal/mail"
@@ -244,6 +245,7 @@ func runDispatch(cmd *cobra.Command, args []string) error {
 
 	// Load dispatch state
 	state := loadDispatchState(root)
+	stats.onIntervals = dispatchTickIntervals(root, time.Now().UTC())
 
 	issueMappings, prMappings := groupMappingsBySource(dispatchCfg.Mappings)
 
@@ -1140,10 +1142,11 @@ func resolveLinkedPR(repo string, item ghItem, itemSource string) (pr int, count
 type phaseOutcome int
 
 const (
-	phaseIncomplete phaseOutcome = iota // formula not genuinely done ⇒ re-sling / skip
-	phaseStall                          // formula done, artifact definitively wrong (0/>1 linked PR, a closed PR) ⇒ detectable stall
-	phaseAdvance                        // fully complete ⇒ advance or terminal
-	phaseRetry                          // formula done, transient gh error ⇒ retry next cycle
+	phaseIncomplete      phaseOutcome = iota // formula not genuinely done ⇒ re-sling / skip
+	phaseStall                               // formula done, artifact definitively wrong (0/>1 linked PR, a closed PR) ⇒ detectable stall
+	phaseAdvance                             // fully complete ⇒ advance or terminal
+	phaseRetry                               // formula done, transient gh error ⇒ retry next cycle
+	phaseBranchDelivered                     // formula done on a branch under remote-only delivery ⇒ finish the workflow there
 )
 
 // evaluatePhase gates an advance on the Phase-2 predicates (K6: IsTerminal +
@@ -1152,7 +1155,7 @@ const (
 // recorded instance for the current phase consults the completion latch: it advances
 // only when THIS dispatch produced a genuinely-complete instance (the RC#1 fix),
 // otherwise ⇒ phaseIncomplete (re-sling the current phase — the lost-record self-heal).
-func evaluatePhase(ctx context.Context, store issuestore.Store, repo string, item ghItem, itemSource string, entry dispatchEntry, mappings []config.DispatchMapping, wf *config.Workflow, phase string) (phaseOutcome, string) {
+func evaluatePhase(ctx context.Context, store issuestore.Store, repo string, item ghItem, itemSource string, entry dispatchEntry, mappings []config.DispatchMapping, wf *config.Workflow, phase string, onIntervals []remoteonlyInterval, phaseNeedsPR func(phase string) (bool, error)) (phaseOutcome, string) {
 	if entry.RefusalClass != "" {
 		return phaseIncomplete, "" // the last sling was refused, so no instance of it ran; resling backs off
 	}
@@ -1208,17 +1211,78 @@ func evaluatePhase(ctx context.Context, store issuestore.Store, repo string, ite
 	// Non-terminal: an issue→pr handoff requires EXACTLY ONE linked PR to exist
 	// (W-6 / K6b). A completed issue-source formula that produced 0 or >1 linked
 	// PRs is a documented detectable stall (e.g. a producer that emits only a
-	// title cross-reference, not a closing keyword), never a silent advance.
-	if itemSource == "issue" && phaseConsumesPR(mappings, wf.Phases[idx+1]) {
+	// title cross-reference, not a closing keyword), never a silent advance. The
+	// one exception is zero PRs from a phase that closed while remote-only delivery
+	// was on: no PR was ever going to exist, so the branch is where the workflow ends.
+	if itemSource != "issue" {
+		return phaseAdvance, ""
+	}
+	next := wf.Phases[idx+1]
+	needsPR := phaseConsumesPR(mappings, next)
+	// Under the mode a workflow may map its review phase for issues only, so the next agent's formula
+	// decides. Read only for a phase that closed in an on-interval: mode-off ticks stay free of new I/O.
+	if !needsPR && closedWhileRemoteonly(iss.UpdatedAt, onIntervals) {
+		var err error
+		if needsPR, err = phaseNeedsPR(next); err != nil {
+			return phaseStall, fmt.Sprintf("cannot tell whether phase %q after %q needs a pull request: %v", next, phase, err)
+		}
+	}
+	if needsPR {
 		prs, err := ghLinkedPRs(repo, item.Number)
 		if err != nil {
 			return phaseRetry, fmt.Sprintf("resolving linked PRs for the handoff: %v", err)
+		}
+		if len(prs) == 0 && closedWhileRemoteonly(iss.UpdatedAt, onIntervals) {
+			return phaseBranchDelivered, ""
 		}
 		if len(prs) != 1 {
 			return phaseStall, fmt.Sprintf("issue→pr handoff at phase %q resolved %d linked PRs (want exactly 1)", phase, len(prs))
 		}
 	}
 	return phaseAdvance, ""
+}
+
+// phaseNeedsPR reports whether the agent the advance would sling for phase takes a pull request: its
+// formula declares a pr_uri input, as every formula that reviews or iterates a pull request does.
+func (w *workflowCtx) phaseNeedsPR(phase string) (bool, error) {
+	m, ok := phaseMapping(w.dispatchCfg.Mappings, phase)
+	if !ok {
+		return false, fmt.Errorf("phase %q resolves to no agent", phase)
+	}
+	agents, err := config.LoadAgentConfig(config.AgentsConfigPath(w.root))
+	if err != nil {
+		return false, fmt.Errorf("agent %s: %v", m.Agent, err)
+	}
+	name := agents.Agents[m.Agent].Formula
+	path, err := formula.FindFormulaFile(name, w.root)
+	if err != nil {
+		return false, fmt.Errorf("agent %s formula %s: %v", m.Agent, name, err)
+	}
+	f, err := formula.ParseFile(path)
+	if err != nil {
+		return false, fmt.Errorf("agent %s formula %s: %v", m.Agent, name, err)
+	}
+	_, ok = f.Inputs["pr_uri"]
+	return ok, nil
+}
+
+// closedWhileRemoteonly treats a zero close time as no close time: the state-at-tick fallback
+// interval starts at the zero time, so it would otherwise contain one.
+func closedWhileRemoteonly(closedAt time.Time, onIntervals []remoteonlyInterval) bool {
+	return !closedAt.IsZero() && remoteonlyOverlaps(onIntervals, closedAt, closedAt)
+}
+
+// dispatchTickIntervals falls back to the state file's value at the tick when the toggle log
+// yields no interval. With no lower edge, that is right only if the operator let the phase finish
+// before turning the mode off; otherwise the phase stalls as it would without the mode.
+func dispatchTickIntervals(root string, now time.Time) []remoteonlyInterval {
+	if intervals := remoteonlyOnIntervals(root, now); len(intervals) > 0 {
+		return intervals
+	}
+	if remoteonlyEnabled(root) {
+		return []remoteonlyInterval{{Start: time.Time{}, End: now}}
+	}
+	return nil
 }
 
 // sendWorkflowCompleteMail files in-process with sender "af" because the dispatcher has no
@@ -1230,6 +1294,21 @@ var sendWorkflowCompleteMail = func(ctx context.Context, store issuestore.Store,
 	subject := fmt.Sprintf("WORKFLOW_COMPLETE: %s", workflow)
 	body := fmt.Sprintf("Workflow %q completed all phases for %s.", workflow, itemKey)
 	return fileDispatcherMail(ctx, store, root, recipient, subject, body)
+}
+
+func branchDeliveredWorkflowBody(workflow, itemKey, lastPhase string, notRun []string) string {
+	return fmt.Sprintf("Workflow %q finished on a branch for %s: remote-only delivery was on when phase %q completed, "+
+		"so no pull request was opened. Phases not run: %s.", workflow, itemKey, lastPhase, strings.Join(notRun, ", "))
+}
+
+// sendBranchDeliveredMail keeps the WORKFLOW_COMPLETE subject because operators key on it; the body
+// says the workflow ended early on a branch.
+var sendBranchDeliveredMail = func(ctx context.Context, store issuestore.Store, root, recipient, workflow, itemKey, lastPhase string, notRun []string) error {
+	if isTestBinary() {
+		return nil
+	}
+	subject := fmt.Sprintf("WORKFLOW_COMPLETE: %s", workflow)
+	return fileDispatcherMail(ctx, store, root, recipient, subject, branchDeliveredWorkflowBody(workflow, itemKey, lastPhase, notRun))
 }
 
 var sendWorkflowStallMail = func(ctx context.Context, store issuestore.Store, root, recipient, workflow, itemKey, reason string) error {
@@ -1676,7 +1755,7 @@ func (w *workflowCtx) run() {
 	}
 
 	entry := w.state.Dispatched[w.itemKey] // zero value if absent ⇒ lost-record self-heal
-	outcome, reason := evaluatePhase(w.ctx, w.store, w.repo, w.item, w.source, entry, w.dispatchCfg.Mappings, w.wf, phase)
+	outcome, reason := evaluatePhase(w.ctx, w.store, w.repo, w.item, w.source, entry, w.dispatchCfg.Mappings, w.wf, phase, w.stats.onIntervals, w.phaseNeedsPR)
 	switch outcome {
 	case phaseStall:
 		w.stall("workflow %q %s", w.wf.Label, reason)
@@ -1687,10 +1766,14 @@ func (w *workflowCtx) run() {
 		w.stats.skipped++
 	case phaseAdvance:
 		if nextPhaseLabel(w.wf.Phases, phase) == "" {
-			w.terminal(phase)
+			w.terminal(phase, func() error {
+				return sendWorkflowCompleteMail(w.ctx, w.store, w.root, w.dispatchCfg.NotifyOnComplete, w.wf.Label, w.itemKey)
+			})
 		} else {
 			w.advance(phase)
 		}
+	case phaseBranchDelivered:
+		w.terminal(phase, w.branchDeliveredNotice(phase))
 	case phaseIncomplete:
 		w.resling(phase, m.Agent, entry)
 	}
@@ -1781,11 +1864,12 @@ func (w *workflowCtx) advance(phase string) {
 	w.stats.dispatched++
 }
 
-// terminal: last phase complete ⇒ fire ONE workflow-complete notify (LOW-3, distinct
-// from per-phase WORK_DONE), drop the correlation record, and remove the last phase
-// label AND agentic in ONE edit (C-8). The workflow label is left in place; the item
-// drops out of the trigger-label query because agentic is gone.
-func (w *workflowCtx) terminal(phase string) {
+// terminal: the workflow ends at phase ⇒ fire ONE workflow-complete notify (LOW-3, distinct
+// from per-phase WORK_DONE), drop the correlation record, and remove the phase label AND
+// agentic in ONE edit (C-8). The workflow label is left in place; the item drops out of the
+// trigger-label query because agentic is gone. notify is the only part that differs between a
+// last phase and a branch-delivered finish, so the crash-safe order below exists once.
+func (w *workflowCtx) terminal(phase string, notify func() error) {
 	if dispatchDryRun {
 		fmt.Fprintf(w.cmd.OutOrStdout(), "would complete %s: workflow %q remove %q + %q\n", w.itemKey, w.wf.Label, phase, w.dispatchCfg.TriggerLabel)
 		w.stats.dispatched++
@@ -1793,9 +1877,9 @@ func (w *workflowCtx) terminal(phase string) {
 	}
 	// The mail goes before anything irreversible: once agentic is removed no later tick sees
 	// the item, so a failed send would be the operator's lost merge cue. A failed send changes
-	// nothing and the next tick re-enters terminal() for the same linked PR; a crash or failed
-	// save after a sent mail re-sends it, a duplicate cue rather than a lost one.
-	if err := sendWorkflowCompleteMail(w.ctx, w.store, w.root, w.dispatchCfg.NotifyOnComplete, w.wf.Label, w.itemKey); err != nil {
+	// nothing and the next tick re-enters terminal(); a crash or failed save after a sent mail
+	// re-sends it, a duplicate cue rather than a lost one.
+	if err := notify(); err != nil {
 		w.stall("workflow %q completion mail failed: %v", w.wf.Label, err)
 		return
 	}
@@ -1815,6 +1899,22 @@ func (w *workflowCtx) terminal(phase string) {
 	}
 	fmt.Fprintf(w.cmd.OutOrStdout(), "complete %s: workflow %q finished (removed %q + %q)\n", w.itemKey, w.wf.Label, phase, w.dispatchCfg.TriggerLabel)
 	w.stats.dispatched++
+}
+
+// branchDeliveredNotice records the workflow event only after the mail is sent, so a dry run or a
+// failed send leaves no event behind. A refused event never fails the finish: workflow labels and
+// phase names may hold whitespace the events writer rejects, and the mail is the operator's cue.
+func (w *workflowCtx) branchDeliveredNotice(phase string) func() error {
+	notRun := w.wf.Phases[phaseIndex(w.wf.Phases, phase)+1:]
+	return func() error {
+		if err := sendBranchDeliveredMail(w.ctx, w.store, w.root, w.dispatchCfg.NotifyOnComplete, w.wf.Label, w.itemKey, phase, notRun); err != nil {
+			return err
+		}
+		if err := appendRemoteonlyEvent(w.root, remoteonlyEventWorkflow, w.itemKey, w.wf.Label, phase, strings.Join(notRun, ",")); err != nil {
+			fmt.Fprintf(w.cmd.ErrOrStderr(), "warning: %s: remote-only workflow event not recorded: %v\n", w.itemKey, err)
+		}
+		return nil
+	}
 }
 
 // emptyIDReslingFloor is the minimum interval before an empty-PhaseInstanceID
@@ -2115,6 +2215,10 @@ type dispatchCycleStats struct {
 	dispatched int
 	skipped    int
 	errors     int
+
+	// Not part of the summary line: carried on the stats because they are already threaded to
+	// every workflow item, and read once so every item in the tick is judged against one clock.
+	onIntervals []remoteonlyInterval
 }
 
 func (s *dispatchCycleStats) String() string {

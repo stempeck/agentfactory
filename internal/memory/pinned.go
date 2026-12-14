@@ -59,7 +59,16 @@ func pinnedDate(n Note) string {
 
 // PinnedLine is all a session receives of a pinned note: "- [2026-10-01] <subject>\n".
 func PinnedLine(n Note) string {
-	return "- [" + pinnedDate(n) + "] " + FenceSentinel(PinnedSubject(n)) + "\n"
+	return markerLine(n) + "- [" + pinnedDate(n) + "] " + FenceSentinel(PinnedSubject(n)) + "\n"
+}
+
+// markerLine is printed by the entry renderers themselves so that every budget measuring an entry
+// also charges its marker.
+func markerLine(n Note) string {
+	if n.Marker == "" {
+		return ""
+	}
+	return n.Marker + "\n"
 }
 
 func PinnedOverBudgetLine(notShown int) string {
@@ -139,6 +148,7 @@ func Attribution(n Note, now time.Time) string {
 // is what the renderer writes.
 func InjectedEntry(n Note, now time.Time) string {
 	var b strings.Builder
+	b.WriteString(markerLine(n))
 	fmt.Fprintf(&b, "- [%s] %s\n", FenceSentinel(n.ID), FenceSentinel(Attribution(n, now)))
 	for _, line := range strings.Split(strings.TrimRight(n.Body, "\n"), "\n") {
 		fmt.Fprintf(&b, "  %s\n", FenceSentinel(line))

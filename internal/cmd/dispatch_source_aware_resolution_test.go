@@ -141,7 +141,7 @@ func TestWorkflow_IssueStarted_NoLinkedPR_Stalls(t *testing.T) {
 		Labels: labels("agentic", "feature-workflow", "soldesign-engineer")}
 
 	outcome, reason := evaluatePhase(context.Background(), store, "owner/repo", item, "issue",
-		entry, cfg.Mappings, wf, "soldesign-engineer")
+		entry, cfg.Mappings, wf, "soldesign-engineer", nil, nil)
 
 	if outcome != phaseStall {
 		t.Fatalf("evaluatePhase issue→pr handoff with 0 linked PRs = %v, want phaseStall; the dual-source guard must key on the ITEM source, not the order-dependent first-match mapping source", outcome)
@@ -305,7 +305,7 @@ func evalDesyncPhase(t *testing.T, store issuestore.Store, entry dispatchEntry, 
 	item := ghItem{Number: 7, URL: "https://github.com/owner/repo/issues/7",
 		Labels: labels("agentic", "feature-workflow", phase)}
 	outcome, _ := evaluatePhase(context.Background(), store, "owner/repo", item, "issue",
-		entry, cfg.Mappings, wf, phase)
+		entry, cfg.Mappings, wf, phase, nil, nil)
 	return outcome
 }
 

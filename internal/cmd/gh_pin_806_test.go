@@ -367,7 +367,11 @@ const ghPin806FakeGhPRCreate = `case "$1 $2" in
 esac
 `
 
-const ghPin806FakeAfMailLedger = `case "$1 $2" in "mail send") printf '%s\n' "$@" >> "$STUB_DIR/af.ledger" ;; *) echo "UNROUTED af $*" >&2; exit 2 ;; esac
+const ghPin806FakeAfMailLedger = `case "$1 $2" in
+  "mail send") printf '%s\n' "$@" >> "$STUB_DIR/af.ledger" ;;
+  "remoteonly status") echo '{"state":"off"}' ;;
+  *) echo "UNROUTED af $*" >&2; exit 2 ;;
+esac
 `
 
 type ghPin806PRCreateRun struct {

@@ -129,6 +129,14 @@ const (
 	effectEffortAdvised = "the harness told this session its reasoning effort is reduced for this step because no session on this profile can hold it, and to match the depth of its work to the headroom left"
 	effectInterview     = "the harness withheld priming this session had already received, so this turn was given less context than a first turn would be"
 	effectEffortReduced = "the harness started this session at reduced reasoning effort, which holds for every turn of the session"
+
+	// effectRemoteonly is not an interventionEffects entry: remote-only delivery is an operator mode the
+	// state file records, not a mechanism that files records, so it has no pair in the closed vocabularies.
+	effectRemoteonly = "the operator has turned on remote-only delivery for this factory: the agent must not " +
+		"open a new pull request, pushes its branch to origin instead, and uses the pushed branch wherever the " +
+		"step asks for that new pull request or its URL or number; a check only a pull request can pass is " +
+		"skipped. Everything else in the step still applies, including pushing and every action on a pull " +
+		"request that already exists"
 )
 
 var interventionEffects = map[interventionKey]string{
@@ -259,6 +267,9 @@ func runTurnInterventionsCore(out io.Writer, root, agent, since string, standing
 	if standing.Level != "" && recordObjective(standing.Objective) != "" {
 		fmt.Fprintf(&b, "- %s: %s — %s (effort_level=%s)\n",
 			tokenomics.MechanismEffort, telemetry.ActionReduceEffort, effectEffortReduced, standing.Level)
+	}
+	if remoteonlyEnabled(root) {
+		fmt.Fprintf(&b, "- remoteonly: deliver_on_branch — %s\n", effectRemoteonly)
 	}
 	_, _ = io.WriteString(out, b.String())
 	return nil

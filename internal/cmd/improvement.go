@@ -5,7 +5,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +20,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stempeck/agentfactory/internal/config"
 	"github.com/stempeck/agentfactory/internal/formula"
+	"github.com/stempeck/agentfactory/internal/fsutil"
 	"github.com/stempeck/agentfactory/internal/lock"
 	"github.com/stempeck/agentfactory/internal/telemetry"
 )
@@ -140,6 +143,9 @@ type improvementMarker struct {
 	TerminateOnComplete bool   `json:"terminate_on_complete"`
 	FormulaSHA256       string `json:"formula_sha256"`
 	FiredAt             string `json:"fired_at"`
+	// A string because omitempty never omits a zero time.Time, and the key must be absent whenever
+	// the remote-only toggle log is, for the marker to stay byte-identical in a factory without it.
+	RunStarted string `json:"run_started,omitempty"`
 
 	// #678 K10. TokenomicsState is the umbrella as tokenomicsState() resolved it at fire time —
 	// the same function and the same closed vocabulary the instance_start record uses, so the
@@ -269,6 +275,26 @@ const improvementEfficiencyClause = "\n\n" +
 	"Review (Phase 1.5b) and prefer edits that remove re-reads, re-verification and re-priming " +
 	"while keeping every gate, verbatim-capture directive and exit criterion intact."
 
+// improvementRemoteonlyClause names no af verb: pointing an improving agent at the mode's toggle
+// would invite it to change factory state instead of leaving its formula's pull-request text alone.
+const improvementRemoteonlyClause = "\n\n" +
+	"Remote-only delivery was on during this run. It is runtime factory state the operator " +
+	"switches, not a learning: do not change any step's pull-request instructions (a gh pr create " +
+	"line included). An edit that adds or removes pull-request or remote-only text is held for the " +
+	"operator and the formula is restored."
+
+const remoteonlyNotCheckedNote = " Not checked: remote-only delivery applied to this run, but no usable pre-edit copy " +
+	"of this formula was saved when the improvement fired, so its pull-request text was not compared or held."
+
+func remoteonlyHeldNote(heldPath string) string {
+	return " Held: this edit added or removed pull-request text while remote-only delivery applied to this run, " +
+		"so the store formula was restored to its pre-edit bytes and the edit is kept for the operator at " + heldPath + "."
+}
+
+func improvementBaseFile(agentDir string) string {
+	return filepath.Join(agentDir, ".runtime", "improvement_base.formula.toml")
+}
+
 // The verification command takes the bare NAME, so `af formula show` resolves it through
 // formula.FindFormulaFile, which falls back to the home store (discover.go:34-36) while the
 // completion verdict joins the factory root directly with no fallback. The two therefore
@@ -293,7 +319,7 @@ type improvementFormula struct {
 // tokenomicsOn is passed in rather than re-resolved from root, so the clause the agent receives
 // and the posture the marker records come from ONE reading of the umbrella. Re-reading here would
 // let a toggle flipped between the two reads ship an instruction the marker denies.
-func improvementInstruction(root, formulaTitle string, tokenomicsOn bool) (string, improvementFormula, bool) {
+func improvementInstruction(root, formulaTitle string, tokenomicsOn, remoteonlyOverlap bool) (string, improvementFormula, bool) {
 	name := strings.TrimPrefix(formulaTitle, "Formula: ")
 	if name == "" {
 		return "", improvementFormula{}, false
@@ -308,6 +334,9 @@ func improvementInstruction(root, formulaTitle string, tokenomicsOn bool) (strin
 	instruction := fmt.Sprintf(improvementInstructionTemplate, name, f.AbsPath, name, name)
 	if tokenomicsOn {
 		instruction += improvementEfficiencyClause
+	}
+	if remoteonlyOverlap {
+		instruction += improvementRemoteonlyClause
 	}
 	return instruction, f, true
 }
@@ -341,7 +370,7 @@ func formulaSHA256(path string) (string, error) {
 // tokenomicsOn (#678 K10) is the resolved umbrella, read ONCE by the caller and used here for both
 // of the things that depend on it — whether the instruction carries the efficiency clause, and what
 // posture the marker records. Two reads could disagree; one cannot.
-func evaluateImprovementFire(cwd, factoryRoot, instanceID, caller, formulaTitle string, terminateOnComplete, tokenomicsOn bool) (fired bool, agent, instruction, reason string) {
+func evaluateImprovementFire(cwd, factoryRoot, instanceID, caller, formulaTitle string, terminateOnComplete, tokenomicsOn bool, runStarted time.Time) (fired bool, agent, instruction, reason string) {
 	agent, err := detectAgentName(cwd, factoryRoot)
 	if err != nil {
 		return false, "", "", fmt.Sprintf("agent name unresolved: %v", err)
@@ -357,14 +386,20 @@ func evaluateImprovementFire(cwd, factoryRoot, instanceID, caller, formulaTitle 
 	if _, exists := readImprovementPending(factoryRoot, agent); exists {
 		return false, agent, "", "" // idempotence: a marker already exists
 	}
-	instruction, formula, ok := improvementInstruction(factoryRoot, formulaTitle, tokenomicsOn)
+	now := time.Now().UTC()
+	logExists := remoteonlyLogExists(factoryRoot)
+	overlap := logExists && remoteonlyOverlaps(remoteonlyOnIntervals(factoryRoot, now), runStarted, now)
+	instruction, formula, ok := improvementInstruction(factoryRoot, formulaTitle, tokenomicsOn, overlap)
 	if !ok {
 		return false, agent, "", fmt.Sprintf("formula file not found for %q", formulaTitle)
 	}
-	sha, err := formulaSHA256(formula.AbsPath)
+	// Hashed from the same bytes the base copy is written from, so completion can trust a base by
+	// its sha: a second read could see an edit landing between the two.
+	formulaBytes, err := os.ReadFile(formula.AbsPath)
 	if err != nil {
 		return false, agent, "", fmt.Sprintf("formula sha256: %v", err)
 	}
+	sha := hashHex(formulaBytes)
 	state := telemetry.TokenomicsStateOff
 	if tokenomicsOn {
 		state = telemetry.TokenomicsStateOn
@@ -376,16 +411,37 @@ func evaluateImprovementFire(cwd, factoryRoot, instanceID, caller, formulaTitle 
 		Caller:              caller,
 		TerminateOnComplete: terminateOnComplete,
 		FormulaSHA256:       sha,
-		FiredAt:             time.Now().UTC().Format(time.RFC3339),
+		FiredAt:             now.Format(time.RFC3339),
 		TokenomicsState:     state,
 		// A formula that will not parse is not a fire failure — #483's hook exists precisely to
 		// let an agent repair one — so an absent fingerprint degrades the lint rather than the run.
 		Semantics: improvementSemanticsOf(formula.AbsPath),
 	}
+	if logExists && !runStarted.IsZero() {
+		marker.RunStarted = runStarted.UTC().Format(time.RFC3339Nano)
+	}
 	if err := writeImprovementMarker(factoryRoot, agent, marker); err != nil {
 		return false, agent, "", fmt.Sprintf("write marker: %v", err)
 	}
+	if logExists {
+		// A base that cannot be written does not stop the fire: completion finds no trusted base
+		// and says in the outcome mail that the edit was not checked.
+		_ = writeImprovementBase(resolveAgentDir(factoryRoot, agent), formulaBytes)
+	}
 	return true, agent, instruction, ""
+}
+
+// writeImprovementBase removes any stale base before writing, and never with RemoveAll: whatever
+// occupies the path when it is not a plain file is left alone and the write fails instead.
+func writeImprovementBase(agentDir string, data []byte) error {
+	path := improvementBaseFile(agentDir)
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o644)
 }
 
 func runImprovement(cmd *cobra.Command, args []string) error {
@@ -612,8 +668,13 @@ func runImprovementCompleteCore(agentDir, factoryRoot string, reap bool, note st
 		return err
 	}
 
+	// The base is removed only after the consume above succeeds: before it, this actor may be the
+	// loser of the agent-vs-reap race, and deleting the winner's base would turn its hold into "not
+	// checked".
+	basePath := improvementBaseFile(agentDir)
 	marker, err := readImprovementMarkerFile(consumed)
 	if err != nil {
+		_ = os.Remove(basePath)
 		return fmt.Errorf("reading consumed improvement marker: %w", err)
 	}
 
@@ -644,6 +705,9 @@ func runImprovementCompleteCore(agentDir, factoryRoot string, reap bool, note st
 		changed = sum != marker.FormulaSHA256
 	}
 
+	remoteonlyNote := improvementRemoteonlyHold(factoryRoot, basePath, absFormula, marker, time.Now().UTC())
+	_ = os.Remove(basePath)
+
 	recipient := marker.Caller
 	if recipient == "" {
 		recipient = escalationTarget
@@ -656,7 +720,7 @@ func runImprovementCompleteCore(agentDir, factoryRoot string, reap bool, note st
 	semanticsNote := improvementSemanticsNote(marker.Semantics, after)
 	wasteNote := improvementWasteNote(factoryRoot, marker.InstanceID, marker.Semantics, after)
 	subject, body := improvementOutcomeMessage(marker.Formula, absFormula, changed, validationPassed, reap, note,
-		contextNote, semanticsNote, wasteNote)
+		contextNote, semanticsNote, wasteNote, remoteonlyNote)
 	// Print the body too, not just the subject: the subject carries no path, and the mail
 	// below goes to marker.Caller (an agent) or supervisor (an agent). Without this the
 	// formula path reaches no surface a human reads, so "from the verdict alone the
@@ -687,6 +751,109 @@ func runImprovementCompleteCore(agentDir, factoryRoot string, reap bool, note st
 		finishDispatchedSessionFn(agentDir, factoryRoot)
 	}
 	return nil
+}
+
+// improvementRemoteonlyHold runs after the verdict, so the subject reports the edit the agent made
+// even when the store formula is put back. It returns the outcome-mail sentence, "" when the mode
+// never applied to this run or the edit stands.
+//
+// A base is trusted only when this run's fire wrote it (run_started is set only by a fire that
+// cleared any stale base and wrote a fresh one) and it holds the very bytes the marker hashed;
+// restoring any other bytes over a store formula would be worse than not holding.
+func improvementRemoteonlyHold(factoryRoot, basePath, absFormula string, marker improvementMarker, now time.Time) string {
+	runStarted := improvementFiredAt(marker.RunStarted)
+	if !remoteonlyEnabled(factoryRoot) && !remoteonlyOverlaps(remoteonlyOnIntervals(factoryRoot, now), runStarted, now) {
+		return ""
+	}
+	base, err := os.ReadFile(basePath)
+	if err != nil || marker.RunStarted == "" || hashHex(base) != marker.FormulaSHA256 {
+		return remoteonlyNotCheckedNote
+	}
+	// A deleted formula is the whole base removed, which is the strongest form of the edit the
+	// hold exists to stop.
+	edited, err := os.ReadFile(absFormula)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return remoteonlyNotCheckedNote
+	}
+	if bytes.Equal(base, edited) || !remoteonlyEditTouchesPR(base, edited) {
+		return ""
+	}
+	// The copy comes first so that no failure can leave the edit existing nowhere.
+	heldPath, err := writeRemoteonlyHeldCopy(factoryRoot, marker.Formula, marker.InstanceID, edited)
+	if err != nil {
+		return " Not held: this edit added or removed pull-request text while remote-only delivery applied to this run, " +
+			"but it could not be kept for the operator (" + err.Error() + "), so it was left in place in the store formula."
+	}
+	if err := fsutil.WriteFileAtomic(absFormula, base, 0o644); err != nil {
+		return " Held: this edit added or removed pull-request text while remote-only delivery applied to this run " +
+			"and is kept for the operator at " + heldPath + ", but the store formula was not restored to its pre-edit bytes (" +
+			err.Error() + "), so the edit is still in place there."
+	}
+	return remoteonlyHeldNote(heldPath)
+}
+
+// remoteonlyEditTouchesPR compares line multisets rather than sets: deleting one of two identical
+// pull-request lines is an edit a set difference cannot see.
+func remoteonlyEditTouchesPR(base, edited []byte) bool {
+	counts := map[string]int{}
+	for _, line := range strings.Split(string(base), "\n") {
+		counts[line]++
+	}
+	for _, line := range strings.Split(string(edited), "\n") {
+		counts[line]--
+	}
+	for line, n := range counts {
+		if n != 0 && remoteonlyPRRE.MatchString(line) {
+			return true
+		}
+	}
+	return false
+}
+
+const remoteonlyHeldNameAttempts = 100
+
+// writeRemoteonlyHeldCopy never overwrites: an earlier held edit of the same formula and instance
+// is the operator's to judge, so a taken name moves on to -2, -3, and so on.
+func writeRemoteonlyHeldCopy(factoryRoot, formulaName, instanceID string, data []byte) (string, error) {
+	dir := remoteonlyHeldDir(factoryRoot)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	stem := remoteonlyHeldNamePart(formulaName) + "-" + remoteonlyHeldNamePart(instanceID)
+	for n := 1; n <= remoteonlyHeldNameAttempts; n++ {
+		name := stem + ".formula.toml"
+		if n > 1 {
+			name = fmt.Sprintf("%s-%d.formula.toml", stem, n)
+		}
+		path := filepath.Join(dir, name)
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		_, writeErr := f.Write(data)
+		if err := errors.Join(writeErr, f.Close()); err != nil {
+			_ = os.Remove(path)
+			return "", err
+		}
+		return path, nil
+	}
+	return "", fmt.Errorf("no free name for %s in %s after %d attempts", stem, dir, remoteonlyHeldNameAttempts)
+}
+
+func remoteonlyHeldNamePart(s string) string {
+	if s == "" {
+		return "unknown"
+	}
+	b := []byte(s)
+	for i, c := range b {
+		if !('a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '.' || c == '_' || c == '-') {
+			b[i] = '_'
+		}
+	}
+	return string(b)
 }
 
 // improvementContextNote is the verdict's context-review sentence (#622 HIGH-4, second half):

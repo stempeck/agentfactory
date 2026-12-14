@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -708,6 +709,8 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := auditRunner{t: t, bash: bashPath, fake: fake}
+	mr5r := ghAdvisory("GHSA-mr5r-2ffj-28wp", "", ghVuln{">= 1.87.0, < 1.108.25", patched("1.108.25")},
+		ghVuln{">= 1.109.0, < 1.112.2", patched("1.112.2")}, ghVuln{">= 1.113.0.dev1, < 1.113.0rc2", patched("1.113.0rc2")})
 
 	t.Run("static", func(t *testing.T) {
 		t.Parallel()
@@ -758,14 +761,52 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 		// OSV's records for oauthlib 4.0.0 (#764), opentelemetry-api 1.45.1 (#773) and dnspython 2.9.0
 		// (#772): a lock that falls back to any of them fails offline.
 		// db.osv replaces the whole table: add later heals' rows to this call.
-		// … and for the release below each of #797's ADR-030 selections (httpx2 2.12.0, simpleeval 1.0.5).
+		// … and for the release below each of #797's ADR-030 selections (httpx2 2.12.0, simpleeval 1.0.5)
+		// and #819's (semver 3.1.3), for Go stdlib 1.27.4 (#830), for the orjson 3.13.0 the register
+		// holds (#836), and for the release below each of #835's (mako 1.4.2, protobuf 5.29.6).
+		// … and for filelock 4.2.9 (#834); 4.4.1, the release below its ADR-030 selection 4.4.2; and 4.3.0, the selection if
+		// only the audit's own sources counted. 4.4.1's row carries one and 4.3.0's row all three of the tox-dev/filelock
+		// repository advisories OSV did not yet serve on 2026-12-13 (GHSA-wr33-425q-xc9r and GHSA-57mj-2m8m-5rrq through
+		// 4.4.1, GHSA-fc9f-wpf7-548x through 4.3.2): they are why 4.3.0 was not selected.
 		db.osv(auditControlLine, "PyPI\toauthlib\t4.0.0\tGHSA-3jp2-3mrg-2vxc", "PyPI\topentelemetry-api\t1.45.1\tGHSA-mf5v-w3w3-f6cg",
-			"PyPI\tdnspython\t2.9.0\tGHSA-vvf4-9x63-8xvv", "PyPI\thttpx2\t2.11.0\tGHSA-8xx6-hgc6-gc2m", "PyPI\tsimpleeval\t1.0.4\tGHSA-44vg-5wv2-h2hg")
+			"PyPI\tdnspython\t2.9.0\tGHSA-vvf4-9x63-8xvv", "PyPI\thttpx2\t2.11.0\tGHSA-8xx6-hgc6-gc2m", "PyPI\tsimpleeval\t1.0.4\tGHSA-44vg-5wv2-h2hg",
+			"PyPI\tsemver\t3.1.2\tGHSA-3qgw-g8j9-rcg4",
+			"PyPI\torjson\t3.13.0\tPYSEC-2026-4403 PYSEC-2026-4404 PYSEC-2026-4405 PYSEC-2026-4406",
+			"PyPI\tmako\t1.4.1\tGHSA-5639-2j2p-m4mx", "PyPI\tprotobuf\t5.29.5\tGHSA-7gcm-g887-7qv7",
+			"PyPI\tfilelock\t4.2.9\tGHSA-22wc-j8c9-7gxg GHSA-386w-3w6q-9c53", "PyPI\tfilelock\t4.4.1\tGHSA-57mj-2m8m-5rrq",
+			"PyPI\tfilelock\t4.3.0\tGHSA-wr33-425q-xc9r GHSA-57mj-2m8m-5rrq GHSA-fc9f-wpf7-548x",
+			"Go\tstdlib\t1.27.4\tGO-2026-7037 GO-2026-7038 GO-2026-7039 GO-2026-7049 GO-2026-7051 GO-2026-7052")
+		// #836: OSV's four orjson records as published, with no fixed event, since none exists.
+		lastAffected := func(events ...string) map[string]any {
+			var ev []map[string]string
+			for i := 0; i < len(events); i += 2 {
+				ev = append(ev, map[string]string{"introduced": events[i]}, map[string]string{"last_affected": events[i+1]})
+			}
+			return map[string]any{"type": "ECOSYSTEM", "events": ev}
+		}
+		db.vulnAffected("PYSEC-2026-4403", "PyPI", "orjson", []string{"CVE-2026-111182", "GHSA-8w9h-qcf8-jg86"}, lastAffected("2.0.10", "3.13.0"))
+		db.vulnAffected("PYSEC-2026-4404", "PyPI", "orjson", []string{"CVE-2026-111186", "GHSA-gxwc-9pfr-x84p"})
+		db.vulnAffected("PYSEC-2026-4405", "PyPI", "orjson", []string{"CVE-2026-111189", "GHSA-xx49-6mph-j9xm"}, lastAffected("3.5.0", "3.13.0"))
+		db.vulnAffected("PYSEC-2026-4406", "PyPI", "orjson", []string{"CVE-2026-120506", "GHSA-x24x-6cph-g679"}, lastAffected("3.8.4", "3.8.9", "3.10.6", "3.13.0"))
 		db.vulnFixed("GHSA-3jp2-3mrg-2vxc", "PyPI", "oauthlib", "4.0.1", "CVE-2026-49272")
 		db.vulnFixed("GHSA-mf5v-w3w3-f6cg", "PyPI", "opentelemetry-api", "1.45.2", "CVE-2026-126360")
 		db.vulnFixed("GHSA-vvf4-9x63-8xvv", "PyPI", "dnspython", "2.9.2", "CVE-2026-128089")
 		db.vulnFixed("GHSA-8xx6-hgc6-gc2m", "PyPI", "httpx2", "2.12.0")
 		db.vulnFixed("GHSA-44vg-5wv2-h2hg", "PyPI", "simpleeval", "1.0.5")
+		db.vulnFixed("GHSA-3qgw-g8j9-rcg4", "PyPI", "semver", "3.1.3", "CVE-2026-140095")
+		db.vulnFixed("GHSA-5639-2j2p-m4mx", "PyPI", "mako", "1.4.2", "CVE-2026-102991")
+		db.vulnFixed("GHSA-7gcm-g887-7qv7", "PyPI", "protobuf", "5.29.6", "CVE-2026-0994")
+		db.vulnFixed("GHSA-22wc-j8c9-7gxg", "PyPI", "filelock", "4.3.0", "CVE-2026-144395")
+		db.vulnFixed("GHSA-386w-3w6q-9c53", "PyPI", "filelock", "4.2.12", "CVE-2026-144405")
+		db.vulnFixed("GHSA-57mj-2m8m-5rrq", "PyPI", "filelock", "4.4.2", "CVE-2026-144380")
+		db.vulnFixed("GHSA-wr33-425q-xc9r", "PyPI", "filelock", "4.4.2")
+		db.vulnFixed("GHSA-fc9f-wpf7-548x", "PyPI", "filelock", "4.3.3")
+		db.vulnFixed("GO-2026-7037", "Go", "stdlib", "1.27.5", "CVE-2026-97048")
+		db.vulnFixed("GO-2026-7038", "Go", "stdlib", "1.27.5", "CVE-2026-97050")
+		db.vulnFixed("GO-2026-7039", "Go", "stdlib", "1.27.5", "CVE-2026-97049")
+		db.vulnFixed("GO-2026-7049", "Go", "stdlib", "1.27.5", "CVE-2026-97053")
+		db.vulnFixed("GO-2026-7051", "Go", "stdlib", "1.27.5", "CVE-2026-97044")
+		db.vulnFixed("GO-2026-7052", "Go", "stdlib", "1.27.5", "CVE-2026-97047")
 		db.ghPages("BerriAI/litellm",
 			[]map[string]any{
 				ghAdvisory("GHSA-3cv6-jpf6-8222", "", ghVuln{"<1.94.0", patched("1.96.2, 1.95.1, 1.94.3, 1.93.2, 1.92.2")}),
@@ -778,6 +819,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 				ghAdvisory("GHSA-m8fp-3f3g-j5p7", "", ghVuln{">= 1.63.2, < 1.103.0", patched("1.103.0")}),
 				ghAdvisory("GHSA-wpm4-hgr2-xjwr", "", ghVuln{">=1.80.15, < 1.108.0", patched("1.108.0")}),
 				ghAdvisory("GHSA-w5h5-479w-p5hx", "CVE-2026-93355", ghVuln{"<1.111.0", patched("1.111.0")}),
+				mr5r,
 				ghAdvisory("GHSA-p377-4hwj-f3fh", "", ghVuln{">= 1.83.0, < 1.104.0", patched("1.104.0")}),
 				ghAdvisory("GHSA-fjxr-j47c-4x2x", "", ghVuln{">= 1.40.4, <= 1.108.0", patched("1.108.0")}),
 				ghAdvisory("GHSA-2364-6whj-g7vx", "", ghVuln{">= 1.83.6, <= 1.108.0", patched("1.108.0")}),
@@ -950,13 +992,68 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 				"UNEXCUSED GHSA-8979-pq6g-68rh", "excused   GHSA-rw8w-37p9-mrrp", "excused   GHSA-3jpx-57gj-w458")
 		})
 
+		// #836: orjson 3.13.0 holds on four entries, one per advisory OSV reports against it; none of
+		// them acknowledges a fix, because none is published.
+		t.Run("each orjson entry is load-bearing", func(t *testing.T) {
+			const orjsonPin = "3.13.0"
+			if p := readInstallLocks(t)[installLocks[1]]["orjson"]; p.version != orjsonPin {
+				t.Fatalf("%s pins orjson==%s; the OSV fixture models orjson==%s", installLocks[1], p.version, orjsonPin)
+			}
+			unpublishedFix := func(e advisoryException) string {
+				if e.FixAvailable == nil {
+					return ""
+				}
+				return fmt.Sprintf("%s acknowledges fix %q, but OSV publishes no fix for it", e.ID, *e.FixAvailable)
+			}
+			ids := []string{"PYSEC-2026-4403", "PYSEC-2026-4404", "PYSEC-2026-4405", "PYSEC-2026-4406"}
+			for _, id := range ids {
+				held := -1
+				for i, e := range register {
+					if e.ID == id && e.Package == "orjson" && e.Version == orjsonPin {
+						held = i
+					}
+				}
+				if held < 0 {
+					t.Errorf("%s has no %s entry for orjson@%s", advisoryRegisterPath, id, orjsonPin)
+					continue
+				}
+				if v := unpublishedFix(register[held]); v != "" {
+					t.Error(v)
+				}
+				fixed := "3.13.1"
+				withFix := register[held]
+				withFix.FixAvailable = &fixed
+				if unpublishedFix(withFix) == "" {
+					t.Errorf("%s with fix_available %q is not flagged", id, fixed)
+				}
+				want := []string{"UNEXCUSED " + id}
+				for _, other := range ids {
+					if other != id {
+						want = append(want, "excused   "+other)
+					}
+				}
+				without := append(append([]advisoryException(nil), register[:held]...), register[held+1:]...)
+				wantAuditExit(t, r.run(shippedTreeWith(t, without), db, earliest), false, want...)
+			}
+		})
+
 		// #797 KR-3: the release below each ADR-030 selection carries the advisory that selected it.
 		t.Run("the release below each ADR-030 selection fails the audit", func(t *testing.T) {
+			// Another pin's requirement selected these, not an advisory, so the release below them carries none to prove.
+			requirementDriven := []string{"idna", "httpcore2", "mcp", "sqlalchemy"}
+			var rows []string
 			for _, c := range []struct{ name, selected, below, advisory string }{
-				{"litellm", "1.111.0", "1.110.4", "UNEXCUSED GHSA-w5h5-479w-p5hx"},
+				{"litellm", "1.112.2", "1.112.1", "UNEXCUSED GHSA-mr5r-2ffj-28wp"},
 				{"httpx2", "2.12.0", "2.11.0", "UNEXCUSED GHSA-8xx6-hgc6-gc2m"},
 				{"simpleeval", "1.0.5", "1.0.4", "UNEXCUSED GHSA-44vg-5wv2-h2hg"},
+				{"semver", "3.1.3", "3.1.2", "UNEXCUSED GHSA-3qgw-g8j9-rcg4"},
+				{"mako", "1.4.2", "1.4.1", "UNEXCUSED GHSA-5639-2j2p-m4mx"},
+				{"protobuf", "5.29.6", "5.29.5", "UNEXCUSED GHSA-7gcm-g887-7qv7"},
+				{"filelock", "4.4.2", "4.4.1", "UNEXCUSED GHSA-57mj-2m8m-5rrq"},
+				{"filelock", "4.4.2", "4.3.0", "UNEXCUSED GHSA-wr33-425q-xc9r"},
+				{"filelock", "4.4.2", "4.3.0", "UNEXCUSED GHSA-fc9f-wpf7-548x"},
 			} {
+				rows = append(rows, c.name)
 				t.Run(c.name, func(t *testing.T) {
 					tree := shippedTreeWith(t, register)
 					lock := filepath.Join(filepath.Dir(filepath.Dir(tree)), filepath.FromSlash(installLocks[1]))
@@ -974,6 +1071,21 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 					}
 					wantAuditExit(t, r.run(tree, db, earliest), false, c.advisory)
 				})
+			}
+			for _, name := range adr030Selected {
+				if !slices.Contains(requirementDriven, name) && !slices.Contains(rows, name) {
+					t.Errorf("ADR-030 selection %s has no release-below row: add one, or list %s as requirement-driven", name, name)
+				}
+			}
+			for _, name := range rows {
+				if !slices.Contains(adr030Selected, name) || slices.Contains(requirementDriven, name) {
+					t.Errorf("release-below row %s is not an ADR-030 selection an advisory drove", name)
+				}
+			}
+			for _, name := range requirementDriven {
+				if !slices.Contains(adr030Selected, name) {
+					t.Errorf("requirement-driven %s is not in adr030Selected: remove it from requirementDriven", name)
+				}
 			}
 		})
 	})
@@ -1108,6 +1220,41 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 		prerelease := ghAdvisory("GHSA-prer-0000-0001", "", ghVuln{">= 1.104.0rc1, < 1.104.0rc2", patched("1.104.0rc2")})
 		wantAuditExit(t, litellmAdvisoryRun(t, "1.93.2", prerelease, baseRegister()), true)
 		wantAuditExit(t, litellmAdvisoryRun(t, "1.104.0rc1", prerelease, baseRegister()), false, "GHSA-prer-0000-0001")
+		for _, c := range []struct {
+			version  string
+			affected bool
+		}{
+			{"1.108.24", true}, {"1.108.25", false}, {"1.111.0", true}, {"1.112.1", true}, {"1.112.2", false},
+			{"1.113.0.dev1", true}, {"1.113.0rc1", true}, {"1.113.0rc2", false}, {"1.113.0", false},
+		} {
+			t.Run("dev-release range at "+c.version, func(t *testing.T) {
+				if c.affected {
+					wantAuditExit(t, litellmAdvisoryRun(t, c.version, mr5r, baseRegister()), false, "GHSA-mr5r-2ffj-28wp [] GitHub BerriAI/litellm "+c.version+" (yes)")
+				} else {
+					wantAuditExit(t, litellmAdvisoryRun(t, c.version, mr5r, baseRegister()), true)
+				}
+			})
+		}
+		for _, c := range []struct{ rng, fixed, version, status string }{
+			{">= 1.0.0a1, < 1.0.0b1", "1.0.0b1", "1.0.0.dev9", "no"},
+			{">= 1.0.0a1, < 1.0.0b1", "1.0.0b1", "1.0.0a1", "yes"},
+			{">= 1.0.0a1, < 1.0.0b1", "1.0.0b1", "1.0.0b1", "no"},
+			{">= 1.0.0b1, < 1.0.0rc1", "1.0.0rc1", "1.0.0b2", "yes"},
+			{">= 1.0.0b1, < 1.0.0rc1", "1.0.0rc1", "1.0.0rc1", "no"},
+			{"< 1.0.0a1", "1.0.0a1", "1.0.0.dev9", "yes"},
+			{">= 1.0.0rc1, < 1.0.1", "1.0.1", "1.0.0", "yes"},
+			// The audit ranks no post-release, so this bound fails closed; adding a .post rung must change this row on purpose.
+			{"< 1.0.0.post1", "1.0.0.post1", "1.0.0", "unparseable"},
+		} {
+			t.Run("suffix ladder "+c.rng+" at "+c.version, func(t *testing.T) {
+				res := litellmAdvisoryRun(t, c.version, ghAdvisory("GHSA-ladr-0000-0001", "", ghVuln{c.rng, patched(c.fixed)}), baseRegister())
+				if c.status == "no" {
+					wantAuditExit(t, res, true)
+				} else {
+					wantAuditExit(t, res, false, "UNEXCUSED GHSA-ladr-0000-0001 [] GitHub BerriAI/litellm "+c.version+" ("+c.status+")")
+				}
+			})
+		}
 	})
 
 	t.Run("an unparseable range fails closed unless registered", func(t *testing.T) {

@@ -92,10 +92,16 @@ Investigation Progress:
    any comments
 2. Read the problem description carefully — note the user's exact symptoms, what they
    expected, and what actually happened
-3. Record every decision the user has already made about this issue — success criteria
-   they approved, anything they ruled in or out, whether they asked for dispatch — as
-   verbatim quotes in `${TMPDIR:-/tmp}/github-issue-frame.md`, the frame worksheet. They
-   stand. Only Phase 3's sort can re-open one, by its one question
+3. Record, as verbatim quotes in `${TMPDIR:-/tmp}/github-issue-frame.md`, the frame worksheet:
+   - **Decisions**: success criteria the user approved, anything they ruled in or out,
+     whether they asked for dispatch. They stand. Only Phase 3's sort can re-open one.
+   - **Suggestions**: how the user imagined the fix might work: an example, a maybe, an
+     idea they said may not be the best way. A suggestion is not a decision. It never
+     becomes a key result, a scope constraint, or the premise of a sentence; it appears
+     only under Additional Context, labelled as the user's idea.
+   - **Build and measurement**: who will implement the issue, where they work, and what
+     that environment can and cannot run (a test suite, live services, a second copy of
+     the system). Ask the user what you do not know.
 
 Treat the report as the *entry point*, not the *boundary*, of the problem — Phase 3 tests
 whether it is the right altitude.
@@ -185,9 +191,9 @@ Column 3 is load-bearing. If it is "no," the reported problem sits *below* its c
 column 4 must remove the cause, not only the symptom.
 
 Then apply the elevation test: could a change to a boundary or abstraction *delete* the
-concern's substrate, rather than guard one path to it? If so, name that boundary under
-Additional Context as information for the implementer, not a requirement of this issue.
-For a systemic or architectural defect, invoke `/architecture-elevation` and carry its
+concern's substrate, rather than guard one path to it? Answer it in the frame worksheet.
+The issue states only the structural cause, under Additional Context, never the boundary
+to build: the design is the implementer's. For a systemic or architectural defect, invoke `/architecture-elevation` and carry its
 verdict the same way.
 
 **Sort every finding beyond the report by the Objective.** Give a row to every defect, gap,
@@ -281,11 +287,11 @@ reported symptom. Where the break occurs and — for an incident — its actual 
 - [Gotcha 1: something non-obvious the implementer should know]
 - [Gotcha 2: environment differences, data format issues, etc.]
 - [Gotcha 3: related but not broken things worth being aware of]
-- [Any frame or elevation finding — information for the implementer, not a requirement]
+- [Any frame or elevation finding — the structural cause, never a design]
 
 ### Acceptance Criteria
 
-- **KR-1** — Count of [what must stop happening]: 0. Measured against: [what the consumer reads after the change, or a source the change cannot alter]. Scope: [the whole population, e.g. 100% of X].
+- **KR-1** — Count of [what must stop happening]: 0. Measured against: [what the consumer reads after the change, or a source the change cannot alter]. Scope: [a finite set someone can list and measure, e.g. every row of X].
 - **KR-2** — Percentage of [population] that [state that must hold]: 100%. Measured against: [...]. Scope: [...].
 ```
 
@@ -310,6 +316,10 @@ reported symptom. Where the break occurs and — for an incident — its actual 
   "Percentage of … that is the same as before the change: 100%".
 - **One requirement per key result.** When a key result joins two conditions ("its value,
   or its other reasons, differ"), split it into two key results.
+- **Measure the outcome, never a design.** A key result names what changes for a consumer,
+  not an action, message, or component the fix would introduce.
+- **Measure what can be measured**: a finite set, where Build and measurement says someone
+  can, with the same answer each time. Never every future run; never two runs compared.
 - **Measure against what the consumer reads, or a source the change cannot alter.**
   Measure against the screen, the API response, or the document the consumer reads after
   the change, or against a source the change cannot alter: filed data, or a baseline
@@ -333,7 +343,7 @@ writing "none" only after reading every section of the body.
 
 1. **Scope constraints** — Does the body constrain the scope of the fix (e.g., "no
    changes to X", "read-only on Y", "cleanup only", "no new features")? Quote every
-   such constraint. For each: is it a decision in the frame worksheet, or did I add it? If I added
+   such constraint. For each: is it a decision in the frame worksheet (a suggestion is not), or did I add it? If I added
    it, remove it — editorial scope decisions masquerading as user requirements bias
    every downstream reader.
 
@@ -341,7 +351,9 @@ writing "none" only after reading every section of the body.
    path, command substitution, variable, or implementation approach as "the correct"
    / "the right" / "the equivalent" / "the substitute" / the suggested replacement?
    Quote each. Remove every one — naming the mechanism is prescription, including
-   when offered as an example.
+   when offered as an example. Then quote every sentence that presupposes how the fix
+   works ("when X is refused", "the redirect") and rewrite it in terms of the outcome or
+   today's system, and confirm each suggestion in the body is labelled as the user's idea.
 
 3. **Mechanical transforms** — Does any list or table in the body imply the
    implementer must transform each enumerated item identically to satisfy an
@@ -432,14 +444,25 @@ writing "none" only after reading every section of the body.
    - **Ground truth**, for each key result: name who reads its "Measured against" source,
      and why the change cannot alter that source. A source the changed code produces
      afresh is not ground truth; rewrite it to what the consumer reads after the change.
+   - **Design neutrality**, for each key result: name two materially different designs that
+     would each deliver the Objective, one unlike any suggestion in the frame worksheet.
+     Can both meet it? It must be "yes"; a "no" means it measures a design, so rewrite it
+     to that design's intended outcome, unless a quoted decision requires it. A necessity
+     reason that depends on a design is circular and does not count.
+   - **Measurability**, for each key result: who measures it, where, over which finite set,
+     and does measuring twice give the same answer? It must be "yes"; an open-ended
+     population, two runs compared, or a place that does not exist for whoever measures
+     is a "no". When only someone other than the implementer can measure it, how is the
+     user's decision: ask once and record the answer under Decisions.
 
 Any "yes" on 1-4 requires removing the offending content; a FAIL on 6 requires widening
 the frame (or the user's quoted answer to the sort's question); a FAIL on 7, a "yes" to any necessity or
-one-requirement question, a "no" to sufficiency, or a ground truth the change can alter
-requires rewriting the key results. Re-read the revised draft and re-run the checklist
-until 1-4 return "none", 5 is covered, 6 passes, and 7 prints `KR FORM: PASS` with every
-necessity and one-requirement answer "no", the sufficiency answer "yes", and every ground
-truth one the change cannot alter.
+one-requirement question, a "no" to sufficiency, design neutrality or measurability, or a
+ground truth the change can alter requires rewriting the key results. Re-read the revised
+draft and re-run the checklist until 1-4 return "none", 5 is covered, 6 passes, and 7
+prints `KR FORM: PASS` with every necessity and one-requirement answer "no", the
+sufficiency, design-neutrality and measurability answers "yes", and every ground truth
+one the change cannot alter.
 
 ### Phase 6: Post
 
@@ -482,6 +505,8 @@ The anti-patterns below name the ones that happen before the draft exists.
 | A key result that removing a surface would satisfy | "Every surface shows the right figure" is met by deleting surfaces; the consumer loses what it read | Write it so it holds only while the consumer still reads the outcome there |
 | Deferring a deeper root the investigation found to a "follow-up" | Closes a narrow issue green while the real defect is documented-but-unfixed — documenting a hole is not filling it | It belongs to this issue (Phase 3's sort); only the user's quoted answer to the sort's question leaves it out |
 | Asking the user to widen-or-defer a finding the Objective does not depend on, or a scope they already set | Each question re-opens a settled decision and proposes scope creep | Phase 3's sort: a "yes" row gets no key result and no question, and Phase 1's recorded decisions stand |
+| A key result that measures the user's suggestion | The implementer builds the suggestion whether or not it is the best way; the design question the user left open is closed | Record it under Suggestions (Phase 1); every key result passes design neutrality (Phase 5) |
+| A key result no one can measure where the work is built | It can never be shown met, so "done" becomes a judgment call | Record Build and measurement (Phase 1); every key result passes measurability (Phase 5) |
 | A key result measured against a recomputation by the code being changed | It confirms only the new code; stored results from before the change, which readers still see, go unchecked | Measure against what the consumer reads after the change, or a source the change cannot alter |
 | A key result that counts a negation ("… that are not excluded: 0", "… differs: 0") | Readers have to decode a double negative to learn what must hold | "Count of [what must stop happening]: 0" or "Percentage of [population] that [state that must hold]: 100%" |
 | Two requirements in one key result | One can fail while the other passes, and the result reads as half met | One condition per key result |
