@@ -230,6 +230,26 @@ CI that runs on pull requests.
 `design-phase-impl` writes one phase per dispatch: it finds the next pending phase itself and re-reads
 every file that phase touches, so the spec matches the code as earlier phases left it.
 
+### 5. Deliver on branches instead of pull requests
+
+One switch stops every agent in the factory from opening new pull requests. They push their work to a
+branch on origin instead:
+
+```bash
+af remoteonly on        # stop new pull requests; agents push branches instead
+af remoteonly off       # agents open pull requests again
+af remoteonly status    # current state, who set it and when, and what is waiting for you
+```
+
+No formula changes, and sessions already running follow the mode. An agent that tries to open a pull
+request anyway is refused before the command runs and told to push its branch, whether it uses `gh` or
+an MCP tool that creates pull requests ([ADR-031](docs/architecture/adrs/ADR-031-remoteonly-guard.md)).
+Everything else on pull requests keeps working: comments, reviews, edits, marking ready, merging,
+closing, and pushes to a branch that already has a pull request. The rest of the factory follows the
+mode: the fidelity gate accepts a branch delivery, a dispatched workflow finishes at its last phase that
+does not need a pull request, and `af done` closes a delivering run's last step only once its commits are
+on origin. Run `on` and `off` from a host shell; agents can read the mode but cannot change it.
+
 ## Creating Custom Agents from Skills (the REAL value)
 
 This is the core workflow: turn a SKILL.md into an autonomous agent.
@@ -298,7 +318,7 @@ Twenty-eight formulas ship with the factory (see [docs/formulas.md](docs/formula
 |---------|----------|---------|
 | Implementation | `rapid-implement`, `rapid-increment`, `fable-implement`, `fable-increment`, `rapid-soldesign-engineer` | Structured feature implementation with quality gates; `rapid-soldesign-engineer` builds a reviewed phased plan, phase by phase, into a pull request |
 | Design | `design`, `design-v3`, `design-v7`, `design-plan-impl`, `design-phase-impl`, `rapid-soldesign`, `rapid-soldesign-plan`, `web-design`, `multi-agent` | Design exploration with constraint verification; `rapid-soldesign` delivers a solution design that ends at the design PR (no implementation plan); `design-phase-impl` writes the next phase of a reviewed plan as a spec an implementer can follow; `multi-agent` coordinates persistent analysts for deep architecture questions |
-| Review | `mergepatrol`, `ultra-review`, `fable-review`, `fable-secure` | PR review, merge workflow, deep multi-pass review, and security-program review |
+| Review | `mergepatrol`, `ultra-review`, `fable-review`, `fable-secure` | PR review, a merge workflow that resolves merge conflicts itself, deep multi-pass review, and security-program review |
 | Root cause | `rootcause-all`, `investigate` | Failure investigation and verified root-cause analysis |
 | Multi-provider | `gpt-fable-review`, `gpt-rootcause-all` | Review and root-cause variants that run on OpenAI models via the gateway (see `af config models`) |
 | Utility | `factoryworker`, `minimalworker`, `gherkin-breakdown`, `github-issue`, `marketing-cycle`, `lineage` | General workers, scenario breakdown, issue authoring, a self-marketing cycle for the repo the factory serves, and `lineage` — an inheritance audit that tests the memory-vault notes an agent inherited before it acts on them, keeping or expiring each |
@@ -310,7 +330,7 @@ Thirteen skills are embedded and written to `.claude/skills/` during `af install
 | Skill | Purpose |
 |-------|---------|
 | `/formula-create` | Create a formula TOML from a description or a SKILL.md |
-| `/github-issue` | Create well-documented GitHub issues from the current (or specified) context |
+| `/github-issue` | Create well-documented GitHub issues, with key results you can measure, from the current (or specified) context |
 | `/documentation-update` | Audit and update a documentation file (.md) against the codebase, citing source lines |
 | `/architecture-docs` | Generate or refresh the `/docs/architecture/` corpus, grounded in code and git history |
 | `/architecture-elevation` | Validate the architectural altitude of a root cause or proposed fix before review |
@@ -449,6 +469,7 @@ af down [agents...] [--all]        # stop sessions (factory-wide teardown is ope
 af attach <agent>                  # attach to a running session
 af install --init                  # initialize factory
 af install <role>                  # provision an agent
+af remoteonly on|off|status        # agents push branches instead of opening new pull requests (on/off are operator-only)
 ```
 
 ### Messaging

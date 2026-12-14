@@ -3,6 +3,58 @@
 Notable changes to agentfactory. The project began 2026-05-01; snapshot tags `V001`–`V012`
 mark pre-release checkpoints. `v0.1.0` is the first formal release.
 
+## Unreleased
+
+One switch stops new pull requests factory-wide so agents deliver on branches; mergepatrol
+resolves merge conflicts itself; and the gateway, Go and Node.js pins move off known advisories.
+(#150)
+
+### Deliver on branches instead of pull requests
+
+- New `af remoteonly on|off|status`: `on` makes every agent in the factory push its work to a branch
+  on origin instead of opening a new pull request, and `off` puts pull-request work back. No formula,
+  role or run changes either way, and sessions already running follow the mode. Comments, reviews,
+  edits, marking ready, merging, closing and pushes to a branch that already has a pull request keep
+  working. (#150)
+- An agent that tries to open a pull request anyway is refused before the call runs and told to push
+  its branch. This covers `gh pr create`, `gh pr revert`, `gh agent-task create`, `gh api` calls that
+  create a pull request, and MCP tools named `…__create_pull_request`
+  ([ADR-031](docs/architecture/adrs/ADR-031-remoteonly-guard.md)). (#150)
+- The factory follows the mode: the fidelity gate accepts a branch delivery; a dispatched workflow
+  finishes at its last phase that does not need a pull request; `af done` closes a delivering run's
+  last step only once its commits are on origin; `rapid-soldesign-plan` and `rapid-soldesign` hand
+  work on by branch; an improvement edit that adds or removes pull-request text while the mode is on
+  is held for you; and memory notes recorded under the mode are marked once it is off. A formula with
+  its own `remoteonly` input keeps working as written. (#150)
+- Run `on` and `off` from a host shell. Agents can read the mode with `af remoteonly status`, which
+  shows who set it and when and what is waiting for you, but cannot change it. `on` refuses until
+  the `af` that agent hooks find first on `PATH` is the same build. (#150)
+
+### mergepatrol resolves merge conflicts itself
+
+- A `merge_ready` pull request whose conflict survives the rebase and a plain merge is now resolved
+  by mergepatrol. It reads the pull request and the upstream commits first, keeps both sides'
+  changes, regenerates generated files with your repository's own command, runs your tests on the
+  merged tree and pushes with a plain push. It comments on the pull request with what it combined,
+  waits for CI, and lands a branch that carries a merge commit with `--merge` so the resolution is
+  kept. When both changes cannot stand, it mails the manager and comments on the pull request. (#150)
+
+### Also (#150)
+
+- `github-issue` writes key results that measure an outcome rather than a design, that two different
+  designs could each meet, and that name who measures them, where and over what set. The issue keeps
+  your suggestions apart from your decisions, and the formula runs the same checks as the skill.
+  (#150)
+- Pins: litellm 1.112.2 (from 1.111.0), filelock 4.4.2, semver 3.1.3, Go 1.27.5 and Node.js
+  22.24.0. No orjson release fixes PYSEC-2026-4403 to 4406, so the gateway loads meteorjson, Trail of
+  Bits' fork of orjson that fixes them; any Python that shares the gateway's site-packages gets
+  meteorjson for `import orjson` too ([USING_LITELLM.md](USING_LITELLM.md)). The advisory audit reads
+  versions such as `1.113.0.dev1`, and `make test` fails if any of these pins falls back. (#150)
+- Upgrade: from your project root run `af install --agents` (add `--litellm` if you run the
+  gateway), then `af up`. Your gateway restarts once on the new lock. In a session started before
+  the upgrade, MCP pull-request tools are refused once you run `af down <agent>` and
+  `af up <agent>`. (#150)
+
 ## v0.6.0 — 2026-11-29
 
 Two new agents take a reviewed plan to a pull request, phase by phase; every formula step reports
