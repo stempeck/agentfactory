@@ -16,7 +16,7 @@ audit, story, Tier A, Tier B drafts and publish support. The subject is the work
   (the cycle af-b6091b1a article; passes the runbook `### homepage-allowlist` prefix `https://medium.com`).
 - Pinned repositories (`stempeck`): agentfactory, stempeck. This is unchanged.
 - Main CI: the `test` workflow on `3a3cbe48` (push, the #150 merge) is green on all seven jobs, including
-  `advisory-decay`. The five scheduled runs before it, on `3a2b75f4` (2026-12-09 to 2026-12-13), failed
+  `advisory-decay`. The twelve scheduled runs before it, on `3a2b75f4` (2026-12-02 to 2026-12-13), failed
   only `advisory-decay` (every other job is gated off the schedule, `.github/workflows/test.yml:3–4`).
   Run 49071509158 (2026-12-13) lists `UNEXCUSED` advisories for filelock 4.2.9 (30 lines), Go stdlib
   1.27.4 (6), orjson 3.13.0 (4) and semver 3.1.2 (1).
@@ -82,7 +82,8 @@ which prints nothing (exit 1): no table row and no backlog line in the ledger na
    (`py/litellm-requirements.in:20–21`; USING_LITELLM.md). The four orjson IDs are excused in
    `.github/advisory-exceptions.json` with that evidence, `recheck_by` 2027-01-12. The audit now orders
    `.devN` pre-releases (`.github/advisory-audit.sh`), and `make test` fails if any of these pins falls
-   back. The daily `advisory-decay` job went red on 2026-12-09 and stayed red until the #150 merge turned
+   back. The daily `advisory-decay` job went red on 2026-12-02 (run 46817444694: semver 3.1.2, "1 unexcused"), added
+   filelock by 2026-12-07 and orjson + Go stdlib by 2026-12-11, and stayed red until the #150 merge turned
    main green (Snapshot above).
 
 Carried untold (from the ledger backlog): the issue-to-merge chain run for real; advisory findings become
@@ -102,7 +103,7 @@ appears in the binary's own `Available Commands` list or its positional usage li
 | `mergepatrol` = "PR review, merge workflow" | README.md:301 | `mergepatrol.formula.toml:379–485` now resolves true conflicts and lands with `--merge` | **STALE** (undersells #150) |
 | "Thirteen skills are embedded" | README.md:308 | `ls -d internal/cmd/install_skills/*/` = 13 = `.claude/skills/*/`; the table lists all 13 | VERIFIED |
 | Security section: digests for Claude Code, Codex, gh, Go, OpenObserve, Playwright; signed apt for Ubuntu security + Node.js; pip `--require-hashes` | README.md:77–85 | `quickstart.sh:76–108` (`*_SHA256*`/`*_SHA512` for all six), :191 (`nodejs) integrity="apt-signed (nodesource)"`), `supply-chain-lint` job | VERIFIED |
-| "A daily CI audit runs every pinned package against the advisory databases" | README.md:87–88 | `test.yml:55–56` cron `17 5 * * *`; `advisory-decay` has no `if:` (:341–344) and runs `.github/advisory-audit.sh` (:360); it ran red daily 2026-12-09..13 | VERIFIED |
+| "A daily CI audit runs every pinned package against the advisory databases" | README.md:87–88 | `test.yml:55–56` cron `17 5 * * *`; `advisory-decay` has no `if:` (:341–344) and runs `.github/advisory-audit.sh` (:360); it ran red daily 2026-12-02..13 (`gh run list --workflow test.yml --branch main`) | VERIFIED |
 | Prerequisites "Go 1.24+" | README.md:102 | `go.mod`: `go 1.24.2`, `toolchain go1.27.5` | VERIFIED |
 | Prebuilt `af` + `webui` binaries for linux amd64/arm64 + `SHA256SUMS` since v0.4.0 | README.md:124–125 | Ledger v0.4.0/v0.5.0/v0.6.0 rows; `gh release view v0.6.0 --json assets` (last cycle) | VERIFIED |
 | `quickstart.sh --litellm --litellm-auth=codex-subscription` | README.md:149 | `af install --help` lists `--litellm`, `--litellm-auth` (api-key or codex-subscription) | VERIFIED |
@@ -144,7 +145,7 @@ and `gh run view <id> --log-failed`, and advisory claims with `.github/advisory-
    `af remoteonly status` counting it. It fits the target phrases (Claude Code, autonomous agents,
    multi-agent orchestration) and is generic to any Claude Code user (hook-level refusal before the call).
 2. **The daily audit caught it, the pins moved** (NEW 4). It fits the security positioning the operator
-   set (#125): main went red on 2026-12-09 when new advisories hit filelock, semver, orjson and the Go
+   set (#125): from 2026-12-02 main's daily audit flagged new advisories in semver, then filelock, orjson and the Go
    stdlib, and #150 moved every pin, including a fork swap (meteorjson) where no upstream fix exists. It
    can be shown with real CI runs (red scheduled runs → green merge run). Strong as a supporting beat.
 3. **mergepatrol resolves merge conflicts itself** (NEW 2). High pain (conflicting agent PRs stall a

@@ -156,3 +156,92 @@ v0.7.0 release flag for deliver, the default channel plan (Medium only, as last 
 - Release decision for deliver (noted, not executed): #150 is merged (`3a3cbe48`), main CI is green on it,
   and no release contains it. A new factory-wide mode + mergepatrol conflict resolution + advisory pin
   moves is a meaningful boundary for **v0.7.0**. The operator decides at deliver; release only after merge.
+
+## GATE-3
+
+Diff checked: `git diff origin/main...HEAD` (README.md, CHANGELOG.md, and this cycle's `.marketing/` records).
+Binary: `af-head` built from `3a3cbe48`, and the branch changes no Go code.
+
+1. **Unproven commands/flags — none.**
+   - `af remoteonly on|off|status`: binary usage `af remoteonly [on|off|status] [flags]`, and listed in root
+     `Available Commands` ("remoteonly  Toggle or show remote-only delivery (no new pull requests)").
+   - Refused routes `gh pr create`/`new`, `gh pr revert`, `gh agent-task create`, `gh api` creating a pull
+     request, MCP `…__create_pull_request`: ADR-031 "What it refuses" table. They are also exercised by #150's
+     own tests, run this session from this checkout with the Makefile's temp dirs:
+     `--- PASS: TestRemoteonlyClassify_RefusesCreationRoutes`, `--- PASS: TestRemoteonlyGuard_RefusesWithDenyJSONAndEvent`,
+     `--- PASS: TestRemoteonlyGuard_MCPCreateRoute`. The test table holds 36 rows for revert/agent-task/api-pulls/
+     `createPullRequest`.
+   - "Everything else keeps working" (comment, review, edit, ready, merge, close, `git push`):
+     `--- PASS: TestRemoteonlyClassify_AdmitsEverythingElse`, `--- PASS: TestRemoteonlyGuard_AdmitsSilently`.
+     Admit rows include `gh pr close 1`, `gh pr comment …`, `gh pr edit 1`, `gh pr merge 1`, `gh pr ready 1`,
+     `gh pr review 1`, `git push`.
+   - "agents can read the mode but cannot change it" / "Run `on` and `off` from a host shell":
+     `remoteonly.go:72` "remoteonly toggle refused: agent context"; `--- PASS: TestRemoteonly_OnOffRequireOperator`.
+   - "`on` refuses until the `af` that agent hooks find first on `PATH` is the same build": `remoteonly.go:82`;
+     `--- PASS: TestRemoteonlyOn_RefusesUntilGuardWired`.
+   - "fidelity gate accepts a branch delivery": `turn.go` `effectRemoteonly` is written into the grader input
+     when the mode is on ("pushes its branch to origin instead … a check only a pull request can pass is
+     skipped"), `fidelity_gate_intervention_test.go` "the remoteonly line reaches the grader".
+   - Dispatch, `af done`, improvement, memory, rapid formulas: `dispatch.go` `phaseBranchDelivered`; `done.go`
+     "a delivering run's last close waits until its commits are on origin"; `improvement.go`
+     `remoteonlyHeldNote`; `memory.go` `remoteonlyMarking`; `rapid-soldesign-plan.formula.toml` `DELIVERY_BRANCH`.
+   - mergepatrol: `merge_ready` (`mergepatrol.formula.toml:14`), regenerate (:447), plain push (:470, :477),
+     `--merge` (:359, :394), mail manager (:589), PR comment (:594).
+   - Upgrade line `af install --agents`, `--litellm`, `af up`, `af down <agent>`: `af install --help` lists
+     `--agents` and `--litellm`; `up`/`down` in root `Available Commands`.
+   - `make test` pin guard: `internal/cmd/quickstart_pins_test.go`, `gateway_orjson_redirect_test.go`;
+     `1.113.0.dev1`: `advisory_decay_test.go:1228`.
+2. **Unrecounted counts — none.** The README/CHANGELOG diff asserts no formula, skill or agent count. A
+   numeric scan of the added lines finds only versions (litellm 1.112.2/1.111.0, filelock 4.4.2, semver
+   3.1.3, Go 1.27.5, Node.js 22.24.0, each matched to `py/litellm-requirements.in` / `quickstart.sh`
+   `GO_TOOLCHAIN_VERSION` / `NODE_APT_VERSION`), the advisory range "PYSEC-2026-4403 to 4406"
+   (`py/litellm-requirements.in:20`) and the section number "5.". Counts in the `.marketing/` records
+   (28 formulas, 13 skills, 18 topics, 17 claim rows) were recounted from the filesystem / gh this session.
+3. **Unverified URLs — none.** README/CHANGELOG add only two relative links:
+   `docs/architecture/adrs/ADR-031-remoteonly-guard.md` and `USING_LITELLM.md` (both exist: `ls`).
+   No `http(s)://` URL is added there. The `.marketing/` records carry issue/comment URLs returned by `gh`
+   (#151 and comment 7685862579) and the homepage URL read from `gh repo view`.
+4. **Unshipped promises outside Roadmap — none.** `grep -niE 'coming soon|will (ship|land|add)|planned|soon|future|roadmap'`
+   over the added lines matches nothing. Every feature described is in merged `3a3cbe48`.
+
+GATE-3 VERDICT: PASS
+
+## Step 12 — Phase 4: Tier B drafts
+
+- Voice recalibrated first: runbook §1 voice law + calibrations 2026-09-22 / 2026-11-01, the cycle-1 LinkedIn
+  top block, `cycle-af-50cdad6b-linkedin.md`, `cycle-af-a6b105d1-medium.md` (operator-reconciled PR #129
+  text), and the newest published final: the cycle af-b6091b1a article, read from the live Medium RSS
+  (`content:encoded`). It matches the approved draft word for word; the operator changed only the title, to a
+  plain outcome statement.
+- Long-form: `.marketing/cycle-af-48b34859-medium.md`, with a DRAFT header and an untouched
+  `## Operator Decision` form. The hook is the operator's own #149 sentence, quoted verbatim; one mechanics
+  fix ("PR's" → "PRs") is listed in the file. Title, subtitle with the Positioning phrases, a failure-mode
+  hook, what shipped, what the operator can DO, the repo link, the question + "Happy to help", and the
+  motto. No limits set piece (Voice calibration 2026-11-01 supersedes the formula's "honest limitations"
+  beat, as the runbook records).
+- Short-form: **SKIP**. The operator approved the default "Medium only" plan on #151, so no LinkedIn draft
+  was written.
+- Figure: `.marketing/cycle-af-48b34859-screen-refusal.png`, captured as real output. `af-head` (built at
+  `3a3cbe48`) ran in a scratch factory under the git-ignored agent dir, with mode file `on` written the way
+  #150's tests do (`roWriteState`) and `AF_ROOT` naming the scratch root. Our factory's mode was never
+  touched and stays `off`. Verdicts: `gh pr create --fill` → deny JSON with `remoteonlyRefusal`;
+  `mcp__github__create_pull_request` (via `af remoteonly guard`) → deny; `git push -u origin HEAD` and
+  `gh pr comment 12 --body ok` → no output (allowed). `af remoteonly status` printed "refused since last on:
+  2" with both entries. `af remoteonly on` was refused in agent context even there ("remoteonly toggle
+  refused: agent context"), so the operator-only guard was not bypassed. It was rendered as a terminal view
+  with verbatim values; omitted status lines (scratch-only warnings) are marked ⋯ in the figure. The
+  scratch factory was deleted afterward.
+- Paste vehicle: `.marketing/cycle-af-48b34859-paste.html`, generated from the draft by
+  `fig-src/md2paste.py` (git-ignored agent dir), with semantic h2/strong/code/pre/ul and the figure embedded
+  by relative src. A headless-chromium screenshot shows no literal markdown, and the figure renders. The
+  article has no not-yet-live URL (repo link only).
+- **Correction recorded:** while verifying the draft, `gh run list --workflow test.yml --branch main` showed
+  main's daily `advisory-decay` went red on **2026-12-02** (run 46817444694: semver 3.1.2 only), not
+  2026-12-09 as Steps 5/6 and the #151 proposal said. The earlier list was the last 6 runs across all
+  workflows. Filelock was added by 2026-12-07, and orjson + Go stdlib by 2026-12-11. The audit and story
+  records are corrected in place; the Step 5 line above ("five scheduled runs … 2026-12-09 to 2026-12-13")
+  is true but incomplete; there were twelve, from 2026-12-02. A correction was posted on #151
+  (issuecomment-7685996747). The draft says "Starting December 2 … semver first, then filelock, orjson and
+  the Go standard library".
+- Also verified for the draft: v0.6.0 `mergepatrol.formula.toml` filed a "Resolve merge conflicts" task and
+  then "**Skip this PR**" on a true conflict (the "used to get skipped" line).
