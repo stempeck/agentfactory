@@ -58,12 +58,46 @@ func TestFormulaTemplateDrift(t *testing.T) {
 		}
 		baseName := strings.TrimSuffix(tmplName, ".md.tmpl")
 		switch baseName {
-		case "manager", "supervisor":
+		case "manager", "supervisor", "autonomous":
 			continue
 		}
 		formulaPath := filepath.Join(formulaDir, baseName+".formula.toml")
 		if _, err := os.Stat(formulaPath); os.IsNotExist(err) {
 			t.Errorf("orphan template %s has no corresponding formula in %s", tmplName, formulaDir)
+		}
+	}
+}
+
+// templateSection returns text from "\n"+heading+"\n" to the next "\n## " (or EOF), or "" when absent.
+func templateSection(text, heading string) string {
+	start := strings.Index(text, "\n"+heading+"\n")
+	if start < 0 {
+		return ""
+	}
+	rest := text[start+1:]
+	if end := strings.Index(rest[len(heading):], "\n## "); end >= 0 {
+		return rest[:len(heading)+end]
+	}
+	return rest
+}
+
+// The Startup Protocol is left out on purpose: the generated agent's protocol is scoped to its own
+// formula, so it differs from the generic text by design.
+func TestAgentGenHandCopyMatchesAutonomousTemplate(t *testing.T) {
+	gen := generateAgentTemplate(embeddedFormula(t, "fable-implement.formula.toml"), "fable-implement", "autonomous")
+	raw, err := os.ReadFile("../templates/roles/autonomous.md.tmpl")
+	if err != nil {
+		t.Fatalf("read the generic autonomous template: %v", err)
+	}
+	for _, heading := range []string{"## Mail Protocol", "## Constraints", "## Memory Protocol"} {
+		want := templateSection(string(raw), heading)
+		got := templateSection(gen, heading)
+		if want == "" || got == "" {
+			t.Errorf("%s missing: in autonomous.md.tmpl=%t, in generateAgentTemplate=%t", heading, want != "", got != "")
+			continue
+		}
+		if got != want {
+			t.Errorf("generateAgentTemplate's %s differs from autonomous.md.tmpl's:\n got: %q\nwant: %q", heading, got, want)
 		}
 	}
 }

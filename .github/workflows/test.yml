@@ -170,9 +170,11 @@ jobs:
     # AF_REQUIRE_LIVE_CLAUDE: "1" is the same switch for the #673 live deny probe
     # (internal/cmd/dispatch_admit_live_probe_integration_test.go): it turns "claude not on PATH"
     # from a skip into a failure, and does the same for the window agreement test
-    # (internal/cmd/harness_window_integration_test.go) and the live renderer-pin test
-    # (internal/cmd/renderer_pin_live_788_integration_test.go). The install step below and this flag
-    # land together: the step hands the pinned harness to those three tests through
+    # (internal/cmd/harness_window_integration_test.go), the live renderer-pin test
+    # (internal/cmd/renderer_pin_live_788_integration_test.go), the remote-only live deny probe
+    # (internal/cmd/remoteonly_guard_live_probe_integration_test.go) and the #843 sub-agent route
+    # host probe (internal/cmd/subagent_route_live_probe_integration_test.go). The install step below
+    # and this flag land together: the step hands the pinned harness to those five tests through
     # AF_TEST_CLAUDE_BIN, so a missing harness is a failure of this lane, never a silent skip.
     env:
       AF_REQUIRE_REAL_STORE: "1"
@@ -337,6 +339,10 @@ jobs:
       # calls openStepOf, not that a failed read withholds Up or that starts go one at a time.
       - name: stopped card behaviour (shipped app.js, Up and start report)
         run: node web/conformance/test-stopped-card.js
+      # The decisions page builds its states, names and lifecycle from data in app.js, so the Go
+      # trace cannot see them. This boots the shipped page over the Phase 1 list goldens.
+      - name: decisions page behaviour (shipped app.js, Phase 1 list goldens)
+        run: node web/conformance/test-decisions.js
 
   advisory-decay:
     name: advisory-decay

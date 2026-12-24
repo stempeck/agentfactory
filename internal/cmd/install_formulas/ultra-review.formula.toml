@@ -14,7 +14,9 @@ which is user-triggered and billed. The agent orchestrates:
 4. Per-finding confidence scoring against a strict 0-100 rubric
 5. Aggressive filtering — findings below the confidence threshold are dropped
 6. Eligibility re-check, then ONE review submitted via the GitHub API, with
-   each finding as an INLINE comment anchored to the diff line it concerns
+   each finding as an INLINE comment anchored to the diff line it concerns —
+   or, when no finding survives the filter, ONE plain PR comment saying the
+   review completed and passed, so the PR itself shows the review ran
 
 The review is built for human triage: every finding lands as its own resolvable
 inline thread, so the operator can reply, request tweaks, or resolve threads
@@ -53,7 +55,7 @@ formula, injected by `af sling` at instantiation — never to a hardcoded recipi
 | PR not found or gh auth fails | Mail {{orchestrator}}, do not guess at the PR identity |
 | PR ineligible (closed/draft/reviewed) | Record INELIGIBLE verdict, close remaining steps with that reason, complete formula |
 | A reviewer sub-agent fails/returns nothing | Re-spawn ONLY that reviewer (not all five) |
-| Zero findings survive the filter | Record NO_ISSUES verdict, do NOT post a review, mail {{orchestrator}} the dropped-findings detail, complete formula |
+| Zero findings survive the filter | Record NO_ISSUES verdict, mail {{orchestrator}} the dropped-findings detail, post the ONE review-passed comment on the PR (phase-6: no review submission, no finding text), complete formula |
 | Finding not anchorable to a diff line | Put it in the review body with a full-sha permalink instead of an inline comment |
 | PR changed mid-review (new commits) | Re-run eligibility; if the diff materially changed, restart from phase-3-parallel-review |
 | Context filling up | Use `af handoff` to cycle to fresh session |
@@ -98,7 +100,8 @@ formula, injected by `af sling` at instantiation — never to a hardcoded recipi
 | Anchoring an inline comment to a line outside the diff | The reviews API rejects it (HTTP 422) — verify the line appears in `gh pr diff`; non-anchorable findings go in the review body with a permalink |
 | Linking code without a full sha | GitHub links MUST use the full 40-char sha — `$(git rev-parse HEAD)` inside a posted comment does not render |
 | Skipping the eligibility re-check before posting | The PR may have closed or been reviewed while you worked |
-| Pushing your branch, or opening a PR for review artifacts | Review-only formula — ZERO remote git footprint. The ONLY externally visible action is the posted PR review itself |
+| Pushing your branch, or opening a PR for review artifacts | Review-only formula — ZERO remote git footprint. The ONLY externally visible action is the posted PR review itself, or the one review-passed comment when nothing survives the filter |
+| Finishing a NO_ISSUES review with nothing on the PR | A PR that carries no trace of the review cannot be told apart from one the review never reached — post the review-passed comment in phase-6 and verify it landed |
 
 ## !IMPORTANT - MANDATORY Exact Step Execution
 Execute each formula step EXACTLY as written, in order, with no modifications.
@@ -231,7 +234,8 @@ description = """
 Verify your workspace branch state.
 A prior run created and pushed an unnecessary remote branch. This formula is
 REVIEW-ONLY: it must leave ZERO remote git footprint. The only externally
-visible action of the entire formula is the posted PR review.
+visible action of the entire formula is what phase-6 posts on the PR: the
+review, or the review-passed comment when no finding survives the filter.
 
 **Note:** You will NOT check out or build the PR under review. This step is
 about YOUR workspace hygiene — the review artifacts you produce are committed
@@ -288,8 +292,8 @@ ls "$REVIEW_DIR" 2>/dev/null
     re-create the directory fresh.
 
 **2. Check the dispatch mail / bead for special constraints:**
-e.g., a different confidence threshold, a request to always post even with
-no findings, or scope restrictions. Note any in `$REVIEW_DIR/target.md`.
+e.g., a different confidence threshold or scope restrictions. Note any in
+`$REVIEW_DIR/target.md`.
 
 **3. If NO contract exists (typical):**
 This is normal. Close this step with reason "No incoming contract".
@@ -353,7 +357,9 @@ is eligible for code review. It is INELIGIBLE if ANY of these hold:
 (c) it does not need a code review (eg. it is an automated pull request such as
     a dependency bump, or is very simple and obviously ok)
 (d) it already has a code review from this reviewer from earlier
-    (look for a PR review or comment containing the heading "### Code review")
+    (look for a PR review or comment containing the heading "### Code review";
+    a comment headed "### Review passed" records an earlier review that found
+    nothing to report and does NOT count)
 
 Run: gh pr view <number> --repo <owner/repo> --json state,isDraft,author,title,body
 And: gh pr view <number> --repo <owner/repo> --comments
@@ -603,23 +609,23 @@ Findings reviewed: N | Survived: N | Dropped: N
 
 **3. Decision logic:**
 - IF one or more findings survive → proceed to phase-6-post-comment.
-- IF ZERO findings survive → do NOT post a review. Record verdict NO_ISSUES in
-  verdict.md, then mail the orchestrator the FULL detail — the dispatcher must
-  see what was found and dropped without digging through your worktree:
+- IF ZERO findings survive → record verdict NO_ISSUES in verdict.md, then mail
+  the orchestrator the FULL detail — the dispatcher must see what was found and
+  dropped without digging through your worktree:
 ```bash
 af mail send {{orchestrator}} -s "Ultra-review complete: no issues above threshold" -m "PR: <url>
 Findings reviewed: <N>, none scored >= {{min_confidence}}.
-No review posted (per protocol).
+No findings posted; phase-6 posts the review-passed comment on the PR.
 
 Dropped findings (score < {{min_confidence}}):
 <paste the dropped-findings table from verdict.md verbatim>
 
 Full artifacts: <absolute path to $REVIEW_DIR>"
 ```
-  Then close phase-6-post-comment with reason "No findings above threshold" when
-  you reach it. (Exception: if the dispatch mail explicitly requested a comment
-  regardless of outcome — recorded in target.md at validate-contract — post the
-  no-issues comment variant shown in phase-6 instead.)
+  Then proceed to phase-6-post-comment and take its NO_ISSUES path. No review
+  is submitted and no dropped finding is posted, but the PR gets ONE
+  review-passed comment: without it the PR looks exactly as it would if the
+  review had never run.
 
 **Exit criteria:** `$REVIEW_DIR/verdict.md` exists with surviving and dropped
 tables and an explicit decision: POST or NO_ISSUES."""
@@ -635,8 +641,10 @@ formula — get the anchors and format exactly right. The inline threads are the
 deliverable: the operator triages them on GitHub (reply, tweak, or resolve
 individually), then dispatches ultra-implement for the comments left standing.
 
-**Early exit:** If verdict.md says NO_ISSUES (and no comment was explicitly
-requested) or eligibility.md says INELIGIBLE, close this step with that reason.
+**Early exit:** If eligibility.md says INELIGIBLE, close this step with that reason.
+
+**NO_ISSUES path:** If verdict.md says NO_ISSUES, do NOT close this step early.
+Run action 1 and action 2, skip actions 3-5, then run action 6 and action 7.
 
 **1. Repeat the eligibility check** (same cheap sub-agent prompt as
 phase-1-eligibility, including the SAME {{force_review}} override — if {{force_review}}
@@ -728,22 +736,45 @@ Capture `html_url` from the response. If the API returns HTTP 422, an anchor is
 bad: re-check that comment's path/line against the diff, fix it (or move that
 finding to the body fallback), and retry. Do NOT retry blindly.
 
-No-issues variant (ONLY when a comment was explicitly requested despite zero
-surviving findings) — plain comment, no inline anchors:
+**6. NO_ISSUES only — post the review-passed comment and prove it landed:**
+A PR that carries no trace of the review cannot be told apart from one the
+review never reached, so a passed review leaves exactly ONE plain comment: no
+review submission, no inline anchors, and no dropped finding's text. Fill in
+the repo, the number and the findings count from verdict.md:
 ```bash
-gh pr comment <number> --repo <owner/repo> --body "### Code review
+HEAD_SHA=$(gh pr view <number> --repo <owner/repo> --json headRefOid -q .headRefOid)
+passed_comment_url() {
+  gh pr view <number> --repo <owner/repo> --json comments |
+    jq -r --arg sha "$HEAD_SHA" '[.comments[] | select((.body | startswith("### Review passed")) and (.body | contains($sha)))] | last | .url // empty'
+}
+# A session that recycled after posting must not post a second comment for the same head.
+if [ -z "$(passed_comment_url)" ]; then
+  gh pr comment <number> --repo <owner/repo> --body "### Review passed
 
-No issues found. Checked for bugs and CLAUDE.md compliance.
+Code review completed at $HEAD_SHA. <N> candidate findings were checked and none scored at or above the confidence threshold of {{min_confidence}}, so no review comments were posted.
 
 🤖 Generated with [Claude Code](https://claude.ai/code)"
+fi
+PASSED_URL=$(passed_comment_url)
+if [ -z "$PASSED_URL" ]; then
+  echo "GATE FAILED: no review-passed comment for $HEAD_SHA on the PR - do not close this step"
+  exit 1
+fi
+echo "review-passed comment: $PASSED_URL"
 ```
+If the gate fails, read the `gh pr comment` error, fix the cause and re-run
+this action. If the comment cannot be posted at all (eg. the token may not
+comment), mail {{orchestrator}} the error and mark yourself stuck. Never close
+this step on NO_ISSUES without the comment URL.
 
-**6. Record the result:** append the review URL, timestamp, and a placement
-table (finding → inline path:line, or body) to `$REVIEW_DIR/verdict.md`.
+**7. Record the result:** append to `$REVIEW_DIR/verdict.md` the timestamp and
+either the review URL with a placement table (finding → inline path:line, or
+body) or, on NO_ISSUES, the review-passed comment URL.
 
-**Exit criteria:** Review posted with one inline thread per anchorable finding
-(or step closed with documented reason); review URL and placement table
-recorded in verdict.md."""
+**Exit criteria:** Review posted with one inline thread per anchorable finding,
+OR on NO_ISSUES the review-passed comment is on the PR for the reviewed head
+sha (OR step closed INELIGIBLE with documented reason); the review URL and
+placement table, or the comment URL, recorded in verdict.md."""
 
 # ============================================================================
 # POST-WORK INVARIANT STEPS
@@ -767,6 +798,11 @@ gh api repos/<owner>/<repo>/pulls/<number>/comments --jq '.[] | {path, line, bod
   correctly
 - No dropped finding leaked into the review
 - The review is brief and emoji-free (footer excepted)
+- On NO_ISSUES: the review-passed comment recorded in verdict.md is on this PR,
+  names the reviewed head sha, and carries no finding text:
+```bash
+gh pr view <number> --repo <owner/repo> --json comments --jq '.comments[] | select(.body | startswith("### Review passed")) | {url, body}'
+```
 
 **2. Verify artifact chain integrity:**
 ```bash
@@ -790,7 +826,8 @@ gh api repos/<owner>/<repo>/pulls/<number>/comments -f commit_id=<head-sha> -f p
 ```
 
 **Exit criteria:** Posted review (if any) verified accurate — anchors, scores,
-and permalinks all checked; artifact chain complete."""
+and permalinks all checked; on NO_ISSUES the review-passed comment verified on
+the PR; artifact chain complete."""
 
 [[steps]]
 id = "run-tests"
@@ -832,8 +869,10 @@ Architecture gate (Jidoka): verify the work product matches the protocol.
 - [ ] Filter applied at {{min_confidence}} with zero overrides
 - [ ] At most ONE review submission posted; every anchorable finding is its own
       inline thread; summary body matches the template
-- [ ] If NO_ISSUES or INELIGIBLE: nothing posted, {{orchestrator}} mailed with
-      the reason (and, for NO_ISSUES, the dropped-findings table)
+- [ ] If NO_ISSUES: exactly one review-passed comment on the PR for the
+      reviewed head sha, no review submission, no dropped finding posted, and
+      {{orchestrator}} mailed the dropped-findings table
+- [ ] If INELIGIBLE: nothing posted, {{orchestrator}} mailed with the reason
 - [ ] No project code was modified; no build/test of the PR was attempted
 - [ ] Nothing was pushed to origin; no remote branch was created
 
@@ -881,7 +920,7 @@ Record completion on the assignment.
 **1. Add completion notes to your assigned bead (if dispatched with one):**
 ```bash
 af bead update <bead-id> --notes "Completed: ultra-review of <owner/repo>#<number>.
-Outcome: <POSTED <review-url> (N inline, N in body) | NO_ISSUES | INELIGIBLE: reason>
+Outcome: <POSTED <review-url> (N inline, N in body) | NO_ISSUES <review-passed-comment-url> | INELIGIBLE: reason>
 Findings reviewed: <N>, survived filter (>= {{min_confidence}}): <N>.
 Audit trail: .reviews/pr-<number>/ committed on local branch <branch> (not pushed).
 Next: operator triages the inline threads on the PR (reply/tweak/resolve), then
@@ -898,8 +937,9 @@ id = "submit-and-exit"
 title = "Submit and exit"
 needs = ["prepare-for-review"]
 description = """
-Signal completion. The work product is an inline PR review (or a documented
-no-action verdict) — not a code PR — so this step focuses on signaling done.
+Signal completion. The work product is an inline PR review (or a review-passed
+comment, or a documented INELIGIBLE verdict) — not a code PR — so this step
+focuses on signaling done.
 
 **1. PR creation: SKIP. Push: SKIP.**
 Your branch contains only review artifacts. Do not open a PR for them and do
@@ -916,9 +956,9 @@ This closes the final formula step. When all steps are complete, it:
 
 **Ephemeral Agent Model:**
 Once you signal completion, you're done. Your workspace can be cleaned up —
-the review (if any) lives on the PR, the NO_ISSUES detail (if any) was mailed
-to {{orchestrator}}, and the local .reviews audit trail is disposable with
-the worktree.
+the review or the review-passed comment lives on the PR, the NO_ISSUES detail
+(if any) was mailed to {{orchestrator}}, and the local .reviews audit trail is
+disposable with the worktree.
 
 If you have context remaining, you may:
 - Pick up new work from `af prime`

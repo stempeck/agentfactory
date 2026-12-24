@@ -263,6 +263,54 @@
       "note": "_search with no credential on v1.1.2 -> HTTP 401 {\"code\":401,\"message\":\"Unauthorized Access\"}, byte-identical to v0.91.3."
     },
     {
+      "file": "openobserve-v1.2.0/tokens_search_request.json",
+      "verdict": "not-otlp",
+      "provenance": "captured-backend",
+      "note": "the same shipped agent-model-step-tokens SQL as the v1.1.2 capture, sent to OpenObserve v1.2.0 running on a copy of this factory's live v1.1.2 data directory it migrated (#852). Only the microsecond start_time/end_time window differs."
+    },
+    {
+      "file": "openobserve-v1.2.0/tokens_search_response_query_failed.json",
+      "verdict": "not-otlp",
+      "provenance": "captured-backend",
+      "note": "v1.2.0's answer to that request: HTTP 400 {\"code\":20004,\"message\":\"unknown field 'af_overhead'\",...,\"hint\":...}, the same envelope as v1.1.2 and still a query_failed state."
+    },
+    {
+      "file": "openobserve-v1.2.0/tokens_search_request_ok.json",
+      "verdict": "not-otlp",
+      "provenance": "captured-backend",
+      "note": "the v1.1.2 companion _search body that the logs schema satisfies, re-sent to v1.2.0 with a new window."
+    },
+    {
+      "file": "openobserve-v1.2.0/tokens_search_response_ok.json",
+      "verdict": "not-otlp",
+      "provenance": "captured-backend",
+      "note": "v1.2.0's HTTP 200 _search success envelope. The same top-level keys as v1.1.2; hits is still an array of column-keyed objects."
+    },
+    {
+      "file": "openobserve-v1.2.0/metrics_promql_response.json",
+      "verdict": "not-otlp",
+      "provenance": "captured-backend",
+      "note": "GET <endpoint>/prometheus/api/v1/query?query=claude_code_token_usage&time=<in-window instant> on v1.2.0 -> HTTP 200 vector. PII-scrubbed. The series no longer carry the start_time, flag and is_monotonic labels v1.1.2 returned; type, query_source and agent_name still tell them apart."
+    },
+    {
+      "file": "openobserve-v1.2.0/metrics_promql_response_error.json",
+      "verdict": "not-otlp",
+      "provenance": "captured-backend",
+      "note": "a malformed PromQL query on v1.2.0 -> HTTP 400 {\"status\":\"error\",\"errorType\":\"bad_data\",...}, the same envelope as v1.1.2."
+    },
+    {
+      "file": "openobserve-v1.2.0/metrics_promql_two_sessions.json",
+      "verdict": "not-otlp",
+      "provenance": "captured-backend",
+      "note": "a list of exchanges, not one response. Input: two DELTA claude_code.token.usage samples (100 and 40) for one agent and run in two sessions, posted by script to a scratch v1.2.0, not a copy of live data. Answers: v1.2.0's own, at time=1797609895, for each usage metric's raw selector query, its sum by (allowlist, af_agent, af_formula_instance) query and af's /series probe. Identity attributes carry the placeholders; trace_id zeroed."
+    },
+    {
+      "file": "openobserve-v1.2.0/search_response_401.json",
+      "verdict": "not-otlp",
+      "provenance": "captured-backend",
+      "note": "_search with no credential on v1.2.0 -> HTTP 401 {\"code\":401,\"message\":\"Unauthorized Access\"}, byte-identical to v1.1.2."
+    },
+    {
       "file": "recorded-real/logs_schema_response.json",
       "verdict": "not-otlp",
       "provenance": "captured-backend",

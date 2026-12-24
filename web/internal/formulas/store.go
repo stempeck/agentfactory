@@ -34,7 +34,7 @@ const (
 
 // nameRE is the CREATE name rule (rung 1): lowercase-only, hyphen-only, with the 64-char cap folded into
 // the regex via {0,63}. It is DELIBERATELY stricter than every existing precedent and reuses none of
-// them: feedback.idRE (`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`, writer.go:196) permits uppercase and a dot (a
+// them: a design id rule such as `^[a-zA-Z0-9][a-zA-Z0-9._-]*$` permits uppercase and a dot (a
 // traversal foothold) and is unbounded; exec.ValidateAgentName (`^[a-zA-Z][a-zA-Z0-9_-]*$` with a
 // separate len>64 guard, validate.go:21/34) permits uppercase and underscore. The design folds the cap
 // into a lowercase rule (design-doc.md:171; the prototype rule roster.html:305 is the same shape but
@@ -57,7 +57,7 @@ var (
 )
 
 // Store reads and writes formula TOMLs under <root>/.agentfactory/store/formulas. It carries the
-// factory root, resolved server-side by the caller (mirrors feedback.New(root, …) / config.New(root, …)),
+// factory root, resolved server-side by the caller (mirrors config.New(root, …)),
 // and the mutex that makes Write's compare-and-swap atomic.
 //
 // mu serializes Write's read-compare-commit. net/http serves every PUT on its own goroutine and the
@@ -90,7 +90,7 @@ type Entry struct {
 func (s *Store) storeDir() string { return filepath.Join(s.root, dotDir, "store", "formulas") }
 
 // List enumerates *.formula.toml, strips the suffix, and flags non-conforming names read-only. A missing
-// store dir lists cleanly as empty (mirrors feedback.latestVersion's graceful os.ReadDir handling).
+// store dir lists cleanly as empty (a graceful os.ReadDir-error handling).
 func (s *Store) List() ([]Entry, error) {
 	entries, err := os.ReadDir(s.storeDir())
 	if err != nil {

@@ -113,15 +113,21 @@ func readDispatchRetirePayloadFromStdin() (dispatchRetirePayload, []byte, bool) 
 // boundedCapture keeps the bytes a json.Decoder consumed, up to a cap, so the raw payload can be
 // observed without the decoder being answerable to the cap. Past the limit it drops what it holds
 // rather than keeping a prefix: half a payload is not an observation, and holding a growing buffer is
-// the resource question the limit exists to answer.
+// the resource question the limit exists to answer. A zero limit means dispatchStopPayloadReadLimit,
+// so the retire reader's zero-value capture keeps the bound it always had.
 type boundedCapture struct {
 	buf      []byte
 	overflow bool
+	limit    int
 }
 
 func (c *boundedCapture) Write(p []byte) (int, error) {
+	limit := c.limit
+	if limit == 0 {
+		limit = dispatchStopPayloadReadLimit
+	}
 	if !c.overflow {
-		if len(c.buf)+len(p) > dispatchStopPayloadReadLimit {
+		if len(c.buf)+len(p) > limit {
 			c.overflow = true
 			c.buf = nil
 		} else {

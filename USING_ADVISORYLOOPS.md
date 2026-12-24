@@ -115,11 +115,12 @@ closing its issue is what lets the next red run of `main` file a fresh one, so c
 
 **Holding or moving a pin.** Every issue states the pin rule (ADR-030): a pin holds, with reviewed
 exceptions whose evidence shows the advisory cannot affect agentfactory, while it meets the security
-bar; an advisory no exception can cover, or another pin's requirement, moves it to the lowest version
-that has no known advisory against it and is compatible with every other pin, and the exceptions that
-have stopped applying are removed. A standalone tool, which agentfactory installs and runs as a
-program in its own right rather than resolving it with other pins (Node.js, Go, pip, Claude Code or
-Codex, for example), moves instead to its newest release with no known advisory. When a fix is published, the issue offers both paths: hold the pin
+bar; an advisory no exception can cover, or another pin's requirement, moves it to the oldest release
+at or above the current pin that has no known advisory against it and is compatible with every other
+pin, and the exceptions that have stopped applying are removed. A standalone tool, which agentfactory
+installs and runs as a program in its own right rather than resolving it with other pins (Node.js,
+Go, pip, Claude Code or Codex, for example), moves instead to its newest release with no known
+advisory, never below the current pin. When a fix is published, the issue offers both paths: hold the pin
 with an exception entry in `.github/advisory-exceptions.json` for exactly that `package@version` and
 `fix_available` set to the lowest published fix, or move the pin by the rule and delete the old
 version's entries. When no fix is published, it offers only the exception entry. An entry has a

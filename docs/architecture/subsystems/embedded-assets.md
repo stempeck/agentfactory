@@ -21,7 +21,7 @@ Only two files (`ls internal/claude/config/`):
 - `settings-autonomous.json` — Claude Code hooks config for autonomous agents. `SessionStart` runs three **separate** hook entries — `af prime --hook`, `af mail check --inject`, `af memory check --inject` (one per writer, never `&&`-chained; ADR-023 K3) — and installs a second `Stop` hook running `hooks/fidelity-gate.sh` alongside `hooks/quality-gate.sh` (`internal/claude/config/settings-autonomous.json`).
 - `settings-interactive.json` — Claude Code hooks config for interactive agents. Its `SessionStart` writers are identical to the autonomous file (`af prime --hook`, `af mail check --inject`, `af memory check --inject`, as separate entries); it differs only in a single `Stop` hook (`hooks/quality-gate.sh`) and an `--interactive` `PreCompact` (`internal/claude/config/settings-interactive.json`).
 
-Both files wire seven hooks: `PreToolUse` (three matcher groups — `Bash|Write|Edit` for the #386 containment guard, which while remote-only delivery is on also refuses a Bash command that would open a new pull request; `Task|Agent` → `af dispatch-admit`, the #672 pre-act sub-agent-dispatch capacity gate; and `mcp__.*__create_pull_request` → `af remoteonly guard`, the remote-only guard for an MCP pull-request create tool), `PostToolUse` (matcher `Task|Agent`, the #668 K18 sub-agent observer), `SubagentStop` (`af dispatch-retire`, which frees the launcher's reservation slot when a sub-agent ends), `SessionStart`, `PreCompact`, `UserPromptSubmit` (always `af mail check --inject`), and `Stop`. The autonomous file also wires `PermissionRequest` and `Elicitation` → `af plugin guard-event permission|elicitation`, the integration session guard, which passes every event through unless the agent dir holds an integration pin (`.runtime/integration_bindings`). Both `Stop` commands use `"${AF_ROOT}/hooks/..."` so they resolve against tmux-exported env for worktree isolation (`settings-interactive.json:42`, `settings-autonomous.json:42,46`).
+Both files wire seven hooks: `PreToolUse` (three matcher groups — `Bash|Write|Edit` for the #386 containment guard, which while remote-only delivery is on also refuses a Bash command that would open a new pull request; `Task|Agent` → `af dispatch-admit`, the #672 pre-act sub-agent-dispatch capacity gate, which, once the gate has admitted a launch and while token economics is on, also sets the `model` of an `Agent` launch from a formula step that `models.json`'s `haiku_subagent_steps` opts in to the `haiku` alias (the sub-agent model route, ADR-007's #843 amendment); and `mcp__.*__create_pull_request` → `af remoteonly guard`, the remote-only guard for an MCP pull-request create tool), `PostToolUse` (matcher `Task|Agent`, the #668 K18 sub-agent observer), `SubagentStop` (`af dispatch-retire`, which frees the launcher's reservation slot when a sub-agent ends), `SessionStart`, `PreCompact`, `UserPromptSubmit` (always `af mail check --inject`), and `Stop`. The autonomous file also wires `PermissionRequest` and `Elicitation` → `af plugin guard-event permission|elicitation`, the integration session guard, which passes every event through unless the agent dir holds an integration pin (`.runtime/integration_bindings`). Both `Stop` commands use `"${AF_ROOT}/hooks/..."` so they resolve against tmux-exported env for worktree isolation (`settings-interactive.json:42`, `settings-autonomous.json:42,46`).
 
 ### Hook-rendering contract
 
@@ -47,7 +47,8 @@ Eighteen `*.md.tmpl` files (`ls internal/templates/roles/`). Grouped:
 
 Base role types:
 - `manager.md.tmpl` — interactive-type default. Identity, workspace, mail commands, startup protocol (`internal/templates/roles/manager.md.tmpl:1-40`).
-- `supervisor.md.tmpl` — autonomous-type default. Adds "act independently" directive (`supervisor.md.tmpl:5, 42`).
+- `autonomous.md.tmpl` — autonomous-type default. Adds "act independently" directive (`autonomous.md.tmpl:5, 42`).
+- `supervisor.md.tmpl` — the supervisor's own text: the decision facilitator (`internal/templates/roles/supervisor.md.tmpl`).
 
 Starter Specialist agents (each a standalone workflow recipe):
 - `design-v3.md.tmpl`
@@ -63,7 +64,7 @@ NOTE: `CLAUDE.md` (project-root) still lists `deacon`, `refinery`, `witness` und
 
 | Seam | Direction | Contract | Anchor |
 |------|-----------|----------|--------|
-| install.go (install command) | IN | renders CLAUDE.md via `templates.New().RenderRole(...)`, writes `settings.json` via `claude.EnsureSettings(...)`; falls back specialist→type-default (`manager` or `supervisor`) when `HasRole(role)` is false | `internal/cmd/install.go:239-268` |
+| install.go (install command) | IN | renders CLAUDE.md via `templates.New().RenderRole(...)`, writes `settings.json` via `claude.EnsureSettings(...)`; falls back specialist→type-default (`manager` or `autonomous`) when `HasRole(role)` is false | `internal/cmd/install.go:239-268` |
 | prime.go (prime command) | IN | re-renders role template at session start; identical specialist→type-default fallback; injects rendered string to stdout | `internal/cmd/prime.go:130-157` |
 | formula.go (agent-gen) | IN | writes rendered CLAUDE.md and calls `claude.EnsureSettings(wsDir, roleType)` where `roleType` is chosen from `--type` flag string, not agents.json | `internal/cmd/formula.go:118-124, 237-245` |
 | renderTemplateString | INTERNAL | formula agent-gen renders an already-generated template string against the same `RoleData` shape | `internal/cmd/formula.go:450` |
@@ -91,14 +92,14 @@ NOTE: `CLAUDE.md` (project-root) still lists `deacon`, `refinery`, `witness` und
 - `SessionStart` MUST declare its context writers as **separate hook entries, never `&&`-chained** — `af prime --hook`, `af mail check --inject`, `af memory check --inject` — because the harness budgets each hook's stdout separately (ADR-023 K3, so a chained writer would tax the others' byte budget); the same three writers apply to both role types (`settings_test.go` `sessionStartWriters` / `assertSessionStartWriters`).
 - Both settings files MUST reference `quality-gate.sh` in a Stop hook (`settings_test.go:75, 127`). Autonomous additionally has `fidelity-gate.sh` (`settings-autonomous.json:46`).
 - `RoleTypeFor` default for unknown roles is `Interactive`, not an error (`settings.go:25-28`; test at `settings_test.go:37-45`).
-- Template-fallback order: agent-specific template → type default (`manager` for interactive, `supervisor` for autonomous). Implemented identically in install (`install.go:239-248`) and prime (`prime.go:130-139`).
+- Template-fallback order: agent-specific template → type default (`manager` for interactive, `autonomous` for autonomous). Implemented identically in install (`install.go:239-248`) and prime (`prime.go:130-139`).
 - Templates MUST NOT leave `{{ .` tokens unresolved after rendering (`templates_test.go:81-83`).
 
 ## Cross-referenced idioms
 
 - **go:embed-as-source-of-truth**: Template content lives only in the embed tree; `install.go` / `formula.go` render to disk on install (`install.go:260, formula.go:226`). To add a new role, drop a `roles/<name>.md.tmpl` file and rebuild the binary — no registry update needed, `template.ParseFS` picks it up at `New()` (`templates.go:28`).
 - **Regenerate-then-rebuild**: When a formula definition changes, `af formula agent-gen` rewrites the `*.md.tmpl` file from the formula TOML, then the binary must be rebuilt so the updated template enters the embed FS (commit `26245eb`; workflow visible in commits `4123f8d`, `38b7fdd`, `9f24d60`).
-- **Specialist→type-default fallback**: `HasRole(role)` check with fallback to `manager`/`supervisor` lets any role name in `agents.json` prime successfully without a bespoke template (`install.go:241-248`, `prime.go:132-139`).
+- **Specialist→type-default fallback**: `HasRole(role)` check with fallback to `manager`/`autonomous` lets any role name in `agents.json` prime successfully without a bespoke template (`install.go:241-248`, `prime.go:132-139`).
 - **Tiny surface, small data shape**: Templates get only 4 fields (`Role`, `Description`, `RootDir`, `WorkDir`) — forces templates to stay declarative and avoids threading config state through the render seam (`templates.go:13-19`).
 
 ## Formal constraint tags

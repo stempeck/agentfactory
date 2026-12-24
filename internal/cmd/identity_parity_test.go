@@ -4,6 +4,7 @@ package cmd
 
 import (
 	"bytes"
+	"flag"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -26,6 +27,8 @@ var deployedFactoryRootRe = regexp.MustCompile("(?m)^- \\*\\*Factory root\\*\\*:
 // is a legitimate second reason two otherwise-identical identity files differ and must be normalized
 // away alongside the factory root (#681 T4).
 var deployedWorkDirRe = regexp.MustCompile("(?m)^- \\*\\*Working directory\\*\\*: `([^`]+)`$")
+
+var updateIdentity = flag.Bool("update-identity", false, "rewrite each drifted .agentfactory/agents/*/CLAUDE.md from its embedded template")
 
 func deployedFactoryRoot(deployed []byte) string {
 	m := deployedFactoryRootRe.FindSubmatch(deployed)
@@ -94,6 +97,18 @@ func TestDeployedAgentIdentityMatchesEmbeddedTemplate(t *testing.T) {
 			continue
 		}
 		canonical := canonicalIdentity(t, tmpl, name, entry, deployedRoot, deployedWD)
+		if !bytes.Equal(deployed, canonical) && *updateIdentity {
+			info, err := os.Stat(deployedPath)
+			if err != nil {
+				t.Fatalf("stat %s: %v", deployedPath, err)
+			}
+			if err := os.WriteFile(deployedPath, canonical, info.Mode().Perm()); err != nil {
+				t.Fatalf("rewrite %s: %v", deployedPath, err)
+			}
+			t.Logf("rewrote %s from its embedded template", deployedPath)
+			compared++
+			continue
+		}
 		if !bytes.Equal(deployed, canonical) {
 			t.Errorf("agent %q CLAUDE.md has drifted from its embedded template (deployed %d bytes, canonical %d bytes, first diff at byte %d)",
 				name, len(deployed), len(canonical), firstDiffOffset(deployed, canonical))

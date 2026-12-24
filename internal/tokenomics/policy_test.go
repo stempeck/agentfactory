@@ -250,6 +250,45 @@ func TestResolvePolicyDefaults(t *testing.T) {
 		}
 	})
 
+	t.Run("subagent_route comes on with the umbrella and off with it", func(t *testing.T) {
+		// Like efficiency and unlike escalate, the route resolves ON at "default"; the umbrella still
+		// decides absolutely.
+		if p := ResolvePolicy(true, allDefault); !p.SubagentRouteOn {
+			t.Error("an unset subagent_route key resolved off; it resolves on at \"default\" under the umbrella")
+		}
+		written := allDefault
+		written.SubagentRoute = "default"
+		if p := ResolvePolicy(true, written); !p.SubagentRouteOn {
+			t.Error("subagent_route=\"default\" resolved off under the umbrella")
+		}
+		on := allDefault
+		on.SubagentRoute = "on"
+		if p := ResolvePolicy(true, on); !p.SubagentRouteOn {
+			t.Error("an explicit subagent_route=on with the umbrella on resolved off")
+		}
+		if p := ResolvePolicy(false, on); p.SubagentRouteOn {
+			t.Error("the umbrella off with subagent_route explicitly on resolved on; the umbrella is absolute")
+		}
+		off := allDefault
+		off.SubagentRoute = "off"
+		if p := ResolvePolicy(true, off); p.SubagentRouteOn {
+			t.Error("an explicit subagent_route=off resolved on")
+		}
+	})
+
+	t.Run("subagent_route is not a mechanism", func(t *testing.T) {
+		// The route has no window in it either, so a caller walking Mechanisms() for a capacity
+		// posture must not pick it up.
+		for _, m := range Mechanisms() {
+			if string(m) == "subagent_route" {
+				t.Fatal("subagent_route joined the mechanism vocabulary; it is Policy.SubagentRouteOn, a switch a caller has to name")
+			}
+		}
+		if n := len(Mechanisms()); n != 6 {
+			t.Errorf("Mechanisms() has %d members, want 6", n)
+		}
+	})
+
 	t.Run("the efficiency operands are clamped into the range config validates", func(t *testing.T) {
 		p := ResolvePolicy(true, config.TokenomicsConfig{
 			Enabled: "on", EfficiencyEffortLevel: "low",

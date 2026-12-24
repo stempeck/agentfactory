@@ -2,6 +2,7 @@ package memstore_test
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 
@@ -314,5 +315,42 @@ func TestMemstoreCreate_ParentWithEmptyAssigneeRejected(t *testing.T) {
 		Type:  issuestore.TypeTask,
 	}); err != nil {
 		t.Errorf("Create(top-level, empty Assignee) must succeed; got %v", err)
+	}
+}
+
+// RL-9: Close semantics differ by adapter, so each adapter pins its own.
+// memstore's are the reference and are not to change.
+func TestMemstoreClose_UnknownIDIsNotFound(t *testing.T) {
+	store := memstore.New()
+	err := store.Close(context.Background(), "nope", "")
+	if !errors.Is(err, issuestore.ErrNotFound) {
+		t.Fatalf("Close(unknown id) = %v, want an error wrapping issuestore.ErrNotFound", err)
+	}
+}
+
+func TestMemstoreClose_EmptyReasonKeepsReason(t *testing.T) {
+	ctx := context.Background()
+	store := memstore.New()
+	created, err := store.Create(ctx, issuestore.CreateParams{
+		Title: "reclose", Type: issuestore.TypeTask, Assignee: "AF_ACTOR",
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if err := store.Close(ctx, created.ID, "first"); err != nil {
+		t.Fatalf("Close(first): %v", err)
+	}
+	if err := store.Close(ctx, created.ID, ""); err != nil {
+		t.Fatalf("re-Close with empty reason: %v", err)
+	}
+	fetched, err := store.Get(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if fetched.CloseReason != "first" {
+		t.Errorf("CloseReason after empty re-close = %q, want %q", fetched.CloseReason, "first")
+	}
+	if !fetched.Status.IsTerminal() {
+		t.Errorf("Status = %q, want terminal", fetched.Status)
 	}
 }

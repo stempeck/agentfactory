@@ -138,7 +138,7 @@ type TokenomicsConfig struct {
 	Effort    string `json:"effort"`
 	Escalate  string `json:"escalate"`
 
-	// Efficiency (#678 K3) is the eighth switch and deliberately NOT an eighth mechanism. The six
+	// Efficiency (#678 K3) is the eighth switch and deliberately NOT a seventh mechanism. The six
 	// mechanisms above are capacity behaviours keyed on window pressure; efficiency is keyed on a
 	// step's learned generation history and fires at any pressure at all. Giving it a Mechanism
 	// would put it in a vocabulary whose every other member answers "does this fit?", and every
@@ -147,10 +147,16 @@ type TokenomicsConfig struct {
 	// backend and costs an operator nothing to inherit.
 	Efficiency string `json:"efficiency"`
 
+	// SubagentRoute (#843) is the ninth switch and, for efficiency's reason, not a mechanism either:
+	// rewriting a sub-agent launch onto a pinned model answers no question about a window. It also
+	// resolves ON under the umbrella.
+	SubagentRoute string `json:"subagent_route"`
+
 	// The four efficiency operands. EfficiencyEffortLevel is a value from the host's own vocabulary
 	// (effortLevels, models.go) rather than a tri-state, and the three numerics are bounded — which
-	// is why only Efficiency above may join tokenomicsEnums: everything that function returns is
-	// validated against exactly "on"|"off"|"default" and these five would be rejected by that loop.
+	// is why only Efficiency and SubagentRoute above may join tokenomicsEnums: everything that
+	// function returns is validated against exactly "on"|"off"|"default" and these four would be
+	// rejected by that loop.
 	//
 	// EfficiencyThinkingSharePct is applied to the EXACT thinking share (#678 K1's think_tokens),
 	// never to the biased estimate. EfficiencyRepeatReadFloor is the learned re-read count at which
@@ -199,6 +205,7 @@ func defaultTokenomicsConfig() TokenomicsConfig {
 		Enabled: "default", Budget: "default", Thrift: "default", Dispatch: "default",
 		Interview: "default", Effort: "default", Escalate: "default",
 		Efficiency:                 "default",
+		SubagentRoute:              "default",
 		EfficiencyEffortLevel:      defaultEfficiencyEffortLevel,
 		EfficiencyThinkingSharePct: defaultEfficiencyThinkingSharePct,
 		EfficiencyRepeatReadFloor:  defaultEfficiencyRepeatReadFloor,
@@ -228,6 +235,7 @@ func tokenomicsEnums(tc *TokenomicsConfig) []struct {
 		{"tokenomics.effort", &tc.Effort},
 		{"tokenomics.escalate", &tc.Escalate},
 		{"tokenomics.efficiency", &tc.Efficiency},
+		{"tokenomics.subagent_route", &tc.SubagentRoute},
 	}
 }
 
@@ -524,7 +532,7 @@ func validateStartupConfig(cfg *StartupConfig) error {
 	gates := []struct{ name, val string }{{"quality", cfg.Quality}, {"fidelity", cfg.Fidelity}, {"improvement", cfg.Improvement}, {"telemetry", cfg.Telemetry}}
 	// The tokenomics enums fill and validate with the four above rather than in a block of their
 	// own, because they ARE the same kind of knob and the fill is load-bearing for the same reason
-	// telemetry's is: no startup.json in existence has the block, so every one of the seven
+	// telemetry's is: no startup.json in existence has the block, so every one of the nine
 	// unmarshals to "" and an unfilled enum loop would stop every existing file from loading.
 	for _, e := range tokenomicsEnums(&cfg.Tokenomics) {
 		if *e.val == "" {

@@ -41,6 +41,7 @@
     "effort": "off",
     "escalate": "off",
     "efficiency": "off",
+    "subagent_route": "on",
     "efficiency_effort_level": "high",
     "efficiency_thinking_share_pct": 55,
     "efficiency_repeat_read_floor": 3,

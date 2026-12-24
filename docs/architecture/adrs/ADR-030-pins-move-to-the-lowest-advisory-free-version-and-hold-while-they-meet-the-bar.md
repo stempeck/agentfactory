@@ -2,7 +2,7 @@
 
 **Status:** Accepted (operator decision, 2026-11-25)
 **Date:** 2026-11-25 (written against commit `411c5577`; the commit that adds this ADR is recorded when it lands)
-**Amended:** 2026-11-25 (a standalone tool moves to its newest release with no known advisory)
+**Amended:** 2026-11-25 (a standalone tool moves to its newest release with no known advisory); 2026-12-19 (a pin never moves below the version it already holds)
 
 ## Context
 
@@ -52,9 +52,10 @@ What the terms mean:
   The burden is on the exception. Evidence that covers only some of the ways agentfactory installs,
   configures or runs the component does not excuse the advisory. Exceptions expire and are
   re-reviewed (ADR-027).
-- **The lowest version.** The oldest release with no known advisory against it. Exceptions hold a
-  pin in place; they never select the version a pin moves to. A move goes no further than that and
-  compatibility require, because each step further is change that buys no security.
+- **The lowest version.** The oldest release at or above the current pin with no known advisory
+  against it (2026-12-19 amendment). Exceptions hold a pin in place; they never select the version
+  a pin moves to. A move goes no further than that and compatibility require, because each step
+  further is change that buys no security.
 - **Compatible with every other pin.** Versions are judged across all of agentfactory at once. If
   a move requires another component to change, that component moves too, by the same rule, and
   not to its newest release.
@@ -129,6 +130,28 @@ What the terms mean:
 - As the authority for selecting their pins, design #743's operator decisions for pip and wheel,
   the Go toolchain, Claude Code and Codex. Where one required a tool to be on its newest secure
   release at all times, the holding rule above replaces that.
+
+## Amendment (2026-12-19): A pin never moves below the version it already holds
+
+**Status:** Accepted (operator decision, 2026-12-19).
+
+**A pin never moves below the version it already holds. The lowest version is the oldest release
+at or above the current pin with no known advisory against it.**
+
+What the terms mean:
+
+- **A pin.** Every pin, of either kind: a standalone tool, a package resolved with others, and a
+  pin that another pin's move requires to change.
+- **Why there is a floor.** Projects test that a newer release works with what an older one left
+  behind. They rarely test the reverse, so an older release may not support changes a newer one
+  introduced. Upstream also patches older release lines, so the oldest release with no known
+  advisory can sit below the pin.
+- **A rollback.** When a pin stops meeting the bar and no release at or above it is free of known
+  advisories, going lower is a rollback, not a move under this rule. It needs the operator's
+  recorded decision, and evidence that nothing the newer version wrote will break the older one.
+
+**Accepted cost.** A patched release on an older line is passed over, even when it is the smaller
+change for a factory that has not yet reached the current pin.
 
 ## Corpus links
 

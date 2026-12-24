@@ -1,0 +1,1256 @@
+{
+  "state": "ok",
+  "v": 1,
+  "generated_at": "2026-12-01T12:00:00Z",
+  "repo": "acme/widgets",
+  "caller": {
+    "authority": "operator",
+    "session": ""
+  },
+  "supervisor": {
+    "agent": "supervisor",
+    "running": true,
+    "recovery": "none",
+    "sweep": {
+      "at": "2026-12-01T11:50:00Z",
+      "stale": false,
+      "complete": true,
+      "backlog": {
+        "mail": 0,
+        "branches": 0,
+        "bytes": 0
+      },
+      "sources": {
+        "mail": "ok",
+        "branches": "ok",
+        "prs": "ok",
+        "agents": "ok"
+      }
+    }
+  },
+  "integrity": [],
+  "open": [
+    {
+      "id": "mem-6",
+      "kind": "MAIL",
+      "detected": "agent",
+      "blocking": true,
+      "status": "open",
+      "raised_at": "2026-12-01T09:04:00Z",
+      "title": "Which cache key?",
+      "question": "Which cache key?",
+      "original": null,
+      "raised_by": {
+        "agent": "alice",
+        "running": true,
+        "run_current": true,
+        "holding": true
+      },
+      "issue": null,
+      "pr": null,
+      "branch": "",
+      "source": {
+        "label": "mail",
+        "subject": "DECISION NEEDED: Which cache key?",
+        "file": "",
+        "section": "",
+        "mail_id": ""
+      },
+      "excerpt": "Excerpt for Which cache key?",
+      "options": [
+        {
+          "key": "a",
+          "label": "Per profile",
+          "implication": "one entry per profile"
+        },
+        {
+          "key": "b",
+          "label": "Global",
+          "implication": "one shared entry"
+        }
+      ],
+      "rephrase": null,
+      "destination": {
+        "method": "mail",
+        "target": "alice",
+        "file": "",
+        "section": ""
+      },
+      "thread": [
+        {
+          "who": "alice",
+          "at": "2026-12-01T09:04:01Z",
+          "text": "Raised."
+        }
+      ],
+      "answer": null,
+      "delivery": null
+    },
+    {
+      "id": "mem-8",
+      "kind": "DOC",
+      "detected": "scan",
+      "blocking": false,
+      "status": "open",
+      "raised_at": "2026-12-01T09:08:00Z",
+      "title": "Which retention period?",
+      "question": "Which retention period?",
+      "original": null,
+      "raised_by": {
+        "agent": "supervisor",
+        "running": true,
+        "run_current": false,
+        "holding": false
+      },
+      "issue": null,
+      "pr": null,
+      "branch": "feat/docs",
+      "source": {
+        "label": "doc",
+        "subject": "",
+        "file": "docs/design.md",
+        "section": "Open questions",
+        "mail_id": ""
+      },
+      "excerpt": "Excerpt for Which retention period?",
+      "options": [
+        {
+          "key": "a",
+          "label": "Per profile",
+          "implication": "one entry per profile"
+        },
+        {
+          "key": "b",
+          "label": "Global",
+          "implication": "one shared entry"
+        }
+      ],
+      "rephrase": null,
+      "destination": {
+        "method": "doc",
+        "target": "docs/design.md",
+        "file": "docs/design.md",
+        "section": "Open questions"
+      },
+      "thread": [
+        {
+          "who": "supervisor",
+          "at": "2026-12-01T09:08:01Z",
+          "text": "Raised."
+        }
+      ],
+      "answer": null,
+      "delivery": null
+    },
+    {
+      "id": "mem-13",
+      "kind": "GATE",
+      "detected": "agent",
+      "blocking": false,
+      "status": "open",
+      "raised_at": "2026-12-01T09:20:00Z",
+      "title": "Approve the prototype?",
+      "question": "Approve the prototype?",
+      "original": null,
+      "raised_by": {
+        "agent": "alice",
+        "running": true,
+        "run_current": true,
+        "holding": true
+      },
+      "issue": null,
+      "pr": null,
+      "branch": "feat/ui",
+      "source": {
+        "label": "gate",
+        "subject": "",
+        "file": ".designs/822/prototype-v2/feedback-form.md",
+        "section": "",
+        "mail_id": ""
+      },
+      "excerpt": "Excerpt for Approve the prototype?",
+      "options": [
+        {
+          "key": "approve",
+          "label": "Approve the prototype",
+          "implication": "the formula continues"
+        },
+        {
+          "key": "changes",
+          "label": "Request changes",
+          "implication": "the designer iterates"
+        },
+        {
+          "key": "reject",
+          "label": "Reject",
+          "implication": "the formula stops"
+        }
+      ],
+      "rephrase": null,
+      "destination": {
+        "method": "gate",
+        "target": ".designs/822/prototype-v2/feedback-form.md",
+        "file": ".designs/822/prototype-v2/feedback-form.md",
+        "section": ""
+      },
+      "thread": [
+        {
+          "who": "alice",
+          "at": "2026-12-01T09:20:01Z",
+          "text": "Raised."
+        }
+      ],
+      "answer": null,
+      "delivery": null
+    },
+    {
+      "id": "mem-15",
+      "kind": "MAIL",
+      "detected": "agent",
+      "blocking": false,
+      "status": "open",
+      "raised_at": "2026-12-01T09:24:00Z",
+      "title": "Default log level",
+      "question": "Should the default log level be info or debug?",
+      "original": {
+        "title": "Which log level?",
+        "question": "Which log level?"
+      },
+      "raised_by": {
+        "agent": "alice",
+        "running": true,
+        "run_current": true,
+        "holding": true
+      },
+      "issue": null,
+      "pr": null,
+      "branch": "",
+      "source": {
+        "label": "mail",
+        "subject": "DECISION NEEDED: Which log level?",
+        "file": "",
+        "section": "",
+        "mail_id": ""
+      },
+      "excerpt": "Excerpt for Which log level?",
+      "options": [
+        {
+          "key": "a",
+          "label": "Per profile",
+          "implication": "one entry per profile"
+        },
+        {
+          "key": "b",
+          "label": "Global",
+          "implication": "one shared entry"
+        }
+      ],
+      "rephrase": null,
+      "destination": {
+        "method": "mail",
+        "target": "alice",
+        "file": "",
+        "section": ""
+      },
+      "thread": [
+        {
+          "who": "alice",
+          "at": "2026-12-01T09:24:01Z",
+          "text": "Raised."
+        },
+        {
+          "who": "supervisor",
+          "at": "2026-12-01T09:28:00Z",
+          "text": "Restated."
+        }
+      ],
+      "answer": null,
+      "delivery": null
+    },
+    {
+      "id": "mem-64",
+      "kind": "MAIL",
+      "detected": "agent",
+      "blocking": false,
+      "status": "open",
+      "raised_at": "2026-12-01T11:36:00Z",
+      "title": "Reopened",
+      "question": "Reopened?",
+      "original": null,
+      "raised_by": {
+        "agent": "alice",
+        "running": true,
+        "run_current": true,
+        "holding": true
+      },
+      "issue": null,
+      "pr": null,
+      "branch": "",
+      "source": {
+        "label": "mail",
+        "subject": "DECISION NEEDED: Reopened",
+        "file": "",
+        "section": "",
+        "mail_id": ""
+      },
+      "excerpt": "Excerpt for Reopened",
+      "options": [
+        {
+          "key": "a",
+          "label": "Per profile",
+          "implication": "one entry per profile"
+        },
+        {
+          "key": "b",
+          "label": "Global",
+          "implication": "one shared entry"
+        }
+      ],
+      "rephrase": null,
+      "destination": {
+        "method": "mail",
+        "target": "alice",
+        "file": "",
+        "section": ""
+      },
+      "thread": [
+        {
+          "who": "alice",
+          "at": "2026-12-01T11:36:01Z",
+          "text": "Raised."
+        },
+        {
+          "who": "operator",
+          "at": "2026-12-01T11:40:00Z",
+          "text": "Answer superseded."
+        },
+        {
+          "who": "operator",
+          "at": "2026-12-01T11:44:00Z",
+          "text": "Reopened."
+        },
+        {
+          "who": "supervisor",
+          "at": "2026-12-01T11:48:00Z",
+          "text": "Waiting for a new answer."
+        }
+      ],
+      "answer": null,
+      "delivery": null
+    },
+    {
+      "id": "mem-10",
+      "kind": "REVIEW",
+      "detected": "scan",
+      "blocking": false,
+      "status": "rephrasing",
+      "raised_at": "2026-12-01T09:12:00Z",
+      "title": "Rename the flag?",
+      "question": "Rename the flag?",
+      "original": null,
+      "raised_by": {
+        "agent": "supervisor",
+        "running": true,
+        "run_current": false,
+        "holding": false
+      },
+      "issue": null,
+      "pr": {
+        "num": 808,
+        "state": "open"
+      },
+      "branch": "feat/docs",
+      "source": {
+        "label": "review",
+        "subject": "Review thread on #808",
+        "file": "",
+        "section": "",
+        "mail_id": ""
+      },
+      "excerpt": "Excerpt for Rename the flag?",
+      "options": [
+        {
+          "key": "a",
+          "label": "Per profile",
+          "implication": "one entry per profile"
+        },
+        {
+          "key": "b",
+          "label": "Global",
+          "implication": "one shared entry"
+        }
+      ],
+      "rephrase": {
+        "asked": "What does each option break?",
+        "guidance": "Name the callers.",
+        "at": "2026-12-01T09:16:00Z"
+      },
+      "destination": {
+        "method": "review",
+        "target": "808",
+        "file": "",
+        "section": ""
+      },
+      "thread": [
+        {
+          "who": "supervisor",
+          "at": "2026-12-01T09:12:01Z",
+          "text": "Raised."
+        },
+        {
+          "who": "operator",
+          "at": "2026-12-01T09:16:00Z",
+          "text": "Asked to rephrase."
+        }
+      ],
+      "answer": null,
+      "delivery": null
+    }
+  ],
+  "decided": [
+    {
+      "id": "mem-30",
+      "kind": "MAIL",
+      "detected": "agent",
+      "blocking": false,
+      "status": "failed",
+      "raised_at": "2026-12-01T10:04:00Z",
+      "title": "Re-slung",
+      "question": "Re-slung?",
+      "original": null,
+      "raised_by": {
+        "agent": "bob",
+        "running": false,
+        "run_current": false,
+        "holding": false
+      },
+      "issue": null,
+      "pr": null,
+      "branch": "",
+      "source": {
+        "label": "mail",
+        "subject": "DECISION NEEDED: Re-slung",
+        "file": "",
+        "section": "",
+        "mail_id": ""
+      },
+      "excerpt": "Excerpt for Re-slung",
+      "options": [
+        {
+          "key": "a",
+          "label": "Per profile",
+          "implication": "one entry per profile"
+        },
+        {
+          "key": "b",
+          "label": "Global",
+          "implication": "one shared entry"
+        }
+      ],
+      "rephrase": null,
+      "destination": {
+        "method": "mail",
+        "target": "",
+        "file": "",
+        "section": ""
+      },
+      "thread": [
+        {
+          "who": "bob",
+          "at": "2026-12-01T10:04:01Z",
+          "text": "Raised."
+        },
+        {
+          "who": "operator",
+          "at": "2026-12-01T10:08:00Z",
+          "text": "Answered."
+        },
+        {
+          "who": "supervisor",
+          "at": "2026-12-01T10:12:01Z",
+          "text": "Delivery recorded: delivered."
+        }
+      ],
+      "answer": {
+        "choice": "a",
+        "text": "go with a",
+        "via": "cli",
+        "at": "2026-12-01T10:08:00Z"
+      },
+      "delivery": {
+        "method": "mail",
+        "target": "bob",
+        "state": "failed",
+        "ref": "mem-33",
+        "at": "2026-12-01T10:12:01Z",
+        "note": "the run that asked has ended before reading the answer"
+      }
+    },
+    {
+      "id": "mem-25",
+      "kind": "MAIL",
+      "detected": "agent",
+      "blocking": false,
+      "status": "failed",
+      "raised_at": "2026-12-01T09:52:00Z",
+      "title": "Reset mail",
+      "question": "Reset mail?",
+      "original": null,
+      "raised_by": {
+        "agent": "alice",
+        "running": true,
+        "run_current": true,
+        "holding": true
+      },
+      "issue": null,
+      "pr": null,
+      "branch": "",
+      "source": {
+        "label": "mail",
+        "subject": "DECISION NEEDED: Reset mail",
+        "file": "",
+        "section": "",
+        "mail_id": ""
+      },
+      "excerpt": "Excerpt for Reset mail",
+      "options": [
+        {
+          "key": "a",
+          "label": "Per profile",
+          "implication": "one entry per profile"
+        },
+        {
+          "key": "b",
+          "label": "Global",
+          "implication": "one shared entry"
+        }
+      ],
+      "rephrase": null,
+      "destination": {
+        "method": "mail",
+        "target": "alice",
+        "file": "",
+        "section": ""
+      },
+      "thread": [
+        {
+          "who": "alice",
+          "at": "2026-12-01T09:52:01Z",
+          "text": "Raised."
+        },
+        {
+          "who": "operator",
+          "at": "2026-12-01T09:56:00Z",
+          "text": "Answered."
+        },
+        {
+          "who": "supervisor",
+          "at": "2026-12-01T10:00:01Z",
+          "text": "Delivery recorded: delivered."
+        }
+      ],
+      "answer": {
+        "choice": "a",
+        "text": "go with a",
+        "via": "cli",
+        "at": "2026-12-01T09:56:00Z"
+      },
+      "delivery": {
+        "method": "mail",
+        "target": "alice",
+        "state": "failed",
+        "ref": "mem-28",
+        "at": "2026-12-01T10:00:01Z",
+        "note": "the answer mail was closed by a reset before it was acknowledged"
+      }
+    },
+    {
+      "id": "mem-21",
+      "kind": "DOC",
+      "detected": "scan",
+      "blocking": false,
+      "status": "failed",
+      "raised_at": "2026-12-01T09:40:00Z",
+      "title": "Recorded failure",
+      "question": "Recorded failure?",
+      "original": null,
+      "raised_by": {
+        "agent": "supervisor",
+        "running": true,
+        "run_current": false,
+        "holding": false
+      },
+      "issue": null,
+      "pr": null,
+      "branch": "feat/docs",
+      "source": {
+        "label": "doc",
+        "subject": "",
+        "file": "docs/design.md",
+        "section": "Open questions",
+        "mail_id": ""
+      },
+      "excerpt": "Excerpt for Recorded failure",
+      "options": [
+        {
+          "key": "a",
+          "label": "Per profile",
+          "implication": "one entry per profile"
+        },
+        {
+          "key": "b",
+          "label": "Global",
+          "implication": "one shared entry"
+        }
+      ],
+      "rephrase": null,
+      "destination": {
+        "method": "doc",
+        "target": "docs/design.md",
+        "file": "docs/design.md",
+        "section": "Open questions"
+      },
+      "thread": [
+        {
+          "who": "supervisor",
+          "at": "2026-12-01T09:40:01Z",
+          "text": "Raised."
+        },
+        {
+          "who": "operator",
+          "at": "2026-12-01T09:44:00Z",
+          "text": "Answered."
+        },
+        {
+          "who": "supervisor",
+          "at": "2026-12-01T09:48:00Z",
+          "text": "Delivery recorded: failed."
+        }
+      ],
+      "answer": {
+        "choice": "b",
+        "text": "go with b",
+        "via": "cli",
+        "at": "2026-12-01T09:44:00Z"
+      },
+      "delivery": {
+        "method": "doc",
+        "target": "",
+        "state": "failed",
+        "ref": "",
+        "at": "2026-12-01T09:48:00Z",
+        "note": "the branch is gone"
+      }
+    },
+    {
+      "id": "mem-18",
+      "kind": "MAIL",
+      "detected": "agent",
+      "blocking": false,
+      "status": "answered",
+      "raised_at": "2026-12-01T09:32:00Z",
+      "title": "Pending answer",
+      "question": "Pending answer?",
+      "original": null,
+      "raised_by": {
+        "agent": "alice",
+        "running": true,
+        "run_current": true,
+        "holding": true
+      },
+      "issue": null,
+      "pr": null,
+      "branch": "",
+      "source": {
+        "label": "mail",
+        "subject": "DECISION NEEDED: Pending answer",
+        "file": "",
+        "section": "",
+        "mail_id": ""
+      },
+      "excerpt": "Excerpt for Pending answer",
+      "options": [
+        {
+          "key": "a",
+          "label": "Per profile",
+          "implication": "one entry per profile"
+        },
+        {
+          "key": "b",
+          "label": "Global",
+          "implication": "one shared entry"
+        }
+      ],
+      "rephrase": null,
+      "destination": {
+        "method": "mail",
+        "target": "alice",
+        "file": "",
+        "section": ""
+      },
+      "thread": [
+        {
+          "who": "alice",
+          "at": "2026-12-01T09:32:01Z",
+          "text": "Raised."
+        },
+        {
+          "who": "operator",
+          "at": "2026-12-01T09:36:00Z",
+          "text": "Answered."
+        }
+      ],
+      "answer": {
+        "choice": "a",
+        "text": "go with a",
+        "via": "cli",
+        "at": "2026-12-01T09:36:00Z"
+      },
+      "delivery": {
+        "method": "mail",
+        "target": "alice",
+        "state": "pending",
+        "ref": "",
+        "at": null,
+        "note": ""
+      }
+    },
+    {
+      "id": "mem-60",
+      "kind": "MAIL",
+      "detected": "agent",
+      "blocking": false,
+      "status": "withdrawn",
+      "raised_at": "2026-12-01T11:24:00Z",
+      "title": "Withdrawn before delivery",
+      "question": "Withdrawn before delivery?",
+      "original": null,
+      "raised_by": {
+        "agent": "bob",
+        "running": false,
+        "run_current": false,
+        "holding": false
+      },
+      "issue": null,
+      "pr": null,
+      "branch": "",
+      "source": {
+        "label": "mail",
+        "subject": "DECISION NEEDED: Withdrawn before delivery",
+        "file": "",
+        "section": "",
+        "mail_id": ""
+      },
+      "excerpt": "Excerpt for Withdrawn before delivery",
+      "options": [
+        {
+          "key": "a",
+          "label": "Per profile",
+          "implication": "one entry per profile"
+        },
+        {
+          "key": "b",
+          "label": "Global",
+          "implication": "one shared entry"
+        }
+      ],
+      "rephrase": null,
+      "destination": {
+        "method": "mail",
+        "target": "",
+        "file": "",
+        "section": ""
+      },
+      "thread": [
+        {
+          "who": "bob",
+          "at": "2026-12-01T11:24:01Z",
+          "text": "Raised."
+        },
+        {
+          "who": "operator",
+          "at": "2026-12-01T11:28:00Z",
+          "text": "Answered."
+        },
+        {
+          "who": "supervisor",
+          "at": "2026-12-01T11:32:00Z",
+          "text": "Withdrawn."
+        }
+      ],
+      "answer": {
+        "choice": "a",
+        "text": "go with a",
+        "via": "cli",
+        "at": "2026-12-01T11:28:00Z"
+      },
+      "delivery": {
+        "method": "mail",
+        "target": "",
+        "state": "pending",
+        "ref": "",
+        "at": null,
+        "note": ""
+      }
+    },
+    {
+      "id": "mem-57",
+      "kind": "DOC",
+      "detected": "scan",
+      "blocking": false,
+      "status": "withdrawn",
+      "raised_at": "2026-12-01T11:16:00Z",
+      "title": "Withdrawn",
+      "question": "Withdrawn?",
+      "original": null,
+      "raised_by": {
+        "agent": "supervisor",
+        "running": true,
+        "run_current": false,
+        "holding": false
+      },
+      "issue": null,
+      "pr": null,
+      "branch": "feat/docs",
+      "source": {
+        "label": "doc",
+        "subject": "",
+        "file": "docs/design.md",
+        "section": "Open questions",
+        "mail_id": ""
+      },
+      "excerpt": "Excerpt for Withdrawn",
+      "options": [
+        {
+          "key": "a",
+          "label": "Per profile",
+          "implication": "one entry per profile"
+        },
+        {
+          "key": "b",
+          "label": "Global",
+          "implication": "one shared entry"
+        }
+      ],
+      "rephrase": null,
+      "destination": {
+        "method": "doc",
+        "target": "docs/design.md",
+        "file": "docs/design.md",
+        "section": "Open questions"
+      },
+      "thread": [
+        {
+          "who": "supervisor",
+          "at": "2026-12-01T11:16:01Z",
+          "text": "Raised."
+        },
+        {
+          "who": "supervisor",
+          "at": "2026-12-01T11:20:00Z",
+          "text": "Withdrawn."
+        }
+      ],
+      "answer": null,
+      "delivery": null
+    },
+    {
+      "id": "mem-53",
+      "kind": "GATE",
+      "detected": "agent",
+      "blocking": false,
+      "status": "written",
+      "raised_at": "2026-12-01T11:04:00Z",
+      "title": "Approve the second prototype?",
+      "question": "Approve the second prototype?",
+      "original": null,
+      "raised_by": {
+        "agent": "alice",
+        "running": true,
+        "run_current": true,
+        "holding": true
+      },
+      "issue": null,
+      "pr": null,
+      "branch": "feat/ui",
+      "source": {
+        "label": "gate",
+        "subject": "",
+        "file": ".designs/822/prototype-v2/feedback-form.md",
+        "section": "",
+        "mail_id": ""
+      },
+      "excerpt": "Excerpt for Approve the second prototype?",
+      "options": [
+        {
+          "key": "approve",
+          "label": "Approve the prototype",
+          "implication": "the formula continues"
+        },
+        {
+          "key": "changes",
+          "label": "Request changes",
+          "implication": "the designer iterates"
+        },
+        {
+          "key": "reject",
+          "label": "Reject",
+          "implication": "the formula stops"
+        }
+      ],
+      "rephrase": null,
+      "destination": {
+        "method": "gate",
+        "target": ".designs/822/prototype-v2/feedback-form.md",
+        "file": ".designs/822/prototype-v2/feedback-form.md",
+        "section": ""
+      },
+      "thread": [
+        {
+          "who": "alice",
+          "at": "2026-12-01T11:04:01Z",
+          "text": "Raised."
+        },
+        {
+          "who": "operator",
+          "at": "2026-12-01T11:08:00Z",
+          "text": "Answered."
+        },
+        {
+          "who": "supervisor",
+          "at": "2026-12-01T11:12:00Z",
+          "text": "Delivery recorded: written."
+        }
+      ],
+      "answer": {
+        "choice": "approve",
+        "text": "go with approve",
+        "via": "cli",
+        "at": "2026-12-01T11:08:00Z"
+      },
+      "delivery": {
+        "method": "gate",
+        "target": "",
+        "state": "written",
+        "ref": "4567cdef",
+        "at": "2026-12-01T11:12:00Z",
+        "note": ""
+      }
+    },
+    {
+      "id": "mem-49",
+      "kind": "REVIEW",
+      "detected": "scan",
+      "blocking": false,
+      "status": "posted",
+      "raised_at": "2026-12-01T10:52:00Z",
+      "title": "Posted",
+      "question": "Posted?",
+      "original": null,
+      "raised_by": {
+        "agent": "supervisor",
+        "running": true,
+        "run_current": false,
+        "holding": false
+      },
+      "issue": null,
+      "pr": {
+        "num": 808,
+        "state": "open"
+      },
+      "branch": "feat/docs",
+      "source": {
+        "label": "review",
+        "subject": "Review thread on #808",
+        "file": "",
+        "section": "",
+        "mail_id": ""
+      },
+      "excerpt": "Excerpt for Posted",
+      "options": [
+        {
+          "key": "a",
+          "label": "Per profile",
+          "implication": "one entry per profile"
+        },
+        {
+          "key": "b",
+          "label": "Global",
+          "implication": "one shared entry"
+        }
+      ],
+      "rephrase": null,
+      "destination": {
+        "method": "review",
+        "target": "808",
+        "file": "",
+        "section": ""
+      },
+      "thread": [
+        {
+          "who": "supervisor",
+          "at": "2026-12-01T10:52:01Z",
+          "text": "Raised."
+        },
+        {
+          "who": "operator",
+          "at": "2026-12-01T10:56:00Z",
+          "text": "Answered."
+        },
+        {
+          "who": "supervisor",
+          "at": "2026-12-01T11:00:00Z",
+          "text": "Delivery recorded: posted."
+        }
+      ],
+      "answer": {
+        "choice": "b",
+        "text": "go with b",
+        "via": "cli",
+        "at": "2026-12-01T10:56:00Z"
+      },
+      "delivery": {
+        "method": "review",
+        "target": "",
+        "state": "posted",
+        "ref": "https://github.com/acme/widgets/pull/808#discussion_r1",
+        "at": "2026-12-01T11:00:00Z",
+        "note": ""
+      }
+    },
+    {
+      "id": "mem-45",
+      "kind": "DOC",
+      "detected": "scan",
+      "blocking": false,
+      "status": "written",
+      "raised_at": "2026-12-01T10:40:00Z",
+      "title": "Written",
+      "question": "Written?",
+      "original": null,
+      "raised_by": {
+        "agent": "supervisor",
+        "running": true,
+        "run_current": false,
+        "holding": false
+      },
+      "issue": null,
+      "pr": null,
+      "branch": "feat/docs",
+      "source": {
+        "label": "doc",
+        "subject": "",
+        "file": "docs/design.md",
+        "section": "Open questions",
+        "mail_id": ""
+      },
+      "excerpt": "Excerpt for Written",
+      "options": [
+        {
+          "key": "a",
+          "label": "Per profile",
+          "implication": "one entry per profile"
+        },
+        {
+          "key": "b",
+          "label": "Global",
+          "implication": "one shared entry"
+        }
+      ],
+      "rephrase": null,
+      "destination": {
+        "method": "doc",
+        "target": "docs/design.md",
+        "file": "docs/design.md",
+        "section": "Open questions"
+      },
+      "thread": [
+        {
+          "who": "supervisor",
+          "at": "2026-12-01T10:40:01Z",
+          "text": "Raised."
+        },
+        {
+          "who": "operator",
+          "at": "2026-12-01T10:44:00Z",
+          "text": "Answered."
+        },
+        {
+          "who": "supervisor",
+          "at": "2026-12-01T10:48:00Z",
+          "text": "Delivery recorded: written."
+        }
+      ],
+      "answer": {
+        "choice": "a",
+        "text": "go with a",
+        "via": "cli",
+        "at": "2026-12-01T10:44:00Z"
+      },
+      "delivery": {
+        "method": "doc",
+        "target": "",
+        "state": "written",
+        "ref": "0123abcd",
+        "at": "2026-12-01T10:48:00Z",
+        "note": ""
+      }
+    },
+    {
+      "id": "mem-40",
+      "kind": "MAIL",
+      "detected": "agent",
+      "blocking": false,
+      "status": "acknowledged",
+      "raised_at": "2026-12-01T10:28:00Z",
+      "title": "Acknowledged",
+      "question": "Acknowledged?",
+      "original": null,
+      "raised_by": {
+        "agent": "alice",
+        "running": true,
+        "run_current": true,
+        "holding": true
+      },
+      "issue": null,
+      "pr": null,
+      "branch": "",
+      "source": {
+        "label": "mail",
+        "subject": "DECISION NEEDED: Acknowledged",
+        "file": "",
+        "section": "",
+        "mail_id": ""
+      },
+      "excerpt": "Excerpt for Acknowledged",
+      "options": [
+        {
+          "key": "a",
+          "label": "Per profile",
+          "implication": "one entry per profile"
+        },
+        {
+          "key": "b",
+          "label": "Global",
+          "implication": "one shared entry"
+        }
+      ],
+      "rephrase": null,
+      "destination": {
+        "method": "mail",
+        "target": "alice",
+        "file": "",
+        "section": ""
+      },
+      "thread": [
+        {
+          "who": "alice",
+          "at": "2026-12-01T10:28:01Z",
+          "text": "Raised."
+        },
+        {
+          "who": "operator",
+          "at": "2026-12-01T10:32:00Z",
+          "text": "Answered."
+        },
+        {
+          "who": "supervisor",
+          "at": "2026-12-01T10:36:01Z",
+          "text": "Delivery recorded: delivered."
+        }
+      ],
+      "answer": {
+        "choice": "a",
+        "text": "go with a",
+        "via": "cli",
+        "at": "2026-12-01T10:32:00Z"
+      },
+      "delivery": {
+        "method": "mail",
+        "target": "alice",
+        "state": "acknowledged",
+        "ref": "mem-43",
+        "at": "2026-12-01T10:36:01Z",
+        "note": ""
+      }
+    },
+    {
+      "id": "mem-35",
+      "kind": "MAIL",
+      "detected": "agent",
+      "blocking": false,
+      "status": "delivered",
+      "raised_at": "2026-12-01T10:16:00Z",
+      "title": "Delivered",
+      "question": "Delivered?",
+      "original": null,
+      "raised_by": {
+        "agent": "alice",
+        "running": true,
+        "run_current": true,
+        "holding": true
+      },
+      "issue": null,
+      "pr": null,
+      "branch": "",
+      "source": {
+        "label": "mail",
+        "subject": "DECISION NEEDED: Delivered",
+        "file": "",
+        "section": "",
+        "mail_id": ""
+      },
+      "excerpt": "Excerpt for Delivered",
+      "options": [
+        {
+          "key": "a",
+          "label": "Per profile",
+          "implication": "one entry per profile"
+        },
+        {
+          "key": "b",
+          "label": "Global",
+          "implication": "one shared entry"
+        }
+      ],
+      "rephrase": null,
+      "destination": {
+        "method": "mail",
+        "target": "alice",
+        "file": "",
+        "section": ""
+      },
+      "thread": [
+        {
+          "who": "alice",
+          "at": "2026-12-01T10:16:01Z",
+          "text": "Raised."
+        },
+        {
+          "who": "operator",
+          "at": "2026-12-01T10:20:00Z",
+          "text": "Answered."
+        },
+        {
+          "who": "supervisor",
+          "at": "2026-12-01T10:24:01Z",
+          "text": "Delivery recorded: delivered."
+        }
+      ],
+      "answer": {
+        "choice": "b",
+        "text": "go with b",
+        "via": "cli",
+        "at": "2026-12-01T10:20:00Z"
+      },
+      "delivery": {
+        "method": "mail",
+        "target": "alice",
+        "state": "delivered",
+        "ref": "mem-38",
+        "at": "2026-12-01T10:24:01Z",
+        "note": ""
+      }
+    }
+  ]
+}

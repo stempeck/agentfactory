@@ -107,3 +107,46 @@ func TestReprovisionAgentSettings_RefreshesStaleIdentity(t *testing.T) {
 		t.Errorf("re-provisioning a healthy factory must warn about nothing, got: %s", w)
 	}
 }
+
+// A respawn re-writes the supervisor identity, whose first command redirects into <WorkDir>/scratch, so
+// the respawn must leave that directory in place even when the agent was launched without it.
+func TestProvisionIdentity_SupervisorScratchExists(t *testing.T) {
+	factoryRoot, agentDir := setupFactoryFixture(t, "supervisor")
+
+	provisionIdentity(RespawnOptions{
+		FactoryRoot:  factoryRoot,
+		AgentName:    "supervisor",
+		AgentEntry:   config.AgentEntry{Type: "autonomous", Description: "test agent"},
+		AgentWorkDir: agentDir,
+	})
+
+	if fi, err := os.Stat(filepath.Join(agentDir, "scratch")); err != nil || !fi.IsDir() {
+		t.Errorf("a supervisor respawn left no scratch directory at %s (err=%v)", agentDir, err)
+	}
+}
+
+// `af install --init` on an upgraded factory re-writes the supervisor identity in place; the directory it
+// names must exist afterwards, and no other role gets one.
+func TestReprovisionAgentSettings_SupervisorScratchExists(t *testing.T) {
+	root := setupTestFactoryForPrime(t)
+	for _, agent := range []string{"manager", "supervisor"} {
+		if err := os.RemoveAll(filepath.Join(config.AgentDir(root, agent), "scratch")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var out strings.Builder
+	if err := reprovisionAgentSettings(root, &out); err != nil {
+		t.Fatalf("reprovisionAgentSettings: %v", err)
+	}
+
+	if fi, err := os.Stat(filepath.Join(config.AgentDir(root, "supervisor"), "scratch")); err != nil || !fi.IsDir() {
+		t.Errorf("af install --init left the supervisor without a scratch directory (err=%v)", err)
+	}
+	if _, err := os.Stat(filepath.Join(config.AgentDir(root, "manager"), "scratch")); !os.IsNotExist(err) {
+		t.Errorf("af install --init created a scratch directory for manager (err=%v); only a role whose identity uses one gets it", err)
+	}
+	if w := out.String(); w != "" {
+		t.Errorf("re-provisioning a healthy factory must warn about nothing, got: %s", w)
+	}
+}

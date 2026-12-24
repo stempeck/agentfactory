@@ -6,9 +6,10 @@ import (
 	"testing"
 )
 
-// TestUsingTelemetryDocUsageLabelsNameStartTime pins PR #747 T24 (L-13): `af telemetry usage --json`
-// metric rows carry a `labels.start_time` key, and a consumer that does not know why will read two rows
-// that differ only there as a duplicate.
+// TestUsingTelemetryDocUsageLabelsNameStartTime pins PR #747 T24 (L-13) as PR #853 corrected it: an
+// OpenObserve before v1.2.0 labels series with `start_time`, so a consumer that does not know why will
+// read two rows that differ only there as a duplicate; v1.2.0 returns no such label, so the manual may
+// not say every row carries one, and it has to say that af sums a run's sessions into one row.
 func TestUsingTelemetryDocUsageLabelsNameStartTime(t *testing.T) {
 	var usage string
 	for _, s := range dcSections(dcReadRepoFile(t, "USING_TELEMETRY.md"), 3) {
@@ -38,5 +39,11 @@ func TestUsingTelemetryDocUsageLabelsNameStartTime(t *testing.T) {
 	}
 	if regexp.MustCompile(`(?i)de-?dup`).MatchString(para) {
 		t.Errorf("the `start_time` paragraph tells the reader to de-duplicate rows, but it should only document the label: %q", para)
+	}
+	if regexp.MustCompile(`(?i)\b(each|every)\b[^.]*\brows?\b[^.]*start_time`).MatchString(para) {
+		t.Errorf("the `start_time` paragraph says every row carries `start_time`; OpenObserve v1.2.0 returns no such label (PR #853): %q", para)
+	}
+	if !regexp.MustCompile(`(?i)\bsum(s|med)?\b`).MatchString(para) || !regexp.MustCompile(`(?i)\bsessions?\b`).MatchString(para) {
+		t.Errorf("the `start_time` paragraph never says af sums the series of a run's sessions into one row (PR #853): %q", para)
 	}
 }

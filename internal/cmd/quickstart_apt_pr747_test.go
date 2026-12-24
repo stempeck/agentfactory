@@ -75,6 +75,12 @@ func apRealTool(t *testing.T, name string) string {
 	return p
 }
 
+// execRealTool gives the real tool the caller's PATH back: the caller's rm can be a wrapper (Claude
+// Code puts one first on PATH) that runs the next rm on PATH, which in the sandbox is the stub itself.
+func execRealTool(real string) string {
+	return "PATH=" + shq(os.Getenv("PATH")) + "\nexport PATH\nexec " + shq(real) + " \"$@\"\n"
+}
+
 func newApHarness(t *testing.T, content string, fns ...string) *apHarness {
 	t.Helper()
 	h := &apHarness{aptHarness: newAptHarness(t, content, fns...)}
@@ -83,9 +89,9 @@ func newApHarness(t *testing.T, content string, fns ...string) *apHarness {
 		{"rm", "RM", ""}, {"mkdir", "MKDIR", ""}, {"ln", "LN", ""}, {"chmod", "CHMOD", ""},
 		{"touch", "TOUCH", ""}, {"mktemp", "MKTEMP", ""}, {"cp", "CP", ""}, {"tee", "TEE", ""},
 	} {
-		writeConvergeStub(t, h.bin, g.tool, apGuard(g.tag)+g.before+"exec '"+apRealTool(t, g.tool)+"' \"$@\"\n")
+		writeConvergeStub(t, h.bin, g.tool, apGuard(g.tag)+g.before+execRealTool(apRealTool(t, g.tool)))
 	}
-	writeConvergeStub(t, h.bin, "install", apGuard("INSTALL")+apInstallStripOwner+"exec '"+apRealTool(t, "install")+"' \"$@\"\n")
+	writeConvergeStub(t, h.bin, "install", apGuard("INSTALL")+apInstallStripOwner+execRealTool(apRealTool(t, "install")))
 	writeConvergeStub(t, h.bin, "chown", apGuard("CHOWN")+"exit 0\n")
 	writeConvergeStub(t, h.bin, "chgrp", apGuard("CHGRP")+"exit 0\n")
 	writeConvergeStub(t, h.bin, "sudo", apSudoStub)

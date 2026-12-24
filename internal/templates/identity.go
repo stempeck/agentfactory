@@ -27,8 +27,6 @@ func RenderIdentity(tmpl *Templates, role string, entry config.AgentEntry, facto
 		templateRole = entry.Type
 		if templateRole == "interactive" {
 			templateRole = "manager"
-		} else if templateRole == "autonomous" {
-			templateRole = "supervisor"
 		}
 	}
 
@@ -42,6 +40,22 @@ func RenderIdentity(tmpl *Templates, role string, entry config.AgentEntry, facto
 		return nil, err
 	}
 	return []byte(content), nil
+}
+
+// scratchRoles are the roles whose identity writes into <WorkDir>/scratch. Nothing the agent runs
+// creates that directory, so its first redirect there fails unless provisioning makes it.
+var scratchRoles = map[string]bool{"supervisor": true}
+
+// EnsureScratchDir creates dir/scratch when role's identity writes into it, keeping any contents
+// already there.
+func EnsureScratchDir(role, dir string) error {
+	if !scratchRoles[role] {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "scratch"), 0o755); err != nil {
+		return fmt.Errorf("creating scratch dir: %w", err)
+	}
+	return nil
 }
 
 // WriteIdentity writes rendered identity content to dir/CLAUDE.md, leaving the file untouched when

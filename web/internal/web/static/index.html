@@ -9,6 +9,7 @@
 <link rel="stylesheet" href="styles/main.css">
 </head>
 <body class="app boot">
+<a class="d-skip" id="skip-to-decisions" href="#main" hidden>Skip to decisions</a>
 
 <!-- ============================ CHROME ============================ -->
 <header class="topbar">
@@ -21,6 +22,7 @@
       <a id="nav-floor" href="/" data-route="floor" aria-current="page">Floor</a>
       <a id="nav-sling" href="#sling" data-route="sling">Sling</a>
       <a id="nav-dispatch" href="#dispatch" data-route="dispatch">Dispatch</a>
+      <a id="nav-decisions" href="#decisions" data-route="decisions" aria-label="Decisions, loading">Decisions<span class="nav-count unknown" aria-hidden="true">…</span></a>
       <a id="nav-prototypes" href="#prototypes" data-route="prototypes">Prototypes</a>
       <a id="nav-formulas" href="#formulas" data-route="formulas">Formulas</a>
       <a id="nav-telemetry" href="#telemetry" data-route="telemetry">Telemetry</a>
@@ -40,7 +42,7 @@
 </header>
 
 <!-- ============================ MAIN ============================ -->
-<main class="wrap">
+<main class="wrap" id="main">
 <section id="view-floor">
   <div class="view-head">
     <h1 class="view-title">The Floor</h1>
@@ -337,7 +339,7 @@
 <section id="view-prototypes" hidden>
   <div class="view-head">
     <h1 class="view-title">Prototypes</h1>
-    <p class="view-sub">Review what agents have built. Pick a prototype, look it over in the isolated viewer, then send feedback the agent will actually honor.</p>
+    <p class="view-sub">Review what agents have built. Pick a prototype, look it over in the isolated viewer, then send feedback: your answer is recorded and the supervisor writes the form on the agent’s branch.</p>
   </div>
 
   <div class="proto-cols">
@@ -368,7 +370,7 @@
       <h2>Your feedback</h2>
       <div class="success" id="proto-fb-ok" hidden>
         <span class="ic" aria-hidden="true">✦</span>
-        <div id="proto-fb-ok-msg">Feedback saved.</div>
+        <div id="proto-fb-ok-msg">Sent to the supervisor, which writes the form on the agent’s branch.</div>
       </div>
       <p class="online off" id="proto-fb-closed" hidden><span class="pip" aria-hidden="true"></span> Feedback not currently open for this prototype.</p>
       <form id="proto-fb-form">
@@ -382,7 +384,7 @@
         </div>
         <button class="btn primary block" type="submit" id="proto-fb-send">Send feedback</button>
         <p class="validation" id="proto-fb-err" hidden></p>
-        <p class="contract-note">Sending writes the iteration's <code>feedback-form.md</code> contract the design agent reads to drive the next round.</p>
+        <p class="contract-note">Sending records your answer on the prototype's gate decision; the supervisor writes the iteration's <code>feedback-form.md</code> on the design agent's branch, which drives the next round.</p>
       </form>
     </section>
   </div>
@@ -545,6 +547,87 @@
     <p class="tel-note" id="tel-metrics-note"></p>
   </section>
 </section>
+
+<section id="view-decisions" aria-labelledby="d-title" hidden>
+  <div class="view-head">
+    <h1 class="view-title" id="d-title">Decisions</h1>
+    <p class="view-sub">Every sign is a decision the supervisor is tracking for you. Its light-bar is a halt meter: it fills with time spent waiting and takes its colour from why it waits. Answer here or through <code>af attach supervisor</code>; both read and write one ledger.</p>
+    <p class="d-tally" id="d-tally"></p>
+  </div>
+
+  <div class="filterbar d-filters">
+    <div class="d-seg" role="group" aria-label="Show decisions">
+      <button type="button" data-seg="open" aria-pressed="true">Open<span class="sr-only"> </span><span class="d-n" data-count="open"></span></button>
+      <button type="button" data-seg="rephrasing" aria-pressed="false">Rephrasing<span class="sr-only"> </span><span class="d-n" data-count="rephrasing"></span></button>
+      <button type="button" data-seg="decided" aria-pressed="false">Decided<span class="sr-only"> </span><span class="d-n" data-count="decided"></span></button>
+    </div>
+    <button type="button" class="d-toggle d-toggle-halt" id="d-halted" aria-pressed="false"><span aria-hidden="true">⚑</span> Halted only</button>
+    <div class="d-fgroup" role="group" aria-labelledby="d-src-l">
+      <span class="d-fl" id="d-src-l">Source</span>
+      <button type="button" class="d-toggle" data-src="MAIL" aria-pressed="false">Mail</button>
+      <button type="button" class="d-toggle" data-src="DOC" aria-pressed="false">Doc</button>
+      <button type="button" class="d-toggle" data-src="GATE" aria-pressed="false">Gate</button>
+      <button type="button" class="d-toggle" data-src="REVIEW" aria-pressed="false">Review</button>
+    </div>
+    <div class="d-fgroup" role="group" aria-labelledby="d-loc-l">
+      <span class="d-fl" id="d-loc-l">Location</span>
+      <button type="button" class="d-toggle" data-loc="pr" aria-pressed="false">On a PR</button>
+      <button type="button" class="d-toggle" data-loc="branch" aria-pressed="false" title="Nobody can review these yet">Branch only</button>
+    </div>
+    <button type="button" class="ghost inline d-clear" id="d-clear-all" hidden>Clear <span id="d-nf"></span></button>
+  </div>
+  <p class="d-legend" id="d-legend"></p>
+
+  <div id="d-offline" hidden>
+    <div class="tel-banner"><div class="tel-line tel-sev-unknown d-banner" role="status">
+      <p class="tel-line-what" id="d-banner-what"></p>
+      <p class="tel-line-next" id="d-banner-next" hidden>Start it with <code>af up supervisor</code> or from the Floor.</p>
+    </div></div>
+  </div>
+
+  <div id="d-loading" hidden>
+    <p class="d-stage-status">Reading the decision ledger…</p>
+    <div class="d-wall">
+      <section class="d-stall" aria-hidden="true"><div class="sk line d-sk-plate"></div><ul class="d-signs"><li><div class="sign d-sign skeleton sk-shimmer"><div class="sk line sm"></div><div class="sk line lg"></div><div class="sk line"></div><div class="sk line sm"></div><div class="sk bar d-sk-foot"></div></div></li></ul></section>
+      <section class="d-stall" aria-hidden="true"><div class="sk line d-sk-plate"></div><ul class="d-signs"><li><div class="sign d-sign skeleton sk-shimmer"><div class="sk line sm"></div><div class="sk line lg"></div><div class="sk line"></div><div class="sk line sm"></div><div class="sk bar d-sk-foot"></div></div></li></ul></section>
+      <section class="d-stall" aria-hidden="true"><div class="sk line d-sk-plate"></div><ul class="d-signs"><li><div class="sign d-sign skeleton sk-shimmer"><div class="sk line sm"></div><div class="sk line lg"></div><div class="sk line"></div><div class="sk line sm"></div><div class="sk bar d-sk-foot"></div></div></li></ul></section>
+    </div>
+  </div>
+
+  <div id="d-fail" hidden>
+    <div class="d-wall-quiet">
+      <section class="sign d-sign d-m-fail d-failsign" aria-labelledby="d-fail-h">
+        <span class="d-meter" aria-hidden="true" style="--fill:1"><i></i></span>
+        <p class="badges"><span class="badge halt"><span class="pip" aria-hidden="true"></span>Read failed</span></p>
+        <h2 class="name" id="d-fail-h">Couldn’t read the ledger</h2>
+        <p class="input">This page couldn’t read the decision ledger. Rather than show a stale list or an empty one, it shows nothing. No answer is lost.</p>
+        <p class="input" id="d-fail-msg"></p>
+        <p class="step d-mlabel"><span class="d-mtext" id="d-fail-when">read failed just now</span></p>
+        <div class="acts"><button type="button" class="btn primary" id="d-retry">Retry</button></div>
+      </section>
+    </div>
+  </div>
+
+  <div id="d-empty" hidden>
+    <div class="d-wall-quiet">
+      <section class="sign d-sign d-m-quiet d-quiet" aria-labelledby="d-quiet-h">
+        <span class="d-meter" aria-hidden="true" style="--fill:0"><i></i></span>
+        <p class="badges"><span class="online"><span class="pip" aria-hidden="true"></span><span id="d-quiet-agent"></span></span><span class="d-live-l" id="d-quiet-live"></span></p>
+        <h2 class="name" id="d-quiet-h">Nothing needs you</h2>
+        <p class="input">No agent is halted on a question, and the last sweep found no open question in a document, gate or review thread. The supervisor looks again on its next sweep.</p>
+        <p class="step d-mlabel"><span class="d-mtext" id="d-quiet-when"></span></p>
+        <div class="acts"><a class="btn" id="d-review-decided" href="#decisions">Review the <span id="d-review-n"></span> decided</a></div>
+      </section>
+      <div class="d-socket" aria-hidden="true"></div><div class="d-socket" aria-hidden="true"></div><div class="d-socket" aria-hidden="true"></div>
+    </div>
+  </div>
+
+  <p class="sr-only" aria-live="polite" id="d-result"></p>
+  <div class="d-bands" id="d-bands"></div>
+
+  <p class="d-note" id="d-note" hidden><span id="d-note-text"></span><button type="button" class="ghost inline" id="d-see-decided">See Decided</button></p>
+  <p class="d-parity">Rather talk it through? Run <code>af attach supervisor</code> and ask “what decisions need to be made?” It answers from the same ledger, and whatever you decide there shows up here under Decided.</p>
+</section>
 </main>
 
 <!-- ============================ SHARED: RESET DIALOG ============================ -->
@@ -562,6 +645,21 @@
       <button class="cancel" id="confirm-cancel" value="cancel" type="submit" autofocus>Cancel</button>
       <button class="doit" id="confirm-go" value="confirm" type="submit">Yes, reset</button>
     </div>
+  </form>
+</dialog>
+
+<!-- ============================ DECISIONS: COUNTER DIALOG ============================ -->
+<dialog class="d-counter" id="dc" aria-labelledby="dc-title" aria-describedby="dc-q">
+  <span class="d-meter" id="dc-meter" aria-hidden="true"><i></i></span>
+  <form class="d-cf" id="dc-form" novalidate>
+    <header class="d-dh">
+      <div class="badges" id="dc-badges"></div>
+      <button type="button" class="d-x" id="dc-x" aria-label="Close and return to the wall"><span aria-hidden="true">✕</span></button>
+      <h2 class="d-dt" id="dc-title" tabindex="-1"></h2>
+      <div class="d-dmeta" id="dc-meta"></div>
+    </header>
+    <div class="d-db" id="dc-body"></div>
+    <footer class="d-df" id="dc-foot"></footer>
   </form>
 </dialog>
 

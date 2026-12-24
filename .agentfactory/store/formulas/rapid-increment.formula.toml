@@ -1017,7 +1017,7 @@ af done
 ```
 
 `af done` closes the current formula step and — since this is the last step — mails WORK_DONE
-to the Supervisor and cleans up the checkpoint.
+to the dispatcher and cleans up the checkpoint.
 
 **Ephemeral Agent Model:**
 Once you signal completion, you're done. The human will:
@@ -1029,7 +1029,7 @@ If you have context remaining, you may:
 - Pick up new work from `af prime`
 - Or use `af handoff` to cycle to a fresh session
 
-**Exit criteria:** Fixes on the PR branch, threads resolved, Supervisor notified via WORK_DONE, agent done."""
+**Exit criteria:** Fixes on the PR branch, threads resolved, dispatcher notified via WORK_DONE, agent done."""
 
 [inputs]
 [inputs.pr_uri]

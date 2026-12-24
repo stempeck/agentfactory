@@ -808,9 +808,10 @@ var gatewayBackendGuardInFlight atomic.Bool
 // watchdogTick is one tick's work: the occupancy sweep, then the existing agent poll,
 // plus the telemetry-backend liveness guard — all fired BESIDE each other and never
 // folded into pollAgents, which stays agent-scoped (DO-NOT-CHANGE, decisions.md,
-// consumers.md). pollAgents' silence surface has exactly one sanctioned change since
+// consumers.md). pollAgents' silence surface has exactly two sanctioned changes since
 // Phase 2: the #600 sentinel-strip of statusline lines from the hash input, pinned by
-// the checkSilence tests in watchdog_test.go.
+// the checkSilence tests in watchdog_test.go, and #822's skip of the nudge for an agent
+// holding on a blocking decision it raised, pinned by the TestWatchdogNudge_* tests.
 //
 // Its 6-parameter signature is FROZEN and must stay that way. watchdog_test.go calls it
 // with exactly these arguments, and the C-6 silence tests pin the silence semantics. So
@@ -825,7 +826,9 @@ var gatewayBackendGuardInFlight atomic.Bool
 //  2. It runs SYNCHRONOUSLY. The async treatment below is reserved for the telemetry
 //     probe, which is async only because it can take ~12s; occupancy reads are
 //     milliseconds and must order with this tick's breaker updates.
-//  3. The heartbeat is written LAST, so its presence means "a complete tick finished"
+//  3. The decision sweep poll runs after the cost settle and before the heartbeat, so a
+//     store read it makes is part of the tick the heartbeat vouches for.
+//  4. The heartbeat is written LAST, so its presence means "a complete tick finished"
 //     rather than "a tick started" — a tick wedged in pollAgents must not look healthy.
 func watchdogTick(cmd *cobra.Command, root string, scope map[string]struct{}, agentStates map[string]*watchdogAgentState, failures map[string]int, silenceThreshold int) {
 	resetWindowPass()
@@ -841,6 +844,7 @@ func watchdogTick(cmd *cobra.Command, root string, scope map[string]struct{}, ag
 	triggerIntegrationServicesGuard(cmd, root)
 	pollStartupSignalFn(root, now)
 	pollCostSettleFn(root, now)
+	pollDecisionSweepFn(root, now)
 
 	if err := writeWatchdogHeartbeat(root, now); err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "watchdog: heartbeat write failed: %v\n", err)
@@ -949,7 +953,8 @@ func recoveryPaneGrace(cfg config.RecoveryConfig) time.Duration {
 
 // paneScopeExcludingRecovered is the K9 nudge-suppression PRE-CHECK: a new path beside the
 // silence path, not a change to it. K9 touches none of checkSilence, handleSilenceNudge or
-// pollAgents; what changes is the scope VALUE this tick hands pollAgents.
+// pollAgents; what changes is the scope VALUE this tick hands pollAgents. (#822 later adds a
+// separate skip inside pollAgents' silence branch, for an agent holding on a blocking decision.)
 //
 // Filtering the scope — rather than just skipping the nudge — is what actually closes the
 // hazard. respawnSession recycles an agent with RespawnPane, so the tmux SESSION survives:
@@ -1026,11 +1031,11 @@ func watchdogHeartbeatPath(root string) string {
 // Scope: that guarantee is PROCESS-LOCAL. telemetryBackendGuardInFlight is a
 // package-level atomic, so it orders this process's ticks against each other and
 // nothing else. On a first af up the two callers are sequential anyway (the
-// cold-start guard at up.go:495 completes before launchWatchdog at up.go:541), but af up
+// cold-start guard at up.go:497 completes before launchWatchdog at up.go:543), but af up
 // is idempotent and routinely re-run against a factory whose watchdog is already
 // ticking — two processes, one of them holding no knowledge of the other's attempt.
 // What bounds that case is not this flag: it is relaunch.sh's own
-// `tmux has-session -t telemetry || …` check-then-act (quickstart.sh:2990) plus
+// `tmux has-session -t telemetry || …` check-then-act (quickstart.sh:3015) plus
 // tmux's refusal to create a duplicate session name, so the worst outcome is a
 // redundant probe and a refused second launch, never two backends.
 //
@@ -1332,7 +1337,13 @@ func pollAgents(cmd *cobra.Command, root string, scope map[string]struct{}, agen
 			// Interactive agents are human-supervised: like the crash path
 			// (recoverAgent), never act on them automatically — no nudge.
 			if shouldAutoRecover(entry.Type) {
-				handleSilenceNudge(sessionID, name, agentStates, failures)
+				if decisionHoldingFn(root, name) {
+					if s, ok := agentStates[name]; ok {
+						s.silenceCount = 0
+					}
+				} else {
+					handleSilenceNudge(sessionID, name, agentStates, failures)
+				}
 			}
 			continue
 		}

@@ -209,7 +209,7 @@ if [ "$is_source_repo" = true ]; then
         [ -f "$tmpl_file" ] || continue
         tmpl_name="$(basename "$tmpl_file" .md.tmpl)"
         # Skip built-in templates
-        case "$tmpl_name" in manager|supervisor) continue ;; esac
+        case "$tmpl_name" in autonomous|manager|supervisor) continue ;; esac
         if [ ! -f "$AF_SRC/internal/cmd/install_formulas/${tmpl_name}.formula.toml" ]; then
             # K10: preserve a plugin-owned role template recorded in plugins.json before
             # deleting it (XR-5: tmpl_name is already the bare stem the manifest keys on).
@@ -237,8 +237,8 @@ echo ""
 # every redeploy (issue #527). `af formula agent-gen` already preserves those
 # fields on regeneration; deliberate agent removal remains available via a
 # standalone `af formula agent-gen <name> --delete`, unaffected by this loop. We
-# never touch internal/templates/roles/ directly — manager and supervisor are
-# builtin roles without formulas and must be left alone.
+# never touch internal/templates/roles/ directly — autonomous, manager and supervisor
+# are builtin roles without formulas and must be left alone.
 
 count=0
 failed=()

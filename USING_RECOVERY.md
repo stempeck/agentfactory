@@ -56,7 +56,7 @@ Occupancy recovery raises three of its own triggers:
 |---|---|
 | `context_exhaustion` | occupancy is at or above `context_threshold_pct` for `confirm_ticks` consecutive ticks |
 | `dark_at_high_occupancy` | the channel goes quiet *after* a high reading — the wedged-at-full shape, where the session stops reporting because it can no longer do anything |
-| `progress_backstop` | an agent holds an open ready step but shows no step progress and no occupancy growth for `progress_backstop_secs` — the backstop for a session whose payload accounting under-reports |
+| `progress_backstop` | an agent holds an open ready step but shows no step progress and no occupancy growth for `progress_backstop_secs` — the backstop for a session whose payload accounting under-reports. An agent waiting on a blocking decision it raised (`af decision raise --blocking`) is spared, and its window restarts from that tick |
 
 Three things deliberately do **not** fire a recycle. Low occupancy never does, however long a step
 has been running or however idle the session looks — a long step is exactly the work a wrong trigger
@@ -88,7 +88,8 @@ the gate close is the boundary an operator is waiting on, not a place to spend a
 > K0 pre-build spike that would verify each shipped gateway profile's payload accounting
 > (`.designs/596/implementation-plan/spikes.md`) was **not run** in this factory — so **gateway
 > primary-trigger coverage is unverified, and for an under-reporting profile only the 2-hour
-> `progress_backstop` is guaranteed** (and only while the agent holds an open ready step). The
+> `progress_backstop` is guaranteed** (and only while the agent holds an open ready step and is not
+> holding on a blocking decision). The
 > window detector and the probe close the gap for the window itself: the detector compares the
 > window each session reports with the one its profile declares and records any difference, and
 > the probe (`af config models check <profile>`, and a launch on an identity no session has reported

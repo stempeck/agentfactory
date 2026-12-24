@@ -140,17 +140,18 @@ var congruencePinned = map[string]any{
 	"startup.step_context.bound_tokens": 180000,
 	"startup.step_context.handoff_pct":  80,
 
-	// tokenomics (#668 K2, #678 K3): eight closed enums, one host-vocabulary string and five bounded
+	// tokenomics (#668 K2, #678 K3, #843): nine closed enums, one host-vocabulary string and five bounded
 	// numerics. The enums take the same three values the four gates above do; the numerics are pinned
 	// DIFFERENT from the shipped defaults so the fixture proves the fields were stated rather than
 	// defaulted, and admission_margin_pct additionally has to land inside 0..100, which the per-type
 	// fill's 11 happens to satisfy but only by luck.
 	//
-	// The two strings are pinned because they MUST be: an unpinned string is filled with its own
-	// dotted path, so efficiency would arrive as "tokenomics.efficiency" — which the gate loop
-	// rejects — and efficiency_effort_level as a value the host has never heard of. Neither failure
-	// shows up as a fixture diff; both surface two layers away, in the drift test's subtest that
-	// pushes the generated fixture back through the real SaveStartupConfig.
+	// The three strings are pinned because they MUST be: an unpinned string is filled with its own
+	// dotted path, so efficiency and subagent_route would arrive as "tokenomics.efficiency" and
+	// "tokenomics.subagent_route" — which the gate loop rejects — and efficiency_effort_level as a
+	// value the host has never heard of. None of these failures shows up as a fixture diff; each
+	// surfaces two layers away, in the drift test's subtest that pushes the generated fixture back
+	// through the real SaveStartupConfig.
 	"startup.tokenomics.enabled":                       "on",
 	"startup.tokenomics.budget":                        "on",
 	"startup.tokenomics.thrift":                        "off",
@@ -159,6 +160,7 @@ var congruencePinned = map[string]any{
 	"startup.tokenomics.effort":                        "off",
 	"startup.tokenomics.escalate":                      "off",
 	"startup.tokenomics.efficiency":                    "off",
+	"startup.tokenomics.subagent_route":                "on",
 	"startup.tokenomics.efficiency_effort_level":       "high",
 	"startup.tokenomics.efficiency_thinking_share_pct": 55,
 	"startup.tokenomics.efficiency_repeat_read_floor":  3,
@@ -188,6 +190,9 @@ var congruencePinned = map[string]any{
 	"models.models{}.key": "ANTHROPIC_MODEL",
 	"models.agents.key":   canaryPrefix + "agent",
 	"models.agents{}":     canaryPrefix + "profile",
+
+	"models.haiku_subagent_steps.key": canaryPrefix + "agent",
+	"models.haiku_subagent_steps{}[]": canaryPrefix + "step",
 
 	// telemetry: endpoint must parse as http(s), protocol is the single supported wire format,
 	// and the timeout is bounded above by maxExportTimeoutMS.

@@ -617,3 +617,39 @@ func TestSeedValidation_SecretLint_KnownPlaceholderLmstudioSilent(t *testing.T) 
 		t.Errorf("known placeholder %q must not warn (decisions.md D5): %q", "lmstudio", buf.String())
 	}
 }
+
+func TestSeedConfigs_SupervisorDescriptionIsFacilitator(t *testing.T) {
+	e, ok := builtinRoleEntries["supervisor"]
+	if !ok {
+		t.Fatal("builtinRoleEntries has no supervisor")
+	}
+	if e.Type != "autonomous" {
+		t.Errorf("seeded supervisor type = %q, want autonomous", e.Type)
+	}
+	if !strings.Contains(strings.ToLower(e.Description), "decision") {
+		t.Errorf("seeded supervisor description = %q, want it to describe the decision facilitator", e.Description)
+	}
+	if strings.Contains(e.Description, "af ") {
+		t.Errorf("seeded supervisor description = %q names an af command; descriptions are rendered into identities unchecked", e.Description)
+	}
+}
+
+// `af install --init` never re-seeds an existing agents.json, so an upgraded factory keeps the old
+// supervisor description unless the upgrade note says to change it.
+func TestUsingAgentfactoryDoc_UpgradeNoteNamesSupervisorDescription(t *testing.T) {
+	var note string
+	for _, line := range strings.Split(readUsingAgentfactoryDoc(t), "\n") {
+		if strings.HasPrefix(line, "- Upgrading an existing factory:") {
+			note = line
+		}
+	}
+	if note == "" {
+		t.Fatal("USING_AGENTFACTORY.md has no `- Upgrading an existing factory:` bullet")
+	}
+	for _, want := range []string{"agents.json", "description"} {
+		if !strings.Contains(note, want) {
+			t.Errorf("the upgrade bullet does not mention %q; an existing factory keeps the old supervisor "+
+				"description in agents.json:\n%s", want, note)
+		}
+	}
+}

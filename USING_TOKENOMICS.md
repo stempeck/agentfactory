@@ -57,7 +57,11 @@ af telemetry compare --formula <f> --surface a|b --before <ids> --after <ids>   
    near the ceiling and counsels `af handoff` when the launcher's own session alone leaves no room —
    or, where the profile sets `AF_DISABLE_PARALLEL_SUBAGENTS`, by a hard semaphore of one that
    refuses a second sub-agent while a sibling still runs. It fails open on any resolution error, and
-   is structurally inert where no capacity fact is declared (every cloud profile).
+   is structurally inert where no capacity fact is declared (every cloud profile). The sub-agent route
+   (ADR-007 amendment, 2026-12-22) is the second thing that acts on a launch, and it adds no gate: on
+   the same PreToolUse hook it may set the model of an `Agent` launch from a step `models.json` opts
+   in to the `haiku` alias,
+   it never refuses one, and on any resolution error it leaves the launch unchanged.
 2. **No tokenomics mechanism interrupts work in flight.** When one of these mechanisms recycles a
    session it does so only at a step or formula boundary, after the closing record is written and
    before the next step opens, so there is no partial work to lose. This is a claim about *this*
@@ -92,15 +96,23 @@ af telemetry compare --formula <f> --surface a|b --before <ids> --after <ids>   
    `af improvement complete`, which validates it and mails the verdict. Where the two umbrellas meet,
    tokenomics contributes exactly one sentence of preference to that instruction and no number — it
    can ask the improvement loop to favour edits that remove re-reads, and it cannot make one.
+9. **The harness never writes a model id into a launch.** The one act that changes a launch's model
+   writes the alias `haiku` and nothing else, and the host resolves it against the session's own
+   Haiku-class key exactly as it would for an agent that asked for `haiku` itself. A routed launch
+   therefore runs on a model the operator's profile declares — or, on a direct profile that declares
+   no Haiku-class key, on the host's built-in one. No opt-in, record or coverage check supplies the
+   model; each of them can only withhold the route.
 
 ### The permitted actions
 
 The design names four advisory interventions — defer the step, serialize a fan-out, recycle the
 session at a boundary, inject guidance — and they map onto three recorded actions. The ADR-007
-amendment (2026-08-31) then enumerated a fourth thing the harness may do: refuse a sub-agent launch.
-The vocabulary of things it may *do* is therefore deliberately **closed at four**, because there are
-exactly four things this harness can do — tell a session something, end its turn, change how hard it
-thinks, or deny it a launch. A fifth `Action` constant, `observe`, records the opposite of an act.
+amendment (2026-08-31) then enumerated a fourth thing the harness may do: refuse a sub-agent launch,
+and the ADR-007 amendment (2026-12-22) a fifth: change which model a sub-agent runs on.
+The vocabulary of things it may *do* is therefore deliberately **closed at five**, because there are
+exactly five things this harness can do — tell a session something, end its turn, change how hard it
+thinks, deny it a launch, or change which model a sub-agent runs on. A fifth `Action` constant,
+`observe`, records the opposite of an act; the sixth, `route_model`, records the fifth act.
 The mapping is the contract:
 
 | Intervention (design language) | Recorded action | What actually happens |
@@ -111,13 +123,16 @@ The mapping is the contract:
 | `recycle` at a boundary | `handoff` | The session is replaced at a step or formula boundary, carrying a resume brief in the checkpoint. |
 | *(not among the design's four)* | `reduce_effort` | The effort actuator: the next session launches at a lower effort level the actuator chose, never above the one its profile declares. A level the profile itself declares is operator configuration, not this action, and is never recorded as one. |
 | *(ADR-007 amendment; not among the design's four)* | `refuse` | The pre-act sub-agent-dispatch capacity gate (`af dispatch-admit`) denies a `Task` launch that would oversubscribe the backend's declared pool, through the PreToolUse permission-decision channel. The refused agent is shown the arithmetic and counselled to launch one at a time; the refusal is recorded regardless of the telemetry toggle, carrying `pool_tokens` and `summed_occupancy_tokens`. |
-| *(not an intervention at all)* | `observe` | An armed site reached its decision point and changed nothing, and says so rather than leaving silence. Two write it: the pre-act gate when it fails open because the arithmetic could not be assembled — carrying no operands, because the missing operands *are* the fact — and the efficiency boundary when a relaunch history warranted was refused by the per-instance relaunch bound. `af tokenomics status` tallies these separately and never as firings, and attributes them to no objective: a gate that could not judge must not be counted as one that did. |
+| *(not an intervention at all)* | `observe` | An armed site reached its decision point and changed nothing, and says so rather than leaving silence. Four write it: the pre-act gate when it fails open because the arithmetic could not be assembled — carrying no operands, because the missing operands *are* the fact; the efficiency boundary when a relaunch history warranted was refused by the per-instance relaunch bound; the sub-agent route when it leaves a launch from an opted-in step unchanged, carrying a `route_withheld` reason and, unlike the gate, its operands, because a withheld route is a decision taken with them in hand; and `af subagent-observe`, confirming a routed launch with the `resolved_model` the host ran. `af tokenomics status` tallies these separately and never as firings, and attributes them to no objective: a gate that could not judge must not be counted as one that did. |
+| *(sub-agent route; not among the design's four)* | `route_model` | The sub-agent route, run by `af dispatch-admit` on the PreToolUse `Task\|Agent` hook and switched by `tokenomics.subagent_route`, rewrites a launch from a formula step that `models.json` opts in to name the `haiku` alias, which the host resolves through the session's Haiku-class model. It never refuses a launch, and it leaves the launch unchanged wherever that class is not known to be served. The record is written before the launch is changed, regardless of the telemetry toggle, under the `dispatch` label with objective `efficiency`, carrying `step_label`, `tool_use_id`, `route_from_model` and `route_to_model`; an `observe` record with the same `tool_use_id` later carries the `resolved_model` the host actually ran. |
 
 The fourth `Action` constant, `refuse`, exists because the ADR-007 amendment (2026-08-31) widened what
 the harness may do by exactly one enumerated act — denying a sub-agent launch — not because prose
-needed reconciling. It is the one and only widening of what the harness may *do*. `observe` is a fifth
-constant and not a fifth act: it is the record for having declined to act, which is why introducing it
-did not require an amendment and why an actual new act still would.
+needed reconciling. The sixth, `route_model`, exists because the ADR-007 amendment (2026-12-22) widened
+it by exactly one more — changing which model a sub-agent launch runs on. Those are the two widenings
+of what the harness may *do*, and each took an amendment. `observe` is the fifth constant and not an
+act: it is the record for having declined to act, which is why introducing it did not require an
+amendment and why an actual new act still would.
 
 ### Per-mechanism contract
 
@@ -132,7 +147,9 @@ computes the verdict and the others either counsel from a different question or 
 recorded. For `dispatch` this is the whole of issue #673 item 1: the pre-act gate computes, the prime
 advisory asks a different question (does this *step* fit its own window), and the `Task`/`Agent`
 observer relays. Two computers would mean two answers, and the divergence would be invisible because
-neither logs the other's operands.
+neither logs the other's operands. The sub-agent route runs on that same pre-act hook and records
+under the same `dispatch` label, but the route is a different decision — which model — not a second
+capacity verdict.
 
 The `Objective(s)` column names which arm of the accounting each mechanism answers to, spelled as the
 `objective` field on its intervention records. A row naming both fires for two independent reasons and
@@ -142,7 +159,7 @@ one arm going quiet does not silence the other.
 |---|---|---|---|---|---|
 | `budget` | The admission predicate, at `af prime` (open time) and `af done` (close time): the step's learned appetite projected against the free window exceeds the admission margin | Never refuses the step; recycles only at a boundary, and only when a fresh window would actually fit | Advise at prime; hand off at a step or formula boundary | Two record classes — `mechanism=budget` with `action=advise` at prime (`prime_economics.go`), and with `action=handoff` at the boundary (`done.go`) | `capacity` |
 | `thrift` | Two independent triggers at prime. The capacity trigger keys on the session's **current occupancy alone** being at or above the admission ceiling — no learned history is required, which is the point: it is the one capacity trigger that still applies in a factory that has learned nothing. The efficiency trigger keys on the step's learned median `repeat_reads` crossing the policy's threshold — once the efficiency arm is on and the step has a trusted aggregate with generation figures in it, which are the predicate's preconditions for answering anything — and it reads no occupancy, no window and no pool at all | Text only — it changes nothing about the run. The efficiency counsel is gated on the efficiency plan alone and not additionally on the thrift switch, so an operator who turned capacity-thrift off still gets the re-read counsel: the two answer different questions and neither switch speaks for the other | Advise: prefer targeted reads, do not re-read what is already in context | One `intervention` record per firing, `mechanism=thrift`, `action=advise` (`prime_advisory.go`) — both firings carry the same mechanism, so the `objective` field is the only thing that tells them apart. The efficiency counsel is deduped once per step under the composite `thrift\|efficiency` key rather than under the bare mechanism, because one spelling would let the capacity thrift suppress it | `capacity`, `efficiency` |
-| `dispatch` | Three sites, one verdict. At prime, when the step fits the free window but only just (learned appetite ≤ free < 2 × appetite) — that is step-appetite counsel, a different question from pool capacity, and it is why a third `mechanism=dispatch` emitter does not make a third decider. At every `Task`/`Agent` completion, through the `af subagent-observe` PostToolUse hook, when the gate has left a recorded refusal newer than the 15-minute fan-out latch window — the observer relays that recorded decision and computes no capacity verdict of its own. And pre-act, through the `af dispatch-admit` PreToolUse `Task\|Agent` gate — the one site that computes the capacity verdict — when a launch would oversubscribe the backend's declared shared pool, leave less than the child-footprint floor (`AF_BACKEND_CHILD_FLOOR_TOKENS`, default 50k) free, or — where `AF_DISABLE_PARALLEL_SUBAGENTS` is set — attempt a second concurrent sub-agent | The two advisory sites never block and always exit 0; the observer is latched, so one fan-out produces one counsel. `TOKENOMICS_DISPATCH` beads FOLLOW recorded refusals rather than anticipate them: the pre-act deny reason absorbed the pre-warning duty, so the bead is an after-the-fact restatement of a decision already made, not a prediction of one. The prime advisory reads the step's marginal appetite (its learned growth), so it is the design's soft, residual first rung; the PostToolUse observer and the pre-act gate — both appetite-free — are the deterministic serialization carriers. The pre-act gate is the ADR-007-amendment exception — it may deny the launch, and only that, by arithmetic over a declared pool (or by the sequential semaphore), failing open and staying silent otherwise (cloud-inert by construction). The sequential cap holds its slot for the child's whole lifetime: SubagentStop proposes; release follows verified sidechain quiet, never the stop signal alone | Advise: launch sub-agents one at a time and wait for each to return (prime renders this as text; the observer delivers it as a bead restating the figures the gate recorded). Pre-act: `refuse` the launch and tell the agent the arithmetic — counselling `af handoff` on a launcher-caused floor breach, otherwise to launch one at a time; a sequential-cap refusal names `AF_DISABLE_PARALLEL_SUBAGENTS` and says one sub-agent is already running | `mechanism=dispatch` with `action=advise` from `prime_advisory.go` or `subagent_observer.go`; and, on a refusal, `action=refuse` carrying `pool_tokens` (and `summed_occupancy_tokens` on a headroom or child-floor refusal; nil on the sequential-cap refusal, which is a semaphore, not token arithmetic) from `dispatch_admit.go` (recorded regardless of the telemetry toggle). The same refusal also leaves a `.runtime/dispatch_admit_last_refusal.json` breadcrumb, which is what the observer relays — it is a courier, not a second record. And where the gate fires open because the arithmetic could not be assembled, `action=observe` carrying no operands at all — the missing operands *are* the fact, and what the record is worth is the evidence that the gate ran | `capacity` |
+| `dispatch` | Three sites, one verdict. At prime, when the step fits the free window but only just (learned appetite ≤ free < 2 × appetite) — that is step-appetite counsel, a different question from pool capacity, and it is why a third `mechanism=dispatch` emitter does not make a third decider. At every `Task`/`Agent` completion, through the `af subagent-observe` PostToolUse hook, when the gate has left a recorded refusal newer than the 15-minute fan-out latch window — the observer relays that recorded decision and computes no capacity verdict of its own. And pre-act, through the `af dispatch-admit` PreToolUse `Task\|Agent` gate — the one site that computes the capacity verdict — when a launch would oversubscribe the backend's declared shared pool, leave less than the child-footprint floor (`AF_BACKEND_CHILD_FLOOR_TOKENS`, default 50k) free, or — where `AF_DISABLE_PARALLEL_SUBAGENTS` is set — attempt a second concurrent sub-agent. The same PreToolUse hook also runs the sub-agent route, switched by `tokenomics.subagent_route`: a different decision — which model, not a second capacity verdict — taken when a launch comes from a step `models.json` opts in | The two advisory sites never block and always exit 0; the observer is latched, so one fan-out produces one counsel. `TOKENOMICS_DISPATCH` beads FOLLOW recorded refusals rather than anticipate them: the pre-act deny reason absorbed the pre-warning duty, so the bead is an after-the-fact restatement of a decision already made, not a prediction of one. The prime advisory reads the step's marginal appetite (its learned growth), so it is the design's soft, residual first rung; the PostToolUse observer and the pre-act gate — both appetite-free — are the deterministic serialization carriers. The pre-act gate is the ADR-007-amendment exception — it may deny the launch, and only that, by arithmetic over a declared pool (or by the sequential semaphore), failing open and staying silent otherwise (cloud-inert by construction). The sequential cap holds its slot for the child's whole lifetime: SubagentStop proposes; release follows verified sidechain quiet, never the stop signal alone. The route never refuses a launch, and it leaves the launch unchanged wherever the session's Haiku-class model is not known to be served | Advise: launch sub-agents one at a time and wait for each to return (prime renders this as text; the observer delivers it as a bead restating the figures the gate recorded). Pre-act: `refuse` the launch and tell the agent the arithmetic — counselling `af handoff` on a launcher-caused floor breach, otherwise to launch one at a time; a sequential-cap refusal names `AF_DISABLE_PARALLEL_SUBAGENTS` and says one sub-agent is already running. Route: rewrite an opted-in launch to name the `haiku` alias | `mechanism=dispatch` with `action=advise` from `prime_advisory.go` or `subagent_observer.go`; and, on a refusal, `action=refuse` carrying `pool_tokens` (and `summed_occupancy_tokens` on a headroom or child-floor refusal; nil on the sequential-cap refusal, which is a semaphore, not token arithmetic) from `dispatch_admit.go` (recorded regardless of the telemetry toggle). The same refusal also leaves a `.runtime/dispatch_admit_last_refusal.json` breadcrumb, which is what the observer relays — it is a courier, not a second record. And where the gate fires open because the arithmetic could not be assembled, `action=observe` carrying no operands at all — the missing operands *are* the fact, and what the record is worth is the evidence that the gate ran. A routed launch writes `action=route_model` from `subagent_route.go` before the launch is changed, regardless of the telemetry toggle, carrying `step_label`, `tool_use_id`, `route_from_model` and `route_to_model`. A route decision that leaves an opted-in launch unchanged writes `action=observe` with a `route_withheld` reason, and unlike the gate's fail-open record it carries its operands: a withheld route is a decision taken with them in hand, so they are the fact worth keeping. A routed launch also leaves a `.runtime/subagent_route/<tool_use_id>.json` file, which `subagent_observer.go` consumes when the launch's PostToolUse arrives to write a confirming `action=observe` with the same `tool_use_id` and `step_label`, carrying the `resolved_model` the host actually ran. Every route record carries the `efficiency` objective | `capacity`, `efficiency` |
 | `interview` | Three sites. A boundary handoff, where the resume brief is composed for the replacement session — unconditional, and the only one of the three that is not policy-gated. At prime, when the interview arm is on and this session has been primed before, or the brief on disk was written for the step being started — the reduction withholds output the session already has (a slimmed identity block, a slimmed successor brief) and consults no efficiency plan, so turning the efficiency arm off does not silence it. And at a boundary relaunch the efficiency plan asked for a clean start on, where no coincident level change outranks the naming | The brief is written to the checkpoint before the pane is replaced. The prime reduction is recorded once per session and not once per invocation, so a session primed many times reads as one firing | Compose the resume brief; withhold output the session already holds; start the next session clean at a boundary | Three record classes, all `objective=efficiency` — `action=advise` at prime, latched once per session (`prime.go`); `action=handoff` at a clean-start boundary (`done.go`); and `action=observe` where the relaunch bound refused the recycle that boundary warranted, so a refusal is on the record as a non-event rather than as silence. The resume brief itself still writes nothing: it is not policy-gated and its evidence is the checkpoint | `efficiency` |
 | `effort` | Three sites, two objectives. The actuator itself runs at the three launch legs (`af up`, `af sling`, and the respawn leg), where the efficiency predicate reads what the step has historically **generated** and chooses the level the next session will run at — the arm's primary trigger, and one that consults no window. Where that predicate declines, a capacity last resort may still select the policy's level for a step no session on the profile can hold. And at a boundary relaunch, where a level change is warranted — which outranks a coincident clean start in the naming, being the more specific fact and the only one of the two with a level to record | Nothing is re-levelled in flight: the level applies to the *next* session only, and the running one is never touched. The chosen level is clamped never to exceed what the profile itself declared, so where a profile declares a rankable level the arm can only ever ask for less; where it declares none, or declares `auto`, there is no ceiling to stay under and the plan stands. With the arm off — either umbrella half or `effort: "off"` — the actuator selects nothing and a profile's declared level is exported unchanged on every launch leg. A `startup.json` that cannot be read does the same on any launch that still happens (`af sling`, a handoff), though `af up` refuses to start any agent under it: the switch gates the reduction, never the operator's configuration (#707) | Choose the relaunched session's effort level; advise matching depth to headroom | Four record classes across three files, and exactly one of them reads its objective back rather than stamping it — so one prime can leave a `reduce_effort` stamped `efficiency` beside an `advise` stamped `capacity`, and a reader who folded the second into the efficiency arm would be counting a step nothing on the profile can hold as evidence that reducing generation pays. `done.go` writes two — `action=handoff` carrying `effort_level` at a boundary relaunch, and `action=observe` where the relaunch bound refused one — and stamps both `efficiency` outright. `prime_economics.go` writes the third, `action=advise` — the line printed at prime when the step failed admission, would not fit a fresh session either, **and** a level was already chosen for it, all three, and with the arm still on at the read site so that a session treated before the switch was thrown is not told it was treated — and stamps it `capacity` outright, because the sentence it prints is about a step no session can hold. `prime.go` writes the fourth, `action=reduce_effort` carrying `effort_level`, at prime, where the treatment was actually applied rather than at the boundary that scheduled it — a session that applied a level and recorded nothing would leave half the arm's firings out of the data the arm is judged on — and it is the one that reads its objective off the launch line, `AF_EFFORT_OBJECTIVE`, which only a launch that selected exports (beside `CLAUDE_CODE_EFFORT_LEVEL`) and every other launch exports empty — so it says `capacity` when the capacity last resort chose the level and `efficiency` when the predicate did. That same attestation is what `af turn interventions` hands the fidelity grader as a standing reduction, read on every turn of the session; it lives in the claude process's own environment, so it survives formula completion and `af up` on a running agent. A running pane's attestation is read from that process: `tr '\0' '\n' < /proc/$(ps -o tpgid= -p $(tmux display -p -t <session> '#{pane_pid}') \| tr -d ' ')/environ \| grep AF_EFFORT`. There is no tmux copy; read the process. The grader is never shown an effort `observe` or `handoff` record, nor a `reduce_effort` record from the log — only the launch line's attestation. Two residuals stand: a session launched by a binary from before this carrier shows no standing line until its next relaunch, and an agent can still file a `reduce_effort` record into the log, which the grader never renders. A reader run from an operator shell outside the session reads that shell's environment instead; the capacity advice above also requires the attestation's step label and formula to match the step being primed, which bounds what a stray one can claim. An installed factory keeps its old fidelity-gate hook until `af install --init` is re-run at the factory root, since `af up` does not rewrite hooks: the grader already hears the standing line, and only the run record's `interventions` and `effort_level` fields and the debug-log count line wait for the re-install | `efficiency`, `capacity` |
 | `escalate` | Policy-routed escalation (K14) — deferred, and the one mechanism that defaults **off** even under an enabled umbrella | Cannot fire in this release | *(none)* | **none today** — nothing writes `mechanism=escalate`, so `af telemetry band` honestly reports zero escalated steps rather than implying it measured and found none | *(none)* |
@@ -158,6 +175,116 @@ can accompany either, because it is again asking a third question. `budget` has 
 advisory registry and is
 deliberately excluded from the prime counsel set, because its own economics block renders the same
 arithmetic at the same moment and firing both would say one thing twice.
+
+### Sub-agent model routing
+
+The route is the fifth act above. When an agent launches a sub-agent through the `Agent` tool from a
+formula step that `models.json` opts in, `af dispatch-admit` — the PreToolUse hook that also runs the
+capacity gate, and only after the gate has admitted the launch — hands the launch back with its
+`model` member set to the `haiku` alias and every other member as the agent wrote it. The host
+resolves `haiku` against the session's own Haiku-class model. A launch whose `model` is already
+`haiku` is left alone and not recorded. The route never refuses a launch: every other outcome of
+the route leaves the launch exactly as the agent wrote it.
+
+**Opting steps in.** `haiku_subagent_steps` in `models.json` maps an agent to the ids of the formula
+steps whose sub-agent launches run on the Haiku-class model:
+
+```json
+{
+  "models": { "...": {} },
+  "haiku_subagent_steps": {
+    "my-reviewer": ["verify-claims", "locate-callers"]
+  }
+}
+```
+
+The agent is any agent in `agents.json`, including one a plugin installed, and a step id is the `id`
+of a `[[steps]]` entry in the formula the agent runs. Send the whole document to
+`af config models set`. It refuses an agent `agents.json` does not define, an empty step id, a step
+id with surrounding whitespace and a step listed twice for one agent, and leaves `models.json`
+untouched. A hand edit that writes such an entry still loads: the entry is ignored, and
+`af config models show`, `af config models check` and `af tokenomics status` name it. On a gateway
+profile, run `af config models check <profile>` after this edit: any edit to `models.json` makes the
+last check older than the file, and until it is re-run the route withholds as `coverage-unknown`.
+Every `Agent` launch the agent makes while it is on a listed step is routed, whatever its
+`description`, `subagent_type` or `model`. Launches from every other step, and any launch through the
+older `Task` tool name, run as written. The step is the one `af prime` last primed in the agent's
+working directory. `af tokenomics status` lists every opted-in step under
+`sub-agent model routing eligible steps`, and `--json` lists them as `route_eligible_steps`.
+`af telemetry report` shows the model and cost of each part, which is where the effect of an opt-in
+shows.
+
+**The switch.** `tokenomics.subagent_route` in `startup.json` takes `on`, `off` or `default`, set with
+`af config startup set`. It is the ninth tokenomics switch and not a mechanism: the six mechanisms
+answer "does this step fit its window?" and the route answers "which model?", so it has no row in the
+table above, the status line `capacity: mechanisms=` does not count it, and it is not one of the
+efficiency knobs below. `default` resolves on under the umbrella, so with `af tokenomics on` the route
+acts on every step `models.json` opts in. `"subagent_route": "off"` stops the route and leaves the
+rest of the mode on; either half of the umbrella turned off stops it too. `af tokenomics status`
+states the switch on its own `sub-agent model routing:` line, and says there when no step is opted
+in, in which case no launch is routed.
+
+**The class state.** The route reads its own hook's environment — the launch line's
+`ANTHROPIC_BASE_URL`, `ANTHROPIC_MODEL` and `ANTHROPIC_DEFAULT_HAIKU_MODEL`, and four host keys —
+because that is what the host resolves `haiku` against. The first row that applies decides, and the
+last column is the state the status profile block shows for an opted-in agent's profile in that row:
+
+| Condition | Outcome | Profile state |
+|---|---|---|
+| `CLAUDE_CODE_SUBAGENT_MODEL_FORCE`, `CLAUDE_CODE_COORDINATOR_FORCE_WORKER_INHERIT_MODEL`, `CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL` or `CLAUDE_CODE_NO_MODEL_FALLBACK` is non-empty | withheld, `force-env` — the first makes the host drop a rewritten model; the other three are withheld as a precaution | `inert_force_env` |
+| The Haiku-class key equals the main model | unchanged, no record | `inert_same_model` |
+| No `ANTHROPIC_BASE_URL` (a direct profile) | routed; with no Haiku-class key, the target is the host's built-in Haiku-class model | `live` |
+| A base URL, and no Haiku-class key | withheld, `coverage-unknown` | `inert_coverage_unknown` |
+| A base URL, and the last `af config models check` record is newer than `models.json`, names this Haiku-class id, and found it served | routed | `live` |
+| The same record found that id not served | withheld, `coverage-unserved` | `inert_unserved` |
+| No such record, or one that cannot be read, is older than `models.json`, or names a different id | withheld, `coverage-unknown` | `inert_coverage_unknown` |
+
+A withheld launch runs on the session's model. Unknown coverage is treated like unserved because a
+launch routed to a model nothing serves dies on its first request, while a launch left alone only
+costs more. The fourth reason, `not-examined`, means the route was on for an opted-in step but could
+not read the launch: the payload was over its 1 MiB bound (the capacity gate still decides on the
+whole payload), or a panic was recovered after the opt-in was read.
+
+**Reading the records.** A withheld reason is a branch name, not a verdict: `route_withheld` names the
+branch the decision took from the environment it read, and that environment is not stored, so it is
+a fact about one launch rather than a judgement that could be recomputed later (guarantee 4). In
+`af tokenomics status` the ledger heading reads `launch decisions since <ts> (last on, by <actor>)`
+with the routed, withheld and refused counts, then one line per decision — the newest 50, with a
+closing line counting the rest; `--json` carries every one — and a `withheld:` tally by reason.
+Withheld launches are never counted as firings. Each line names the routed step as `step=<id>`, and a
+routed line ends in one of three readings: `resolved=<id>`; the same, marked as the session's own
+model, meaning the host did not act on the rewrite; or `unconfirmed`. The
+confirmation comes from the `.runtime/subagent_route/<tool_use_id>.json` file a routed launch leaves
+under the agent's directory: `af subagent-observe` consumes it when the launch's PostToolUse arrives
+and writes the confirming `observe` record, whatever the switches say by then. A routed launch reads
+`unconfirmed` when its `tool_use_id` failed the id shape check (letters, digits, `_` and `-`, at
+most 128), or when it never reached PostToolUse. A file left behind is removed by the first route write after it is two hours old,
+when `af done` completes the formula, or when `af up` relaunches the agent. `resolved_model` is the
+id the launch resolved to, not proof that a model answered; the cost records say which did. The
+profile block below the ledger describes each opted-in agent's profile as `models.json` configures it
+now — a forecast. A session
+launched before an edit still carries its own keys, so the ledger is the per-launch truth.
+
+**`af telemetry compare`.** Every route record — `route_model`, each withheld or `not-examined`
+`observe`, and each confirmation — carries `mechanism=dispatch` and `objective=efficiency`, so the
+compare audit's intervention counts gain a `dispatch/efficiency` pair beside the gate's
+`dispatch/capacity`. The pair counts records, not launches: a confirmed routed launch counts twice.
+`af tokenomics status` counts only `route_model` as a firing, on the `dispatch` row's
+`route_model=` leg. What a routed launch cost is read from the cost records (`af telemetry report`),
+not from `af telemetry compare`.
+
+**Residuals.**
+
+- A launch with no profile, and a session launched before the upgrade, keeps any of the four host
+  keys it inherited: they are cleared only on a profile's launch line, and only when that line is
+  rebuilt by `af up` or a respawn. Until then the route withholds that session's opted-in launches as
+  `force-env`.
+- The host's built-in alias is the host's choice. On a direct profile with no Haiku-class key, a host
+  upgrade that moves the alias moves opted-in launches with it, and the resolved id on the ledger
+  line shows where they went. On such a profile whose main model is itself the host's Haiku-class
+  model, the launch is rewritten and recorded, and its ledger line shows the session's own model.
+- Where the factory root does not resolve there is nowhere to record, so the route records nothing
+  and leaves the launch unchanged.
 
 ### How improvement is proven
 

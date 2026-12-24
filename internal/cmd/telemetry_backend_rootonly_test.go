@@ -10,8 +10,8 @@ import (
 	"testing"
 )
 
-// The openobserve register entries rest on these facts: GHSA-8979 needs a second principal or
-// organization, and GHSA-3jpx needs a configured mail path.
+// The openobserve register entries rest on these facts: GHSA-3jpx needs a configured mail path. The
+// route scan keeps true the root-only premise an entry for a multi-principal advisory would rest on.
 const telemetryBackendRootOnlyConsequence = "the OpenObserve telemetry backend runs with root as its only principal, " +
 	"in the default organization, with no SMTP; re-review every openobserve entry in " + advisoryRegisterPath +
 	" whose evidence rests on that before the backend gains another principal, organization, alert or mail path"
@@ -21,7 +21,7 @@ var openobserveLaunchEnv = []string{"ZO_DATA_DIR", "ZO_GRPC_ADDR", "ZO_HTTP_ADDR
 var (
 	zoAssignment = regexp.MustCompile(`\bZO_[A-Z0-9_]+=`)
 	// Anchored to OpenObserve's shapes because af's console serves its own /api/ routes and "alerts" is an af word.
-	// af's endpoint already ends in /api/default, where OpenObserve v1.1.2 serves no bare /alerts route.
+	// af's endpoint already ends in /api/default, where OpenObserve v1.2.0 serves no bare /alerts route.
 	openobserveManagementRoute = regexp.MustCompile("/api/(organizations\\b|(v2/)?(default|_meta)/(users|organizations|service_accounts|alerts|destinations|invites|member_subscription)\\b)|[\"'`]/(users|organizations|service_accounts|invites|member_subscription|alerts/(templates|destinations))\\b")
 )
 

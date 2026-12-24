@@ -36,6 +36,10 @@ const (
 	modelKey     = "ANTHROPIC_MODEL"
 	secretPrefix = "file:"
 
+	// haikuModelKey is re-spelled here rather than exported from config, as the three keys above
+	// are: config owns the class-key inventory, and this layer only reads one member of it.
+	haikuModelKey = "ANTHROPIC_DEFAULT_HAIKU_MODEL"
+
 	// redactedToken is what a literal auth token prints as. It is named rather than repeated
 	// because it now has two readers: displayModelValue writes it, and the models setter rejects
 	// it — a redaction and its inverse that drifted apart would silently persist the placeholder
@@ -244,7 +248,7 @@ var modelInfoProbe = func(baseURL, authToken string) (map[string]string, error) 
 }
 
 func runConfigModelsShow(cmd *cobra.Command, _ []string) error {
-	_, cfg, err := loadModelsForRead()
+	_, cfg, err := loadModelsForRead(cmd.ErrOrStderr())
 	if err != nil {
 		return err
 	}
@@ -278,6 +282,15 @@ func runConfigModelsShow(cmd *cobra.Command, _ []string) error {
 		tw.Flush()
 	}
 
+	if len(cfg.HaikuSubagentSteps) > 0 {
+		fmt.Fprintln(&buf, "\nhaiku_subagent_steps:")
+		tw := tabwriter.NewWriter(&buf, 0, 0, 2, ' ', 0)
+		for _, a := range sortedMapKeys(cfg.HaikuSubagentSteps) {
+			fmt.Fprintf(tw, "  %s\t%s\n", a, strings.Join(cfg.HaikuSubagentSteps[a], ", "))
+		}
+		tw.Flush()
+	}
+
 	if configModelsShowAgent != "" {
 		fmt.Fprintf(&buf, "\n%s\n", explainAgentPrecedence(cfg, configModelsShowAgent))
 	}
@@ -287,7 +300,7 @@ func runConfigModelsShow(cmd *cobra.Command, _ []string) error {
 }
 
 func runConfigModelsCheck(cmd *cobra.Command, args []string) error {
-	root, cfg, err := loadModelsForRead()
+	root, cfg, err := loadModelsForRead(cmd.ErrOrStderr())
 	if err != nil {
 		return err
 	}
@@ -1186,7 +1199,7 @@ func runConfigModelsAttest(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("usage: af config models attest <profile>")
 	}
 	profile := args[0]
-	root, cfg, err := loadModelsForRead()
+	root, cfg, err := loadModelsForRead(cmd.ErrOrStderr())
 	if err != nil {
 		return err
 	}
@@ -1345,9 +1358,17 @@ type modelCoverageRecord struct {
 
 // readModelCoverageRecord returns the recorded verdicts for a profile. Fail-closed in the same sense
 // as hasFitnessAttestation: an absent, unreadable, corrupt, mismatched or unrecognised-version
-// record all mean "nothing was measured", which the launch reports as a warning. A forged record can
-// therefore at most suppress a warning it could not have earned — it can never assert coverage the
-// gateway does not have, because nothing downstream trusts the record for anything but reporting.
+// record all mean "nothing was measured", which the launch reports as a warning and the sub-agent
+// route reads as coverage unknown.
+//
+// The record is no longer only a report: the route acts on a served verdict (coverageClassVerdict),
+// so it is a gate input any agent that can write .runtime/model_coverage/ can forge. Deleting it or
+// writing served=false stops that profile's launches being routed, which costs money and breaks
+// nothing. Writing served=true, dated after models.json, for the very id the session sends on a
+// gateway that does not serve it gets that profile's launches routed and then refused — the
+// forger's own sub-agents fail, and no other profile is touched. Neither is a privilege the agent
+// lacked, since it can already launch its own sub-agents on any model it names; requiring the
+// verdict to name the session's id is what keeps a record about another id from counting.
 func readModelCoverageRecord(root, profile string) (modelCoverageRecord, bool) {
 	data, err := os.ReadFile(modelCoveragePath(root, profile))
 	if err != nil {
@@ -1378,6 +1399,97 @@ func writeModelCoverageRecord(root string, rec modelCoverageRecord) error {
 	}
 	data = append(data, '\n')
 	return fsutil.WriteFileAtomic(modelCoveragePath(root, rec.Profile), data, 0o644)
+}
+
+// currentCoverageRecord reads a profile's record and names what disqualifies it, in the order the
+// launch warning has always checked: absent, unusable, older than models.json, no verdicts. An
+// empty state means the record is current and carries verdicts. It is the one owner of "can this
+// record vouch for anything", shared by the launch warning and coverageClassVerdict so the two can
+// never disagree about which records count.
+func currentCoverageRecord(root, profile string) (modelCoverageRecord, coverageClassState) {
+	info, statErr := os.Stat(modelCoveragePath(root, profile))
+	if statErr != nil {
+		return modelCoverageRecord{}, coverageAbsent
+	}
+	rec, ok := readModelCoverageRecord(root, profile)
+	if !ok {
+		return modelCoverageRecord{}, coverageUnusable
+	}
+	if modelsInfo, err := os.Stat(config.ModelsConfigPath(root)); err == nil && info.ModTime().Before(modelsInfo.ModTime()) {
+		return rec, coverageStale
+	}
+	if len(rec.Classes) == 0 {
+		return rec, coverageEmpty
+	}
+	return rec, ""
+}
+
+type coverageClassState string
+
+const (
+	coverageUnresolved coverageClassState = "unresolved"
+	coverageAbsent     coverageClassState = "absent"
+	coverageUnusable   coverageClassState = "unusable"
+	coverageStale      coverageClassState = "stale"
+	coverageEmpty      coverageClassState = "empty"
+	coverageNoRow      coverageClassState = "no-row"
+	coverageOtherID    coverageClassState = "other-id"
+	coverageServed     coverageClassState = "served"
+	coverageUnserved   coverageClassState = "unserved"
+)
+
+// coverageVerdict is what the last check said about one class for one id. Served is true only in
+// the served state; every other state is a reason the record cannot vouch for that id.
+type coverageVerdict struct {
+	ModelID   string
+	Served    bool
+	State     coverageClassState
+	CheckedAt string
+}
+
+// coverageClassVerdict answers whether the last check found class served for exactly id. A verdict
+// about any other id does not count (other-id): a session launched before a profile's id changed
+// still sends the old one, and a served verdict about the new one says nothing about it.
+//
+// profile may be an unvalidated override marker, so it resolves only when it names a profile in a
+// models.json that loads and is a bare file name — anything else would let the record path escape
+// .runtime/model_coverage/ or read a record for a profile nothing launches.
+func coverageClassVerdict(root, profile, class, id string) coverageVerdict {
+	if !coverageProfileResolves(root, profile) {
+		return coverageVerdict{State: coverageUnresolved}
+	}
+	rec, disqualified := currentCoverageRecord(root, profile)
+	if disqualified != "" {
+		return coverageVerdict{State: disqualified, CheckedAt: rec.CheckedAt}
+	}
+	state := coverageNoRow
+	for _, row := range rec.Classes {
+		if row.Class != class {
+			continue
+		}
+		if row.Model != id {
+			state = coverageOtherID
+			continue
+		}
+		verdict := coverageVerdict{ModelID: row.Model, Served: row.Served, State: coverageUnserved, CheckedAt: rec.CheckedAt}
+		if row.Served {
+			verdict.State = coverageServed
+		}
+		return verdict
+	}
+	return coverageVerdict{State: state, CheckedAt: rec.CheckedAt}
+}
+
+func coverageProfileResolves(root, profile string) bool {
+	if profile == "" || profile != filepath.Base(profile) {
+		return false
+	}
+	cfg, err := config.LoadModelsConfig(root)
+	if err != nil || cfg == nil {
+		return false
+	}
+	_, ok := cfg.Models[profile]
+	return ok
 }
 
 func modelCoveragePath(root, profile string) string {
@@ -1431,7 +1543,7 @@ func attestedBy() string {
 // loadModelsForRead is the read-only prologue shared by show/check/attest: resolve the
 // factory root from the cwd, then LoadModelsConfig (NO stdin-decode, NO Save — that is
 // the write path runConfigModelsSet uses).
-func loadModelsForRead() (string, *config.ModelsConfig, error) {
+func loadModelsForRead(warn io.Writer) (string, *config.ModelsConfig, error) {
 	wd, err := getWd()
 	if err != nil {
 		return "", nil, err
@@ -1444,7 +1556,14 @@ func loadModelsForRead() (string, *config.ModelsConfig, error) {
 	if err != nil {
 		return "", nil, err
 	}
+	warnHaikuSubagentStepsDropped(warn, cfg)
 	return root, cfg, nil
+}
+
+func warnHaikuSubagentStepsDropped(warn io.Writer, cfg *config.ModelsConfig) {
+	for _, s := range cfg.HaikuSubagentStepsDropped() {
+		fmt.Fprintf(warn, "warning: models.json: %s\n", s)
+	}
 }
 
 func modelIDPresent(ids []string, id string) bool {

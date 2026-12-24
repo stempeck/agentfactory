@@ -2,11 +2,10 @@ package server
 
 // #580 Phase 3 — the console's telemetry read surface.
 //
-// These tests live in their own file, not in server_test.go, deliberately: acceptance criterion #1
-// counts lines in server_test.go matching `, true},$` and requires the count to stay at 2 (today,
-// exactly the two write-tier route rows). A table-driven test added there with any row ending in
-// that shape would false-fail a correct implementation. Keeping this file separate removes the
-// coupling rather than relying on a row-shape convention being remembered.
+// These tests live in their own file, not in server_test.go, deliberately: #580's acceptance criterion
+// #1 counts lines in server_test.go matching `, true},$`, and a table-driven test added there with any
+// row ending in that shape would false-fail a correct implementation. Keeping this file separate
+// removes the coupling rather than relying on a row-shape convention being remembered.
 
 import (
 	"context"
@@ -628,9 +627,9 @@ func TestTelemetryFilters_ValidReachTheSeam(t *testing.T) {
 	}
 }
 
-// TestTelemetryRoutes_AreReadTier pins the tier declaration at the handler level, complementing the
-// route-table enumeration in server_test.go: on a non-loopback bind the token is mandatory for
-// every route, and these three must behave like reads (no Origin requirement, no write gate).
+// TestTelemetryRoutes_AreReadTier pins the tier declaration at the handler level: on a non-loopback
+// bind the token is mandatory for every route, and these three must behave like reads (no Origin
+// requirement, no write gate).
 func TestTelemetryRoutes_AreReadTier(t *testing.T) {
 	for _, rt := range telemetryRoutes {
 		t.Run(rt.name, func(t *testing.T) {

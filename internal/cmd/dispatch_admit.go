@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -50,7 +51,10 @@ session alone leaves no room, otherwise to launch one at a time. A profile that 
 AF_DISABLE_PARALLEL_SUBAGENTS=1 is instead a hard semaphore of one: a second sub-agent is refused
 while a sibling still runs. Every refusal is recorded as an intervention. On any
 resolution error, or on a cloud profile that declares no capacity fact, it admits (fails open)
-and stays silent. It is inert by construction where there is no pool to divide.`,
+and stays silent. It is inert by construction where there is no pool to divide. A launch it admits
+then meets a second decision: with tokenomics.subagent_route on, an Agent launch from an agent step
+that models.json's haiku_subagent_steps opts in is rewritten to run on the haiku model class, and
+recorded first.`,
 	RunE: runDispatchAdmitCmd,
 }
 
@@ -163,20 +167,26 @@ const dispatchLastRefusalName = "dispatch_admit_last_refusal.json"
 // because false counsel about capacity is worse than no counsel.
 const dispatchLastRefusalVersion = 1
 
-// dispatchAdmitPayload is the subset of the PreToolUse hook JSON this command reads. Like the observer
-// it never reads tool_input: the tool is Task, whose input is a whole prompt, and this gate's
-// arithmetic is content-blind by construction (the ADR-007 amendment's condition 1). ToolUseID is a
-// top-level sibling of tool_name, not a tool_input field, so reading it keeps that content-blindness. It
-// is recorded beside the slot stamp at claim so this child's completion record can free the slot. An
-// absent id decodes to "" and the release falls back to the quiet timer.
+// dispatchAdmitPayload is the subset of the PreToolUse hook JSON the capacity gate reads. The gate never
+// reads tool_input: its arithmetic is content-blind by construction, which is #668's generalization
+// constraint. The command also carries the payload's bytes to the sub-agent model route
+// (subagentRouteDecide), which reads the tool_input model member and nothing else; this struct and the
+// gate stay blind to it. ToolUseID is a top-level sibling of tool_name, not a tool_input field, so reading
+// it keeps that content-blindness. It is recorded beside the slot stamp at claim so this child's
+// completion record can free the slot. An absent id decodes to "" and the release falls back to the
+// quiet timer.
 type dispatchAdmitPayload struct {
 	ToolName  string `json:"tool_name"`
 	Cwd       string `json:"cwd"`
 	ToolUseID string `json:"tool_use_id"`
 }
 
+// runDispatchAdmitCmd carries two decisions in one hook process so a launch gets at most one answer.
+// The gate's core writes only when it refuses, so a non-empty buffer is exactly a refusal, and a
+// refused launch is never also rewritten. The route runs after the core returns, behind none of its
+// early returns.
 func runDispatchAdmitCmd(cmd *cobra.Command, _ []string) error {
-	p, ok := readDispatchAdmitPayloadFromStdin()
+	p, raw, complete, ok := readLaunchPayload(os.Stdin)
 	if !ok {
 		return nil
 	}
@@ -185,22 +195,16 @@ func runDispatchAdmitCmd(cmd *cobra.Command, _ []string) error {
 			p.Cwd = wd
 		}
 	}
-	return runDispatchAdmitCore(cmd.Context(), cmd.OutOrStdout(), p, time.Now())
-}
-
-func readDispatchAdmitPayloadFromStdin() (dispatchAdmitPayload, bool) {
-	stat, err := os.Stdin.Stat()
-	if err != nil {
-		return dispatchAdmitPayload{}, false
+	now := time.Now()
+	out := cmd.OutOrStdout()
+	var gateOut bytes.Buffer
+	_ = runDispatchAdmitCore(cmd.Context(), &gateOut, p, now)
+	if gateOut.Len() > 0 {
+		_, _ = out.Write(gateOut.Bytes())
+		return nil
 	}
-	if (stat.Mode() & os.ModeCharDevice) != 0 {
-		return dispatchAdmitPayload{}, false
-	}
-	var p dispatchAdmitPayload
-	if err := json.NewDecoder(os.Stdin).Decode(&p); err != nil {
-		return dispatchAdmitPayload{}, false
-	}
-	return p, true
+	subagentRouteDecide(cmd.Context(), out, p.ToolName, p.Cwd, p.ToolUseID, raw, complete, now)
+	return nil
 }
 
 // runDispatchAdmitCore is the testable core, and it returns nil on EVERY path. Every resolution below
@@ -674,6 +678,13 @@ func reservationDir(workDir, backendKey string) string {
 // is already running" (#669 F5, scenario i). Best-effort: a missing tree is a nil RemoveAll.
 func clearDispatchReservations(workDir string) {
 	_ = os.RemoveAll(filepath.Join(workDir, ".runtime", "dispatch_admit_reservations"))
+}
+
+// clearSubagentRouteBreadcrumbs removes every sub-agent route breadcrumb at the same two points, for the
+// same reason: a breadcrumb outliving its session can only ever be swept, never confirmed, because the
+// launch whose PostToolUse would have consumed it is gone. Best-effort: a missing tree is a nil RemoveAll.
+func clearSubagentRouteBreadcrumbs(workDir string) {
+	_ = os.RemoveAll(subagentRouteBreadcrumbDir(workDir))
 }
 
 // claimSubagentSlot is the #672 hard cap's atomic gate: it returns true iff THIS launch may proceed as

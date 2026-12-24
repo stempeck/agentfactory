@@ -1,6 +1,7 @@
 {
   "agents": [
-    "manager"
+    "manager",
+    "supervisor"
   ],
   "quality": "default",
   "fidelity": "on",

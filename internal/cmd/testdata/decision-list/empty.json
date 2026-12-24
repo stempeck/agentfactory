@@ -1,0 +1,34 @@
+{
+  "state": "ok",
+  "v": 1,
+  "generated_at": "2026-12-01T12:00:00Z",
+  "repo": "acme/widgets",
+  "caller": {
+    "authority": "operator",
+    "session": ""
+  },
+  "supervisor": {
+    "agent": "supervisor",
+    "running": false,
+    "recovery": "none",
+    "sweep": {
+      "at": null,
+      "stale": true,
+      "complete": false,
+      "backlog": {
+        "mail": 0,
+        "branches": 0,
+        "bytes": 0
+      },
+      "sources": {
+        "mail": "none",
+        "branches": "none",
+        "prs": "none",
+        "agents": "none"
+      }
+    }
+  },
+  "integrity": [],
+  "open": [],
+  "decided": []
+}

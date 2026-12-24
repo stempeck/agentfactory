@@ -64,6 +64,26 @@ func TestLaunchLine_EndpointProfile_CarriesDerivedClassExports(t *testing.T) {
 	if !strings.Contains(inline, "CLAUDE_CODE_SUBAGENT_MODEL=''") {
 		t.Errorf("CLAUDE_CODE_SUBAGENT_MODEL must be cleared, never derived onto the launch line (Decision 14); got: %s", inline)
 	}
+	assertSubagentForceKeysCleared(t, inline)
+}
+
+// subagentForceKeys are the host's sub-agent model overrides. No profile sets them, so every launch
+// that carries a profile must clear them, or a value inherited from the operator's shell outranks
+// the model the launch asked for.
+var subagentForceKeys = []string{
+	"CLAUDE_CODE_SUBAGENT_MODEL_FORCE",
+	"CLAUDE_CODE_COORDINATOR_FORCE_WORKER_INHERIT_MODEL",
+	"CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL",
+	"CLAUDE_CODE_NO_MODEL_FALLBACK",
+}
+
+func assertSubagentForceKeysCleared(t *testing.T, inline string) {
+	t.Helper()
+	for _, key := range subagentForceKeys {
+		if !strings.Contains(inline, " "+key+"=''") {
+			t.Errorf("%s must be cleared on a profile launch line (KEY=''); got: %s", key, inline)
+		}
+	}
 }
 
 // TestLaunchLine_DirectProfile_ExportsNoDerivedClasses is DO-NOT-CHANGE #1 at the deepest seam:
@@ -94,4 +114,5 @@ func TestLaunchLine_DirectProfile_ExportsNoDerivedClasses(t *testing.T) {
 			t.Errorf("derivation is endpoint-gated: an Anthropic-direct launch must not gain %s; got: %s", key, inline)
 		}
 	}
+	assertSubagentForceKeysCleared(t, inline)
 }

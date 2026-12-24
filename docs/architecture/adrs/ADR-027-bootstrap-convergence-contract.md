@@ -28,15 +28,15 @@ controls that implement this are protected under ADR-026:
    installs, and probes again. A component is `kept` only when the probe prints exactly the pin, and
    an install that leaves a different build on PATH is a failure, not a success. Each call names
    its class: `required` for Go, gh, Claude Code, the Codex CLI and OpenObserve
-   (`quickstart.sh:1103`, `:1236`, `:1395`, `:1598`, `:3026`), `optional` for Playwright
-   (`quickstart.sh:1518`). Only an optional component may fail without failing the run
+   (`quickstart.sh:1103`, `:1236`, `:1420`, `:1623`, `:3051`), `optional` for Playwright
+   (`quickstart.sh:1543`). Only an optional component may fail without failing the run
    (`quickstart.sh:280`).
 2. **The `CONVERGE_FAILURES` ledger** (`quickstart.sh:57`) collects every required component that
    did not converge: from `_converge` (`quickstart.sh:287`), from the root layer's security-pocket
    and Node.js rows (`_apt_converge`, `quickstart.sh:567`), and from the two Python hash locks
-   (`_lock_result`, `quickstart.sh:3246`). `_converge_report` (`quickstart.sh:3471`) is the one
-   place a ledgered failure becomes the run's exit status (`quickstart.sh:3536-3539`).
-3. **The convergence record**, `.runtime/bootstrap/convergence.json` (`quickstart.sh:3495`), is
+   (`_lock_result`, `quickstart.sh:3271`). `_converge_report` (`quickstart.sh:3496`) is the one
+   place a ledgered failure becomes the run's exit status (`quickstart.sh:3561-3564`).
+3. **The convergence record**, `.runtime/bootstrap/convergence.json` (`quickstart.sh:3520`), is
    written on every run: one row per component with its pin, installed version, integrity
    mechanism and result.
 4. **The exception register and the daily decay job.** `.github/advisory-audit.sh` fails on every
@@ -67,7 +67,7 @@ controls that implement this are protected under ADR-026:
 
 Two controls these build on are protected with them:
 
-- **`--check`** (`quickstart.sh:1918-1919`; `_converge_check`, `quickstart.sh:3437`) runs the same
+- **`--check`** (`quickstart.sh:1943-1944`; `_converge_check`, `quickstart.sh:3462`) runs the same
   probes as a real run with nothing mutating reachable, and exits 1 on drift.
 - **Integrity at every install site.** Both Python locks install only with
   `--require-hashes --only-binary :all:` (`_pip_install_locked`, `quickstart.sh:298`; the image at

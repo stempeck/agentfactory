@@ -3,12 +3,15 @@
 **Status:** Accepted (extended 2026-06-15 — "no escalation into a void"; amended
 2026-08-31 — one enumerated exception: the dispatch capacity-admission gate,
 #672; amended 2026-12-01 — one enumerated exception: the remote-only guard;
+amended 2026-12-22 — one enumerated act: the sub-agent model route, #843;
 see *Amendments* below)
 **Date:** 2026-03-23 (quality-gate `dac416a`); 2026-04-10
 (fidelity-gate `871e9f9`); extended 2026-06-15 (no-escalation-into-a-void);
 amended 2026-08-31 (enumerated exception — dispatch capacity-admission gate,
 operator decision — #668/#672); amended 2026-12-01 (enumerated exception —
 the remote-only guard, operator decision 2026-12-02)
+and amended 2026-12-22 (enumerated act — the sub-agent model route, operator
+decision `af-b6d971c6`; eligibility moved to factory configuration, #883)
 
 ## Context
 
@@ -370,6 +373,95 @@ Reference: [ADR-031](ADR-031-remoteonly-guard.md);
 `internal/cmd/remoteonly_guard.go` (the decision),
 `internal/cmd/containment.go` (the Bash carrier),
 `internal/claude/config/settings-autonomous.json` (the hook wiring).
+
+## Amendment (2026-12-22): One enumerated act — the sub-agent model route (#843)
+
+**Status:** Accepted (operator decision `af-b6d971c6`, 2026-12-22; eligibility
+revised by the operator in #883, 2026-12-23). The broad rule stands. This amendment enumerates ONE act, named below. Like the 2026-08-31 and
+2026-12-01 amendments, it defines no exempt class and no process for adding one,
+and it cites neither of them as its authority.
+
+### Context
+
+Every sub-agent launch runs on the model its session's launch line resolves. On
+a profile whose main model is the most expensive class, a sub-agent that only
+reads files and reports pays that price on every launch (#843). The one place
+that sees every sub-agent launch before it runs is the PreToolUse hook on
+`Task|Agent`, `af dispatch-admit`.
+
+The act refuses nothing, and every path exits 0, so it does not block. It is
+still the first af hook output that changes what a tool call does, and this ADR
+has no text on changing a tool call's input. The act therefore needs its own
+amendment. It also needs one more lift: both sub-agent hooks are content-blind
+because #668's generalization constraint C-3 forbids using formula text as a
+signal source, and the act keys on the formula step the launching agent primed
+(`internal/cmd/subagent_route.go:124-126`).
+
+### Decision
+
+One act is enumerated:
+
+**The sub-agent model route** — carried inside `af dispatch-admit`, and run only
+after the capacity gate has admitted the launch — may set the `model` member of
+an `Agent` launch to the `haiku` class alias when the launching agent's primed
+formula step is listed for that agent in `models.json`'s `haiku_subagent_steps`.
+
+The operator's ruling states five conditions. Each is quoted from the decision.
+The act is valid only while ALL of them hold; violating any of them makes the
+route non-conforming — it does not widen this amendment:
+
+1. **"no evaluator, exact string match only"**: the match is string equality of
+   the launching agent's name and the step id it primed against an entry of
+   `haiku_subagent_steps`, which the operator writes ("these steps need to be
+   configurable", #883). No model is called, and the deciding code reads no
+   member of the launch but `model`.
+2. **"fail-open, any resolution error leaves the launch unchanged"**: every
+   error, panic or unknown prints nothing, and a coverage state the route cannot
+   establish withholds.
+3. **"inert unless the tokenomics umbrella is on and `subagent_route` is not
+   `off`"**: the switch `tokenomics.subagent_route` is read at the moment of each
+   launch, before any member of the launch is decoded.
+4. **"every change recorded before it is emitted"**: the record is written first,
+   on the path that ignores the telemetry toggle. A change that cannot be
+   recorded is not made.
+5. **"only adds `"model":"haiku"` to a matching Agent launch, never denies"**:
+   the output is the launch's own members with `model` set to the alias. It
+   carries no permission decision, and no other tool is touched.
+
+The ruling also confirms three things:
+
+- The route is on by default under the umbrella, and routes only the steps
+  `models.json` lists.
+- #668's C-3 is lifted for this act only.
+- No step is listed unless the operator lists it, in any repository and for any
+  agent, including one a plugin installed (#883). The `models.json` that
+  `af install --init` seeds a new factory with is its operator's initial list.
+
+One further condition is an addition of the design, not words of the ruling.
+The route holds itself to it on the same terms:
+
+6. *(addition)* It does not route to a class the profile's coverage check has not
+   found served, nor while a host key that overrides a per-launch model is set.
+
+### Consequences
+
+- The broad rule stands for everything else. This amendment changes neither the
+  2026-08-31 exception, the 2026-09-29 amendment nor the 2026-12-01 exception.
+- This amendment is precedent for nothing; conditions 1–6 bound this one act and
+  are not a template. It grants no hook a power to refuse.
+- The 2026-08-31 exception's condition 1 is untouched. The capacity gate's
+  verdict is still arithmetic, and its code and payload type are unchanged. The
+  route is separate code that runs in the same process after the gate has
+  returned, and a launch the gate refuses is never routed.
+- #668's C-3 still binds every other mechanism: nothing else keys on formula
+  text.
+- The route changes no launch until an operator lists a step in `models.json`.
+- A broken route leaves the launch exactly as the agent wrote it.
+
+Reference: `internal/cmd/subagent_route.go` (the decision),
+`internal/config/models.go` (`haiku_subagent_steps`, the opt-in list),
+`internal/cmd/dispatch_admit.go` (the carrier),
+`internal/cmd/subagent_observer.go` (the confirmation).
 
 ## Corpus links
 

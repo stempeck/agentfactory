@@ -18,12 +18,12 @@ started, and a best-effort dashboard push runs afterwards if it came up.
 
 Recorded rather than self-adjudicated, because neither half is sufficient alone:
 
-- **File-only does not work.** OpenObserve v0.91.3 has no file-based dashboard provisioning (not
-  re-verified for v1.1.2, the pinned release; the API push does not depend on it). No
-  `ZO_*` setting points at a dashboard directory, nothing in its dashboard service reads from disk,
-  and its own `import` subcommand loads stream data rather than dashboards. Dashboards exist only
-  as objects created over the API; the UI's Import button is a thin client over that same call. A
-  file-only seed would ship JSON that nothing ever consumes.
+- **File-only does not work.** OpenObserve v0.91.3 has no file-based dashboard provisioning (for
+  v1.2.0, the pinned release, re-checked only as far as its `ZO_*` settings; the API push does not
+  depend on it). No `ZO_*` setting points at a dashboard directory, nothing in its dashboard service
+  reads from disk, and its own `import` subcommand loads stream data rather than dashboards.
+  Dashboards exist only as objects created over the API; the UI's Import button is a thin client
+  over that same call. A file-only seed would ship JSON that nothing ever consumes.
 - **Push-only loses the artifact.** `setup_telemetry` returns early - by design, so a failure never
   costs the operator a factory - on an unsupported architecture, a failed download, a failed
   checksum, an occupied port, a failed launch, and a readiness timeout. On every one of those paths

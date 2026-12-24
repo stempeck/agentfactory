@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/stempeck/agentfactory/internal/config"
 )
 
 func TestNew(t *testing.T) {
@@ -651,5 +653,179 @@ func TestManagerTemplate_StartupProtocolMailStep(t *testing.T) {
 	}
 	if strings.Contains(startup, "Check mail for pending instructions") {
 		t.Errorf("manager Startup Protocol still instructs a redundant `af mail inbox` go-fetch ('Check mail for pending instructions'):\n%s", startup)
+	}
+}
+
+// markdownSection returns the text from the first "## " heading whose title contains want
+// (case-insensitive) up to the next "## " heading, or "" when no heading matches.
+func markdownSection(output, want string) string {
+	for _, part := range strings.Split("\n"+output, "\n## ")[1:] {
+		title, _, _ := strings.Cut(part, "\n")
+		if strings.Contains(strings.ToLower(title), strings.ToLower(want)) {
+			return "## " + part
+		}
+	}
+	return ""
+}
+
+func TestRenderRole_SupervisorIsDecisionFacilitator(t *testing.T) {
+	data := RoleData{
+		Role:        "supervisor",
+		Description: "d",
+		RootDir:     "/home/dev/factory",
+		WorkDir:     "/home/dev/factory/.agentfactory/agents/supervisor",
+	}
+	out, err := New().RenderRole("supervisor", data)
+	if err != nil {
+		t.Fatalf("RenderRole(supervisor): %v", err)
+	}
+	lower := strings.ToLower(out)
+
+	if chat := markdownSection(out, "chat"); !strings.Contains(chat, "af decision list --json") {
+		t.Errorf("the chat door's section must name `af decision list --json` as its source; section:\n%s", chat)
+	}
+	for _, want := range []string{
+		"af decision list --json",
+		"af decision intake --json",
+		"to_deliver",
+		"jq -c .cursor",
+		"af decision sweep",
+		"af decision deliver",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("supervisor text does not name %q", want)
+		}
+	}
+	for _, want := range []string{"never answers for the operator", "never takes a formula"} {
+		if !strings.Contains(lower, want) {
+			t.Errorf("supervisor text does not say it %q", want)
+		}
+	}
+	for _, word := range []string{
+		"HANDOFF", "COMPACTION", "COMPACTION RATE ALERT", "CONTEXT ADVISORY", "RECOVERY",
+		"NOSTEP", "RECOVERY HALTED", "QUALITY_GATE", "GRADER_UNAVAILABLE", "STARTUP",
+	} {
+		if !strings.Contains(out, word) {
+			t.Errorf("supervisor text does not name the alert class %q", word)
+		}
+	}
+	if !strings.HasSuffix(out, strings.ReplaceAll(MemoryProtocolSection, "{{ .Role }}", "supervisor")) {
+		t.Error("supervisor text must end with MemoryProtocolSection, rendered, verbatim")
+	}
+	if !strings.Contains(out, "af decision form <id>") {
+		t.Error("supervisor text does not tell it to render a gate form with `af decision form <id>`")
+	}
+	if strings.Contains(out, "do not write the form") {
+		t.Error("supervisor text still says not to write a gate form")
+	}
+
+	lines := strings.Split(out, "\n")
+	if len(lines) < 3 || lines[0] != "# Agent Identity: supervisor" || lines[2] != "You are **supervisor**, d." {
+		t.Errorf("identity lines changed: %q", lines[:min(3, len(lines))])
+	}
+	workspace := markdownSection(out, "Workspace")
+	for _, want := range []string{
+		"- **Factory root**: `/home/dev/factory`",
+		"- **Working directory**: `/home/dev/factory/.agentfactory/agents/supervisor`",
+	} {
+		if !strings.Contains(workspace, want) {
+			t.Errorf("## Workspace does not hold %q:\n%s", want, workspace)
+		}
+	}
+	if !strings.Contains(lower, "autonomous") {
+		t.Error("supervisor text must still say it is autonomous")
+	}
+}
+
+// The scratch line renders from the same field as "Working directory", so it moves wherever the
+// identity is rendered, like every other CLAUDE.md's workspace path.
+func TestSupervisorRoleText_ScratchRendersFromWorkDir(t *testing.T) {
+	out, err := New().RenderRole("supervisor", RoleData{Role: "supervisor", Description: "d", RootDir: "/w", WorkDir: "/w/sup"})
+	if err != nil {
+		t.Fatalf("RenderRole(supervisor): %v", err)
+	}
+	workspace := markdownSection(out, "Workspace")
+	for _, want := range []string{
+		"- **Working directory**: `/w/sup`",
+		"Your scratch directory is `/w/sup/scratch`",
+	} {
+		if !strings.Contains(workspace, want) {
+			t.Errorf("## Workspace does not hold %q:\n%s", want, workspace)
+		}
+	}
+}
+
+func TestRenderIdentity_TemplatelessAutonomousRendersGenericText(t *testing.T) {
+	tmpl := New()
+	const role = "worker-x"
+	if tmpl.HasRole(role) {
+		t.Fatalf("%s has a template of its own; the fixture needs a template-less agent", role)
+	}
+	root, dir := "/home/dev/factory", "/home/dev/factory/.agentfactory/agents/worker-x"
+	got, err := RenderIdentity(tmpl, role, config.AgentEntry{Type: "autonomous", Description: "generic worker"}, root, dir)
+	if err != nil {
+		t.Fatalf("RenderIdentity: %v", err)
+	}
+	data := RoleData{Role: role, Description: "generic worker", RootDir: root, WorkDir: dir}
+	want, err := tmpl.RenderRole("autonomous", data)
+	if err != nil {
+		t.Fatalf("RenderRole(autonomous): %v", err)
+	}
+	if string(got) != want {
+		t.Errorf("a template-less autonomous agent must render autonomous.md.tmpl;\ngot:\n%s\nwant:\n%s", got, want)
+	}
+	for _, line := range []string{"Begin autonomous execution", "Check mail for pending instructions (`af mail inbox`)"} {
+		if !strings.Contains(string(got), line) {
+			t.Errorf("generic autonomous text lost %q", line)
+		}
+	}
+	if strings.Contains(strings.ToLower(string(got)), "decision") {
+		t.Error("a generic autonomous agent's text mentions decisions; the facilitator text leaked into the fallback")
+	}
+	if sup, err := tmpl.RenderRole("supervisor", data); err == nil && sup == string(got) {
+		t.Error("the fallback renders the supervisor's text")
+	}
+
+	interactive, err := RenderIdentity(tmpl, "human-x", config.AgentEntry{Type: "interactive", Description: "h"}, root, dir)
+	if err != nil {
+		t.Fatalf("RenderIdentity(interactive): %v", err)
+	}
+	mgr, err := tmpl.RenderRole("manager", RoleData{Role: "human-x", Description: "h", RootDir: root, WorkDir: dir})
+	if err != nil {
+		t.Fatalf("RenderRole(manager): %v", err)
+	}
+	if string(interactive) != mgr {
+		t.Error("a template-less interactive agent must still render the manager template")
+	}
+}
+
+func TestManagerTemplate_RoutesOperatorDecisionsToLedger(t *testing.T) {
+	out, err := New().RenderRole("manager", RoleData{
+		Role:        "manager",
+		Description: "Interactive agent for human-supervised work",
+		RootDir:     "/home/dev/factory",
+		WorkDir:     "/home/dev/factory/manager",
+	})
+	if err != nil {
+		t.Fatalf("RenderRole(manager): %v", err)
+	}
+	esc := markdownSection(out, "Escalation Protocol")
+	for _, want := range []string{"Decisions page", "af attach supervisor"} {
+		if !strings.Contains(esc, want) {
+			t.Errorf("## Escalation Protocol does not name %q:\n%s", want, esc)
+		}
+	}
+
+	raw, err := templateFS.ReadFile(roleTemplateDir + "/manager" + roleTemplateExt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []string{
+		"| Approval gate request from user-dispatched pipeline | Forward to user for approval. If user unavailable, approve by default. Never decline a user-dispatched gate. Unavailable means the session has ended or the operator is unreachable, *not* that they have read your question and not yet answered — silence is not consent, and a question they did not answer is still open. Approve means choosing among the options the pipeline offered you; inventing a new option, restaffing a step, or dispatching an additional agent is a pipeline modification, not an approval, and requires an explicit human instruction. |",
+		"| Substituting own judgment on user-dispatched pipelines | Honor user-dispatched pipelines — forward gate decisions to user, never decline. |",
+	} {
+		if !strings.Contains(string(raw), row) {
+			t.Errorf("manager.md.tmpl lost the row %q", row)
+		}
 	}
 }

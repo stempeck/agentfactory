@@ -379,6 +379,105 @@ func TestSetupAgent_NotOwner(t *testing.T) {
 	}
 }
 
+// setupScratchFactory is a factory whose roster holds the supervisor, the one role whose identity writes
+// into <WorkDir>/scratch (supervisor.md.tmpl:12), beside a role whose identity does not.
+func setupScratchFactory(t *testing.T) string {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	realDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("eval symlinks: %v", err)
+	}
+	initGitRepo(t, realDir)
+	setupFactoryRoot(t, realDir)
+	agentsJSON := `{"agents":{` +
+		`"solver":{"type":"autonomous","description":"Solves problems"},` +
+		`"supervisor":{"type":"autonomous","description":"Decision facilitator"}}}`
+	if err := os.WriteFile(filepath.Join(realDir, ".agentfactory", "agents.json"), []byte(agentsJSON), 0o644); err != nil {
+		t.Fatalf("write agents.json: %v", err)
+	}
+	return realDir
+}
+
+// The supervisor's first command redirects into <scratch>, so the workspace creator that renders its
+// identity must also create the directory.
+func TestSetupAgent_CreatesScratchDir(t *testing.T) {
+	root := setupScratchFactory(t)
+	absPath, _, err := Create(root, "supervisor", CreateOpts{})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	agentDir, err := SetupAgent(root, absPath, "supervisor", true)
+	if err != nil {
+		t.Fatalf("SetupAgent: %v", err)
+	}
+	scratch := filepath.Join(agentDir, "scratch")
+	if fi, err := os.Stat(scratch); err != nil || !fi.IsDir() {
+		t.Fatalf("SetupAgent(supervisor) left no scratch directory at %s (err=%v); the identity's first "+
+			"redirect into <scratch> fails without it", scratch, err)
+	}
+
+	// Every af up and af sling re-runs SetupAgent, and the supervisor keeps its decision-<id> worktrees here.
+	kept := filepath.Join(scratch, "decision-1", "note.md")
+	if err := os.MkdirAll(filepath.Dir(kept), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(kept, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SetupAgent(root, absPath, "supervisor", true); err != nil {
+		t.Fatalf("second SetupAgent: %v", err)
+	}
+	if data, err := os.ReadFile(kept); err != nil || string(data) != "keep" {
+		t.Errorf("a second SetupAgent lost the scratch contents: %q, %v", data, err)
+	}
+}
+
+func TestSetupAgent_NoScratchDirForOtherRoles(t *testing.T) {
+	root := setupScratchFactory(t)
+	absPath, _, err := Create(root, "solver", CreateOpts{})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	agentDir, err := SetupAgent(root, absPath, "solver", true)
+	if err != nil {
+		t.Fatalf("SetupAgent: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(agentDir, "scratch")); !os.IsNotExist(err) {
+		t.Errorf("SetupAgent(solver) created a scratch directory (err=%v); only a role whose identity uses one gets it", err)
+	}
+}
+
+// Which role writes into scratch is known beside that role's template; this package consults it and
+// never names a role itself.
+func TestWorktreePackage_NamesNoSupervisorRole(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checked := 0
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		data, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checked++
+		if strings.Contains(string(data), `"supervisor"`) {
+			t.Errorf("%s holds the literal \"supervisor\"; role knowledge belongs beside the role's template", name)
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no non-test Go file found in internal/worktree")
+	}
+}
+
 func TestRemoveAgent(t *testing.T) {
 	dir := t.TempDir()
 	realDir, err := filepath.EvalSymlinks(dir)

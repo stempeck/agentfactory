@@ -91,11 +91,17 @@ func guardSessionDirs(cwd string) (root, agentDir string, ok bool) {
 	if err != nil || name == "" {
 		return "", "", false
 	}
+	return root, sessionAgentDir(cwd, root, name), true
+}
+
+// sessionAgentDir is the agent's own directory for a hook whose cwd may sit below it, so every per-agent
+// file a hook reads or writes is the one af prime and af done use, wherever the session has cd'd.
+func sessionAgentDir(cwd, root, name string) string {
 	boundary, _ := resolveBoundary(cwd)
 	if boundary == "" {
 		boundary = root
 	}
-	return root, config.AgentDir(boundary, name), true
+	return config.AgentDir(boundary, name)
 }
 
 // toolNameUnsafe is what Claude Code replaces with "_" when it builds a tool name from a plugin name.

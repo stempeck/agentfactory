@@ -32,4 +32,10 @@ const (
 	// CloseReasonResetDown is the reason af down --reset uses when it closes an
 	// agent's beads on teardown (down.go).
 	CloseReasonResetDown = "reset by af down --reset"
+
+	// CloseReasonDecisionArchived is the reason af decision sweep uses when it
+	// archives a decision record that has been quiet for 14 days. It is distinct
+	// from completion and from every reset so that neither the dispatcher nor a
+	// reader of the decision page can mistake an archive for either.
+	CloseReasonDecisionArchived = "decision-archived"
 )

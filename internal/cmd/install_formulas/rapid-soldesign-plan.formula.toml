@@ -285,11 +285,13 @@ description = """
    ISSUE_URIS=$(printf '%s' "{{issue_uri}}" | grep -oE 'https?://[^ ,]+/issues/[0-9]+')
    [ -n "$ISSUE_URIS" ] || ISSUE_URIS="{{issue_uri}}"   # bare number / single value
    ISSUE_NUMBER=$(basename "{{issue_uri}}")             # deterministic id — every step derives it identically
-   ISSUE_TITLE=""; ISSUE_BODY=""; N_ISSUES=0
+   ISSUE_TITLE=""; ISSUE_BODY=""; ISSUE_LABELS=""; N_ISSUES=0
    for u in $ISSUE_URIS; do
-     J=$(gh issue view "$u" --json number,title,body,comments 2>/dev/null)
+     J=$(gh issue view "$u" --json number,title,body,comments,labels 2>/dev/null)
      [ -n "$J" ] || { echo "ERROR: could not fetch GitHub issue at $u"; exit 1; }
      N=$(echo "$J" | jq -r '.number'); T=$(echo "$J" | jq -r '.title'); B=$(echo "$J" | jq -r '.body')
+     L=$(echo "$J" | jq -r '[.labels[]?.name] | join(", ")')
+     ISSUE_LABELS="${ISSUE_LABELS:+$ISSUE_LABELS; }#$N: ${L:-none}"
      C=$(echo "$J" | jq -r '[.comments[]? | "### Comment by \\(.author.login) at \\(.createdAt)\\n\\n\\(.body)"] | join("\\n\\n")')
      N_ISSUES=$((N_ISSUES + 1))
      ISSUE_TITLE="${ISSUE_TITLE:+$ISSUE_TITLE; }#$N $T"
@@ -323,7 +325,7 @@ description = """
    mkdir -p "${AF_WORKTREE:-$AF_ROOT}/$DESIGN_DIR"
    PROBLEM_SUMMARY="${AF_WORKTREE:-$AF_ROOT}/${DESIGN_DIR}problem-summary-${ISSUE_ID}.md"
    ```
-   Write the extracted issue content (title, URL, labels, truncated body) to
+   Write the extracted issue content (title, URL, `$ISSUE_LABELS`, truncated body) to
    `$PROBLEM_SUMMARY`. This file is what the analyst and designer agents receive as
    their problem input, so record its ABSOLUTE path in the ledger — dispatch-parallel
    embeds it verbatim into both bead descriptions:
@@ -757,7 +759,7 @@ a task, then waits to be woken by the reply mail. Do NOT poll, sleep, nudge, or 
    ISSUE_ID=$(basename "{{issue_uri}}")
    DESIGN_DIR=".designs/$ISSUE_ID/"
    mkdir -p "${ROOT}/${DESIGN_DIR}cross-review"
-   af mail send {{analyst_name}} -s "RAPIDSOL" -m "CROSS-REVIEW ROUND 1: Read the designer's design-doc.md at ${ROOT}/${DESIGN_DIR}design-doc.md — Write your review to ${ROOT}/${DESIGN_DIR}cross-review/analyst-review-design.md using the structured review format (CRITICAL/HIGH/LOW sections). When done, send: af mail send $AF_ACTOR -s 'RAPIDSOL: REVIEW WRITTEN [${ISSUE_ID}] [round 1]'"
+   af mail send {{analyst_name}} -s "RAPIDSOL" -m "CROSS-REVIEW ROUND 1: Read the designer's design-doc.md at ${ROOT}/${DESIGN_DIR}design-doc.md — Write your review to ${ROOT}/${DESIGN_DIR}cross-review/analyst-review-design.md using the structured review format (CRITICAL/HIGH/LOW sections). When done, send: af mail send $AF_ACTOR -s 'RAPIDSOL: REVIEW WRITTEN [${ISSUE_ID}] [round 1]' — Keep this mail in your inbox until that reply is sent: a session that resets mid-task starts from your inbox, and a deleted task mail leaves it idle with nothing to resume."
    ```
    Then STOP and end your turn — the analyst's reply mail will wake you.
 
@@ -767,8 +769,21 @@ a task, then waits to be woken by the reply mail. Do NOT poll, sleep, nudge, or 
    ```
    - If empty: STOP and end your turn (you were woken by other mail; keep waiting). On a
      repeat empty wake, first run await-completion's frozen-agent pane check against
-     `af-{{analyst_name}}` (escalate once, ledger key `analyst_stall_escalated=`).
-   - If non-empty: `af mail delete "$REVIEW"` and continue to action 4.
+     `af-{{analyst_name}}` (escalate once, ledger key `analyst_stall_escalated=`), then
+     action 6's lost-task check with `AGENT={{analyst_name}}`.
+   - If non-empty: `af mail delete "$REVIEW"`, then COMMIT the review locally before
+     action 4 puts the designer back to work in the same tree. The analyst leaves its review
+     uncommitted for the orchestrator to own, and an uncommitted file in the shared worktree
+     dies at the next session reset or sub-agent cleanup:
+     ```bash
+     ROOT="${AF_WORKTREE:-$AF_ROOT}"
+     ISSUE_ID=$(basename "{{issue_uri}}")
+     DESIGN_DIR=".designs/$ISSUE_ID/"
+     git -C "$ROOT" add "${DESIGN_DIR}cross-review/"
+     git -C "$ROOT" reset -q HEAD -- .agentfactory/ 2>/dev/null || true
+     git -C "$ROOT" diff --cached --quiet || git -C "$ROOT" commit -q -m "chore($ISSUE_ID): analyst round-1 review"
+     ```
+     Continue to action 4.
 
 4. **Assign the designer to incorporate findings:**
    ```bash
@@ -796,7 +811,7 @@ a task, then waits to be woken by the reply mail. Do NOT poll, sleep, nudge, or 
    # Absolute, for the same reason as action 2: ${DESIGN_DIR} alone is relative to the
    # worktree root, and the designer reads mail from its own agent workspace.
    ROOT="${AF_WORKTREE:-$AF_ROOT}"
-   af mail send {{designer_name}} -s "RAPIDSOL" -m "CROSS-REVIEW ROUND 1: Read the analyst's rootcause_analysis.md at $ANALYSIS_PATH — Also read the analyst's review at ${ROOT}/${DESIGN_DIR}cross-review/analyst-review-design.md — Incorporate all CRITICAL and HIGH findings into your design-doc.md at ${ROOT}/${DESIGN_DIR}design-doc.md. Log changes to ${ROOT}/${DESIGN_DIR}cross-review/designer-update-log.md. When done, send: af mail send $AF_ACTOR -s 'RAPIDSOL: DESIGN UPDATED [$ISSUE_ID]'"
+   af mail send {{designer_name}} -s "RAPIDSOL" -m "CROSS-REVIEW ROUND 1: Read the analyst's rootcause_analysis.md at $ANALYSIS_PATH — Also read the analyst's review at ${ROOT}/${DESIGN_DIR}cross-review/analyst-review-design.md — Incorporate all CRITICAL and HIGH findings into your design-doc.md at ${ROOT}/${DESIGN_DIR}design-doc.md. Log changes to ${ROOT}/${DESIGN_DIR}cross-review/designer-update-log.md. When done, send: af mail send $AF_ACTOR -s 'RAPIDSOL: DESIGN UPDATED [$ISSUE_ID]' — Keep this mail in your inbox until that reply is sent: a session that resets mid-task starts from your inbox, and a deleted task mail leaves it idle with nothing to resume."
    ```
    Then STOP and end your turn — the designer's reply mail will wake you.
 
@@ -805,28 +820,62 @@ a task, then waits to be woken by the reply mail. Do NOT poll, sleep, nudge, or 
    UPDATED=$(af mail inbox --json 2>/dev/null | jq -r '.[] | select(.subject | test("RAPIDSOL: DESIGN UPDATED")) | .id' | head -1)
    ```
    - If empty: STOP and end your turn (keep waiting). On a repeat empty wake, first run
-     the same frozen-agent pane check against `af-{{designer_name}}` (ledger key `designer_stall_escalated=`).
+     the same frozen-agent pane check against `af-{{designer_name}}` (ledger key `designer_stall_escalated=`),
+     then action 6's lost-task check with `AGENT={{designer_name}}`.
    - If non-empty: `af mail delete "$UPDATED"`, update the progress file at
      `${AF_WORKTREE:-$AF_ROOT}/${DESIGN_DIR}design-refinement-progress.md` (edit in
-     place — never a fresh copy from cwd) with round-1 completion, **commit it**, and
-     `af done` to advance.
+     place — never a fresh copy from cwd) with round-1 completion, **commit it together
+     with the designer's round-1 changes**, and `af done` to advance. The designer signals
+     DESIGN UPDATED without committing; staging the whole design dir here keeps its
+     incorporation from dying uncommitted in the shared tree, and lets commit-and-pr
+     action 1 find the dir clean.
      ```bash
      ROOT="${AF_WORKTREE:-$AF_ROOT}"
      ISSUE_ID=$(basename "{{issue_uri}}")
      DESIGN_DIR=".designs/$ISSUE_ID/"
-     git -C "$ROOT" add "${DESIGN_DIR}design-refinement-progress.md"
+     git -C "$ROOT" add "${DESIGN_DIR}"
      git -C "$ROOT" reset HEAD -- .agentfactory/ 2>/dev/null || true
-     git -C "$ROOT" diff --cached --quiet || \
-       git -C "$ROOT" commit -q -m "chore($ISSUE_ID): progress — cross-review round 1 complete"
+     git -C "$ROOT" diff --cached --quiet || git -C "$ROOT" commit -q -m "chore($ISSUE_ID): progress — cross-review round 1 complete"
      ```
 
+6. **Lost-task check (repeat empty wake only, after the frozen-agent check):**
+   A sub-agent whose session resets mid-task comes back idle when its task mail is already
+   gone: the reply signal never arrives, and the frozen-agent check cannot see it because
+   the pane shows no error — only an agent reporting it has nothing to do. Its partial
+   edits sit uncommitted in the shared tree. Set `AGENT` to the silent agent, then:
+   ```bash
+   ROOT="${AF_WORKTREE:-$AF_ROOT}"
+   ISSUE_ID=$(basename "{{issue_uri}}")
+   DESIGN_DIR=".designs/$ISSUE_ID/"
+   VARS="$ROOT/.agentfactory/agents/${AF_ACTOR}/.work/formula-vars.env"
+   PANE=$(tmux capture-pane -p -t "af-$AGENT" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -15)
+   printf '%s\\n' "$PANE" | grep -qiE 'no (work|task|formula)|nothing (left )?to (do|run)|inbox is empty|idle until' && LOST=yes || LOST=no
+   echo "LOST_TASK=$LOST"
+   if [ "$LOST" = yes ] && ! grep -q "^${AGENT}_task_remailed=" "$VARS" 2>/dev/null; then
+     git -C "$ROOT" add "${DESIGN_DIR}"
+     git -C "$ROOT" reset -q HEAD -- .agentfactory/ 2>/dev/null || true
+     git -C "$ROOT" diff --cached --quiet || git -C "$ROOT" commit -q -m "wip($ISSUE_ID): $AGENT partial round-1 work, preserved after its session reset"
+     echo "WIP=$(git -C "$ROOT" rev-parse --short HEAD)"
+   fi
+   ```
+   Read `PANE` yourself as well: the grep is a first pass over a model's own words. On
+   `LOST_TASK=yes` with no `<agent>_task_remailed=` in the ledger, mail `$AGENT` a one-line
+   RESUME note first (its earlier session was reset mid-task; its partial edits are now
+   committed at `$WIP`; continue from them rather than restart), then re-send THAT agent's
+   task mail from action 2 or 4 exactly as written, and record
+   `printf '%s_task_remailed=%s\\n' "$AGENT" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$VARS"`.
+   Re-mail once; if the agent is lost again, escalate to {{orchestrator}} instead. Mail
+   only — never `af sling`, which wipes the agent and everything it accumulated.
+
 **Exit criteria:**
-- Analyst review written to cross-review/analyst-review-design.md
+- Analyst review written to cross-review/analyst-review-design.md **and committed** on receipt
 - RAPIDSOL: REVIEW WRITTEN [round 1] signal received and archived
 - Designer incorporated HIGH/CRIT findings into design-doc.md
 - RAPIDSOL: DESIGN UPDATED signal received and archived
-- Progress file updated **and committed**
+- Progress file and the designer's round-1 changes updated **and committed**
 - Cross-review tasks mailed with ABSOLUTE paths (no `{{design_dir}}` literal, no worktree-relative path)
+- Every repeat empty wake ran the frozen-agent check and the lost-task check; a lost task
+  was re-mailed at most once per agent (`<agent>_task_remailed=`), never re-slung
 """
 
 [[steps]]
@@ -940,6 +989,9 @@ Event-driven throughout. Do NOT poll, sleep, nudge, or keepalive.
 
    ## Cross-review
    - <findings, from cross-review/analyst-review-design.md and designer-update-log.md>
+
+   ## Operator decisions
+   - <every decision-ledger entry for this issue (`af decision list --json`, open and decided), with its id, status and answer — open and time-boxed ones first; "none" if the ledger holds none>
 
    ## Artifacts
    - {{design_dir}}design-doc.md
@@ -1056,7 +1108,7 @@ Event-driven throughout. Do NOT poll, sleep, nudge, or keepalive.
 
 8. **On wake, check for BOTH DONE signals and af down whoever has reported:**
    The sub-agents send these explicit signals to this orchestrator's own inbox
-   ($AF_ACTOR) — note that their WORK_DONE mails go to the supervisor, not here.
+   ($AF_ACTOR).
    ```bash
    ADONE=$(af mail inbox --json 2>/dev/null | jq -r '.[] | select(.subject | test("RAPIDSOL: ANALYST DONE")) | .id' | head -1)
    DDONE=$(af mail inbox --json 2>/dev/null | jq -r '.[] | select(.subject | test("RAPIDSOL: DESIGNER DONE")) | .id' | head -1)
@@ -1075,7 +1127,11 @@ Event-driven throughout. Do NOT poll, sleep, nudge, or keepalive.
        exit 0
      fi
      ```
-   - Otherwise: STOP and end your turn (keep waiting for the remaining DONE mail).
+   - Otherwise: STOP and end your turn (keep waiting for the remaining DONE mail). On a
+     repeat empty wake, read the silent agent's pane (`tmux capture-pane -p -t "af-<agent>" | tail -15`):
+     if it reports nothing to do, its release mail was lost to a session reset — re-send
+     that agent's action-7 mail exactly as written, once (ledger key `<agent>_release_remailed=`).
+     Mail only, never `af sling`.
 
 **Exit criteria:**
 - Designer committed cross-reviewed design-doc.md on HEAD (verified)
@@ -1354,13 +1410,19 @@ description = """
    # correction mail. Quote the outline's own recommendation instead, as a whole BLOCK: the
    # review often puts only the verdict on the Recommendation line and lists what to revise
    # in the lines under it, so the first line alone mails a bare "Needs revision." that the
-   # operator cannot act on without opening the outline. The block ends at the first blank
-   # line or heading, capped at 20 lines.
+   # operator cannot act on without opening the outline. The block ends at the next heading,
+   # capped at 40 lines — NOT at a blank line: the review routinely puts a blank line between
+   # the verdict and its required-changes list, and a blank-line stop mails the bare verdict.
    RECOMMENDATION=$(git -C "${AF_WORKTREE:-$AF_ROOT}" show "origin/$BRANCH:$OUTLINE_PATH" 2>/dev/null |
      awk '/^[*][*]Recommendation[*][*]:/ && !f { f=1; sub(/^[*][*]Recommendation[*][*]:[[:space:]]*/, ""); print; n=1; next }
-          f && (/^[[:space:]]*$/ || /^#/ || n >= 20) { exit }
+          f && (/^#/ || n >= 40) { exit }
           f { print; n++ }')
    [ -n "$RECOMMENDATION" ] || RECOMMENDATION="(the outline states no Recommendation line — read its review sections before implementing)"
+   # Operator decisions come from the decision ledger, not from what this session remembers:
+   # sub-agents raise them on their own (the designer's open questions, the plan's
+   # time-boxed asks) and a hand-carried list misses the ones raised after the cross-review.
+   DECISIONS=$(af decision list --json 2>/dev/null | jq -r --arg n "$ISSUE_ID" '((.open // []) + (.decided // []))[] | select((.issue.num // "" | tostring) == $n) | "- \\(.id) [\\(.status)]\\(if .answer.choice then " answered: " + .answer.choice else "" end) — \\(.title)"' 2>/dev/null)
+   [ -n "$DECISIONS" ] || DECISIONS="(none on the decision ledger for #$ISSUE_ID)"
    af mail send {{orchestrator}} -s "RAPIDSOL: COMPLETE [$ISSUE_ID]" -m "
    Rapid design refinement complete for $ISSUE_TITLE.
 
@@ -1374,6 +1436,9 @@ description = """
 
    ## Plan review recommendation
    $RECOMMENDATION
+
+   ## Operator decisions (decision ledger)
+   $DECISIONS
 
    ## Next Step
    Act on the recommendation above. Only a Proceed verdict means hand the
@@ -1391,6 +1456,8 @@ description = """
   named by its RESOLVED path (the real subdirectory location, not a bare filename), and
   the outline's own `**Recommendation**:` block quoted: the verdict line plus the lines under
   it that say what to revise (a Needs-revision plan is never announced as ready, nor without its reasons)
+- The mail lists every decision-ledger entry for the issue, open and decided, or states that
+  the ledger holds none
 """
 
 [vars]

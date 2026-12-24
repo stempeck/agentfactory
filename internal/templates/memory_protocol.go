@@ -2,8 +2,8 @@ package templates
 
 // MemoryProtocolSection is the externalization protocol carried, identically, by every role
 // template (#515). It lives here because this package owns role-template text and both consumers
-// can reach it: internal/cmd's generateAgentTemplate appends it to the 41 machine-made templates,
-// and the sweep in templates_test.go holds the 43 committed files against it — including the two
+// can reach it: internal/cmd's generateAgentTemplate appends it to the 45 machine-made templates,
+// and the sweep in templates_test.go holds the 48 committed files against it — including the three
 // hand-authored built-ins, whose copies are mirrored by hand and have nothing else to be checked
 // against.
 //

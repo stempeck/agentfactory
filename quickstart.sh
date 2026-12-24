@@ -62,7 +62,7 @@ NODE_APT_ERROR=""
 RUN_AT=""
 WITH_LITELLM=false
 LITELLM_AUTH_MODE=""
-LITELLM_VERSION="1.112.2"
+LITELLM_VERSION="1.114.1"
 LITELLM_PORT=4000
 CODEX_LOGIN_TIMEOUT=900
 
@@ -72,9 +72,9 @@ CODEX_LOGIN_TIMEOUT=900
 # story, design-doc.md:380). Recompute both digests when bumping OPENOBSERVE_VERSION:
 #   curl -fsSL <url>/openobserve-<ver>-linux-<arch>.tar.gz | sha256sum
 WITH_TELEMETRY=true
-OPENOBSERVE_VERSION="v1.1.2"
-OPENOBSERVE_SHA256_AMD64="225883447a9e3c75cb52d5a64ece8618cf0d8f3d2eb0b424eebb2e51b0126faa"
-OPENOBSERVE_SHA256_ARM64="4d00e03155594dba473202fdca4f2b8c3b549138f9bab4ff0f6894feda4b7354"
+OPENOBSERVE_VERSION="v1.2.0"
+OPENOBSERVE_SHA256_AMD64="8a86819ec6969bcc98080e05286ef364b4f650df1dc3f45ade645a6a41c77e0d"
+OPENOBSERVE_SHA256_ARM64="f5f4b49eb76f0f7b2243e947d27af4c1f0c07127363bbb77f7409c089269ab55"
 # Hoisted (D-67): --check and the converge-if-present pass probe the backend outside setup_telemetry.
 OPENOBSERVE_BIN="$HOME/.local/bin/openobserve"
 
@@ -84,9 +84,9 @@ OPENOBSERVE_BIN="$HOME/.local/bin/openobserve"
 # a bump is a reviewed edit here and in internal/cmd/quickstart_pins_test.go, never a runtime input.
 NODE_MAJOR="22"
 NODE_APT_VERSION="22.24.0-1nodesource1"
-GH_VERSION="2.106.0"
-GH_SHA256_ARM64="5e8a0c51e1a8345f36bd0b8bb88604b6a5388df16f3ab3e3b9b6d794fa223a67"
-GH_SHA256_AMD64="a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033"
+GH_VERSION="2.108.0"
+GH_SHA256_ARM64="46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02"
+GH_SHA256_AMD64="09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e"
 GO_TOOLCHAIN_VERSION="go1.27.5"
 GO_SHA256_ARM64="6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb"
 GO_SHA256_AMD64="174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91"
@@ -785,7 +785,7 @@ _telemetry_stop() {
 _openobserve_install_failed() {
     log_error "$1"
     if [ -x "$OPENOBSERVE_BIN" ]; then
-        log_error "openobserve $(_probe_openobserve) != pinned $OPENOBSERVE_VERSION and the verified download failed: $1. The old binary is still running (127.0.0.1:$TELEMETRY_PORT, with the advisories issue #743 row 12 lists); re-run after fixing the download. (--no-telemetry does not skip this: an installed backend converges on every run.)"
+        log_error "openobserve $(_probe_openobserve) != pinned $OPENOBSERVE_VERSION and the verified download failed: $1. The old binary is still running (127.0.0.1:$TELEMETRY_PORT, with the advisories of the version it runs); re-run after fixing the download. (--no-telemetry does not skip this: an installed backend converges on every run.)"
     fi
 }
 
@@ -1235,6 +1235,7 @@ install_gh() {
 
     _converge gh "$GH_VERSION" _probe_gh _install_gh required || true
     _retire_apt_gh /usr/local/bin
+    _pin_gh_expiring_credentials
     return 0
 }
 
@@ -1277,6 +1278,30 @@ _retire_apt_gh() {
         return 0
     fi
     hash -r
+    return 0
+}
+
+# _pin_gh_expiring_credentials: from 2.108.0, a new gh login prefers an expiring (rotating) credential
+# while expiring_credentials reads enabled, its default for an unset key. af's own gh calls are SIGKILLed
+# on a deadline, which gh cannot defer, and an interrupted refresh can lose the credential every agent
+# shares. So an unset key is pinned to disabled; a saved value is the operator's. gh's own `config get`
+# cannot tell unset from a saved enabled, hence the file check, against the directory gh itself resolves.
+_pin_gh_expiring_credentials() {
+    local dir
+    [ "$CHECK_ONLY" = true ] && return 0
+    if [ -n "${GH_CONFIG_DIR:-}" ]; then
+        dir="$GH_CONFIG_DIR"
+    elif [ -n "${XDG_CONFIG_HOME:-}" ]; then
+        dir="$XDG_CONFIG_HOME/gh"
+    else
+        dir="$HOME/.config/gh"
+    fi
+    grep -Eq "^[\"']?expiring_credentials[\"']?[[:space:]]*:" "$dir/config.yml" 2>/dev/null && return 0
+    if GH_CONFIG_DIR="$dir" gh config set expiring_credentials disabled; then
+        log_info "gh: new logins will not prefer expiring credentials (expiring_credentials: disabled in $dir/config.yml); run 'gh config set expiring_credentials enabled' to opt in"
+    else
+        log_warn "gh: could not set expiring_credentials in $dir/config.yml, so a login by gh 2.108.0 or later prefers expiring credentials; run 'gh config set expiring_credentials disabled'"
+    fi
     return 0
 }
 
@@ -3090,7 +3115,7 @@ EOF
     # FIRST half of operator decision O-4 (view delivery), recorded rather than self-adjudicated —
     # the full record is internal/cmd/install_telemetry_views/README.md. Delivery is hybrid because
     # neither half stands alone: OpenObserve has no file-based dashboard provisioning (v0.91.3, and
-    # v1.1.2, the pinned release, where the dashboards HTTP API is the only create path), so files alone
+    # v1.2.0, the pinned release, where the dashboards HTTP API is the only create path), so files alone
     # are never consumed; but this function returns early by design on its failure paths (a failed
     # install, occupied port, launch, exit during startup, readiness) and a push-only seed would
     # leave nothing behind on any of them. So the copy runs HERE, before any of those exits,

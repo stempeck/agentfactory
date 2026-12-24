@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"net/url"
 	"os"
@@ -24,6 +25,20 @@ type ModelsConfig struct {
 	Default string                       `json:"default,omitempty"`
 	Models  map[string]map[string]string `json:"models"`
 	Agents  map[string]string            `json:"agents,omitempty"`
+
+	// HaikuSubagentSteps maps an agent to the formula step ids whose sub-agent launches the
+	// sub-agent route moves to the Haiku class while token economics is on.
+	HaikuSubagentSteps map[string][]string `json:"haiku_subagent_steps,omitempty"`
+
+	haikuSubagentStepsDropped []string
+}
+
+// HaikuSubagentStepsDropped names each haiku_subagent_steps entry the load ignored, one sentence each.
+func (cfg *ModelsConfig) HaikuSubagentStepsDropped() []string {
+	if cfg == nil {
+		return nil
+	}
+	return cfg.haikuSubagentStepsDropped
 }
 
 // EnvVar is one ordered export. ResolveModelEnv returns a slice of these so the launch chokepoint
@@ -272,7 +287,10 @@ var afGatewayUpstreamKeys = map[string]bool{
 // from an operator's shell rc silently redirected fable-class requests on every profile. It is NOT an
 // EndpointClassKeys member: that inventory waits on a live observation of the deployed CLI, while
 // clearing an inherited value is right either way.
-var RedirectFamilyEnvVars = []string{
+//
+// The SubagentRouteForceEnvVars come last, so every byte a launch line emitted before them stays
+// where it was (#843).
+var RedirectFamilyEnvVars = append([]string{
 	envBaseURL,
 	envAuthToken,
 	envModel,
@@ -282,6 +300,19 @@ var RedirectFamilyEnvVars = []string{
 	"ANTHROPIC_DEFAULT_HAIKU_MODEL",
 	"ANTHROPIC_DEFAULT_FABLE_MODEL",
 	"CLAUDE_CODE_SUBAGENT_MODEL",
+}, SubagentRouteForceEnvVars...)
+
+// SubagentRouteForceEnvVars are host keys on the model-selection path that can override the model a
+// sub-agent launch names: with the first set, the host drops a rewritten model without an error
+// (#843), and the route withholds on the other three as a precaution. They join the redirect family
+// because a value inherited from an operator's shell, or left by a prior profile, is exactly what that
+// family's hygiene pass clears. The route still reads its own environment and withholds when one is
+// non-empty, because a launch with no profile clears none of them and a profile may declare one.
+var SubagentRouteForceEnvVars = []string{
+	"CLAUDE_CODE_SUBAGENT_MODEL_FORCE",
+	"CLAUDE_CODE_COORDINATOR_FORCE_WORKER_INHERIT_MODEL",
+	"CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL",
+	"CLAUDE_CODE_NO_MODEL_FALLBACK",
 }
 
 // ShellCriticalEnvVars belong to the shell and loader the bare `claude` command runs under. It is the
@@ -300,6 +331,10 @@ var ShellCriticalEnvVars = []string{
 // LoadModelsConfig loads and validates .agentfactory/models.json. An absent file
 // returns an empty config + nil error (NOT a not-found error), mirroring
 // LoadStartupConfig.
+//
+// A bad haiku_subagent_steps entry is dropped and named in HaikuSubagentStepsDropped rather than
+// failing the load: the opt-in list is optional, and a typo in it must never take every agent off its
+// profile. The write paths keep refusing it.
 func LoadModelsConfig(root string) (*ModelsConfig, error) {
 	path := ModelsConfigPath(root)
 	data, err := os.ReadFile(path)
@@ -309,14 +344,61 @@ func LoadModelsConfig(root string) (*ModelsConfig, error) {
 		}
 		return nil, fmt.Errorf("reading models config: %w", err)
 	}
-	var cfg ModelsConfig
-	if err := json.Unmarshal(data, &cfg); err != nil {
+	var doc struct {
+		ModelsConfig
+		HaikuSubagentSteps json.RawMessage `json:"haiku_subagent_steps"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
 		return nil, fmt.Errorf("parsing models config (every profile value must be a quoted JSON string, e.g. \"220000\" not 220000): %w", err)
 	}
+	cfg := doc.ModelsConfig
+	cfg.HaikuSubagentSteps, cfg.haikuSubagentStepsDropped = pruneHaikuSubagentSteps(doc.HaikuSubagentSteps)
 	if err := validateModelsConfig(&cfg); err != nil {
 		return nil, err
 	}
 	return &cfg, nil
+}
+
+// pruneHaikuSubagentSteps keeps every entry validateHaikuSubagentSteps accepts and returns one sentence
+// for each entry it drops.
+func pruneHaikuSubagentSteps(raw json.RawMessage) (map[string][]string, []string) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil
+	}
+	var byAgent map[string]json.RawMessage
+	if json.Unmarshal(raw, &byAgent) != nil {
+		return nil, []string{"haiku_subagent_steps is not an object mapping each agent to a list of step ids; it is ignored"}
+	}
+	steps := make(map[string][]string, len(byAgent))
+	var dropped []string
+	for _, agent := range slices.Sorted(maps.Keys(byAgent)) {
+		if haikuAgentNameBad(agent) {
+			dropped = append(dropped, "haiku_subagent_steps has an empty agent name; its step list is ignored")
+			continue
+		}
+		var ids []string
+		if json.Unmarshal(byAgent[agent], &ids) != nil {
+			dropped = append(dropped, fmt.Sprintf("haiku_subagent_steps[%q] is not a list of step ids; it is ignored", agent))
+			continue
+		}
+		seen := make(map[string]bool, len(ids))
+		var kept []string
+		for _, id := range ids {
+			switch {
+			case haikuStepIDBad(id):
+				dropped = append(dropped, fmt.Sprintf("haiku_subagent_steps[%q] has step id %q; a step id is the formula step's non-empty id with no surrounding whitespace, so it is ignored", agent, id))
+			case seen[id]:
+				dropped = append(dropped, fmt.Sprintf("haiku_subagent_steps[%q] lists step %q twice; the repeat is ignored", agent, id))
+			default:
+				seen[id] = true
+				kept = append(kept, id)
+			}
+		}
+		if len(kept) > 0 {
+			steps[agent] = kept
+		}
+	}
+	return steps, dropped
 }
 
 // SaveModelsConfig validates then atomically writes the models config to path
@@ -334,7 +416,7 @@ func SaveModelsConfig(path string, cfg *ModelsConfig) error {
 	return fsutil.WriteFileAtomic(path, data, 0644)
 }
 
-// ValidateModelsConfig exposes the loader's validation to the starter-config seed,
+// ValidateModelsConfig exposes the strict validation to the starter-config seed,
 // which must refuse a models.json before writing it rather than at its first load.
 func ValidateModelsConfig(cfg *ModelsConfig) error { return validateModelsConfig(cfg) }
 
@@ -358,7 +440,35 @@ func validateModelsConfig(cfg *ModelsConfig) error {
 			return fmt.Errorf("%w: default references undefined model %q", ErrMissingField, cfg.Default)
 		}
 	}
+	return validateHaikuSubagentSteps(cfg.HaikuSubagentSteps)
+}
+
+func validateHaikuSubagentSteps(steps map[string][]string) error {
+	for agent, ids := range steps {
+		if haikuAgentNameBad(agent) {
+			return fmt.Errorf("%w: haiku_subagent_steps has an empty agent name", ErrInvalidType)
+		}
+		seen := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			if haikuStepIDBad(id) {
+				return fmt.Errorf("%w: haiku_subagent_steps[%q] has step id %q; a step id is the formula step's non-empty id with no surrounding whitespace", ErrInvalidType, agent, id)
+			}
+			if seen[id] {
+				return fmt.Errorf("%w: haiku_subagent_steps[%q] lists step %q twice", ErrInvalidType, agent, id)
+			}
+			seen[id] = true
+		}
+	}
 	return nil
+}
+
+func haikuAgentNameBad(agent string) bool { return strings.TrimSpace(agent) == "" }
+
+func haikuStepIDBad(id string) bool { return id == "" || id != strings.TrimSpace(id) }
+
+// HaikuSubagentStep reports whether the operator opted agent's formula step into the sub-agent route.
+func (cfg *ModelsConfig) HaikuSubagentStep(agent, step string) bool {
+	return cfg != nil && step != "" && slices.Contains(cfg.HaikuSubagentSteps[agent], step)
 }
 
 func validateModelProfile(name string, profile map[string]string) error {
@@ -703,10 +813,11 @@ var WindowDecidingEnvKeys = []string{
 }
 
 // derivedEndpointClassKeys are the inventory members derivation may fill, in the order operator
-// messages list them. CLAUDE_CODE_SUBAGENT_MODEL is excluded: the host documents it as overriding
-// the per-invocation model parameter AND a sub-agent definition's own model frontmatter, so filling
-// it would route every deliberate cheap-tier spawn to the main model — a cost and quality inversion
-// the operator never chose, and it would make the per-class keys dead letters for sub-agent traffic.
+// messages list them. CLAUDE_CODE_SUBAGENT_MODEL is excluded: it sets the model of every sub-agent
+// launch that names none, so filling it would move all of those launches onto a model the operator
+// never chose. It does not override a launch that names its own model — on Claude Code 2.1.322 an
+// explicit per-launch model wins over it — and the key that does override one,
+// CLAUDE_CODE_SUBAGENT_MODEL_FORCE, is a redirect-family key derivation never fills either.
 //
 // The exclusion is expressed as data rather than as a filter inside the helpers, so revisiting it
 // (or admitting the fable key once its behavior is pinned) amends one list instead of control flow.

@@ -15,7 +15,8 @@ import (
 // lists, in the exact order the launch line emits its clears today, from a private copy, and session.go
 // no longer carries its own literals for the moved names.
 func TestRedirectFamilyVarsOrderPinned(t *testing.T) {
-	// session.go:82-98's order before the lift; the launch-line bytes depend on it.
+	// The launch-line bytes depend on this order; the four sub-agent force keys come last so every
+	// earlier clear keeps its position.
 	wantOrder := []string{
 		"ANTHROPIC_BASE_URL",
 		"ANTHROPIC_AUTH_TOKEN",
@@ -26,6 +27,10 @@ func TestRedirectFamilyVarsOrderPinned(t *testing.T) {
 		"ANTHROPIC_DEFAULT_HAIKU_MODEL",
 		"ANTHROPIC_DEFAULT_FABLE_MODEL",
 		"CLAUDE_CODE_SUBAGENT_MODEL",
+		"CLAUDE_CODE_SUBAGENT_MODEL_FORCE",
+		"CLAUDE_CODE_COORDINATOR_FORCE_WORKER_INHERIT_MODEL",
+		"CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL",
+		"CLAUDE_CODE_NO_MODEL_FALLBACK",
 	}
 
 	t.Run("redirect_order", func(t *testing.T) {
@@ -75,7 +80,8 @@ func TestRedirectFamilyVarsOrderPinned(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read session.go: %v", err)
 		}
-		re := regexp.MustCompile(`"(IFS|LD_PRELOAD|LD_AUDIT|LD_LIBRARY_PATH|ANTHROPIC_SMALL_FAST_MODEL|CLAUDE_CODE_SUBAGENT_MODEL)"`)
+		re := regexp.MustCompile(`"(IFS|LD_PRELOAD|LD_AUDIT|LD_LIBRARY_PATH|ANTHROPIC_SMALL_FAST_MODEL|CLAUDE_CODE_SUBAGENT_MODEL|` +
+			`CLAUDE_CODE_SUBAGENT_MODEL_FORCE|CLAUDE_CODE_COORDINATOR_FORCE_WORKER_INHERIT_MODEL|CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL|CLAUDE_CODE_NO_MODEL_FALLBACK)"`)
 		if hits := re.FindAllString(string(src), -1); len(hits) != 0 {
 			t.Errorf("session.go still spells %d moved literal(s) %v; they are owned by internal/config now (AC 3: one owner)", len(hits), hits)
 		}

@@ -1,0 +1,82 @@
+{
+  "took": 96,
+  "took_detail": {
+    "total": 96,
+    "cache_took": 0,
+    "file_list_took": 2,
+    "wait_in_queue": 0,
+    "idx_took": 0,
+    "search_took": 93
+  },
+  "hits": [
+    {
+      "af_agent": "manager",
+      "af_formula_instance": "",
+      "requests": 55944
+    },
+    {
+      "af_agent": "design-plan-impl",
+      "af_formula_instance": "af-1433f6d2",
+      "requests": 29114
+    },
+    {
+      "af_agent": "design-plan-impl",
+      "af_formula_instance": "af-b6b55f55",
+      "requests": 22684
+    },
+    {
+      "af_agent": "design-plan-impl",
+      "af_formula_instance": "af-509aa44a",
+      "requests": 21586
+    },
+    {
+      "af_agent": "fable-implement",
+      "af_formula_instance": "af-49b911d2",
+      "requests": 19418
+    },
+    {
+      "af_agent": "design-plan-impl",
+      "af_formula_instance": "af-a05787ea",
+      "requests": 17296
+    },
+    {
+      "af_agent": "fable-implement",
+      "af_formula_instance": "",
+      "requests": 15996
+    },
+    {
+      "af_agent": "fable-implement",
+      "af_formula_instance": "af-f1723362",
+      "requests": 14821
+    },
+    {
+      "af_agent": "fable-increment",
+      "af_formula_instance": "af-bd60ff8d",
+      "requests": 13599
+    },
+    {
+      "af_agent": "design-plan-impl",
+      "af_formula_instance": "af-21e70ca9",
+      "requests": 13478
+    }
+  ],
+  "total": 10,
+  "from": 0,
+  "size": 10,
+  "cached_ratio": 0,
+  "scan_size": 1341,
+  "idx_scan_size": 7,
+  "scan_records": 1023999,
+  "trace_id": "00000000000000000000000000000000",
+  "is_partial": false,
+  "result_cache_ratio": 0,
+  "order_by": "desc",
+  "order_by_metadata": [
+    [
+      "requests",
+      "desc"
+    ]
+  ],
+  "is_histogram_eligible": true,
+  "peak_memory_usage": 5.0
+}

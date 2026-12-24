@@ -50,12 +50,19 @@ const (
 // it had) instead of vanishing. Distinct from ActionRefuse because the gate did the opposite (let the
 // launch through), and from an absent record because AC-8 forbids the gate being invisible on error.
 // The vocabulary is now five; it is still closed, and a reader still joins on these literals.
+//
+// ActionRouteModel is the sixth: the sub-agent route rewrote a launch from an opted-in step onto the
+// Haiku class (#843). It is declared after ActionObserve so observe stays the fifth constant. It
+// carries the dispatch label because that label names the site, the sub-agent launch hook, while
+// the switch that gates it is subagent_route. The vocabulary is now six; it is still closed, and a
+// reader still joins on these literals.
 const (
 	ActionAdvise       = "advise"
 	ActionHandoff      = "handoff"
 	ActionReduceEffort = "reduce_effort"
 	ActionRefuse       = "refuse"
 	ActionObserve      = "observe"
+	ActionRouteModel   = "route_model"
 )
 
 // Status values, carried only on a step_end record.
@@ -412,6 +419,16 @@ type StepEvent struct {
 	// is a different fact from a refusal whose pool happened to be zero.
 	PoolTokens   *int64 `json:"pool_tokens,omitempty"`
 	SummedTokens *int64 `json:"summed_occupancy_tokens,omitempty"`
+
+	// What a sub-agent route did (#843). The routed step is StepLabel. RouteWithheld comes from a
+	// closed vocabulary, ToolUseID is the host's id joining a route_model record to the confirmation
+	// that carries ResolvedModel, and the other two are model ids. Strings and not a bool for the
+	// reason Credited is an int: the closed schema admits no bool.
+	ToolUseID      string `json:"tool_use_id,omitempty"`
+	RouteFromModel string `json:"route_from_model,omitempty"`
+	RouteToModel   string `json:"route_to_model,omitempty"`
+	RouteWithheld  string `json:"route_withheld,omitempty"`
+	ResolvedModel  string `json:"resolved_model,omitempty"`
 
 	// What was running, and what it was running ON (#678 K1). Every figure this record carries is a
 	// measurement of a binary against a tree, and a comparison across runs is only sound if both are

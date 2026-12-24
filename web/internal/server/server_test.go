@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -21,6 +23,7 @@ import (
 	"github.com/stempeck/agentfactory-web/internal/formschema"
 	"github.com/stempeck/agentfactory-web/internal/formulas"
 	"github.com/stempeck/agentfactory-web/internal/genjob"
+	"github.com/stempeck/agentfactory-web/internal/proto"
 	"github.com/stempeck/agentfactory-web/internal/readmodel"
 )
 
@@ -908,9 +911,8 @@ func TestDispatchAndSettings_NilDeps500(t *testing.T) {
 }
 
 // ============================================================================
-// #502 Phase 3 — Formula/Generate routes, write-token tier, 409/422/503 matrix.
-// New tests are named Auth*/Formula*/Generate*/RouteTable* so they match the
-// AC#1 -run "Auth|Formula|Generate|RouteTable" filter. Existing tests untouched.
+// #502 Phase 3 — Formula/Generate routes, 409/422/503 matrix.
+// Tests here are named Formula*/Generate* so a -run "Formula|Generate" filter selects them.
 // ============================================================================
 
 // fakeFormulaStore is a hermetic FormulaStore double: canned List/Read returns, injectable store
@@ -983,9 +985,8 @@ var _ Generator = (*fakeGenerator)(nil)
 
 const wtoken = "0123456789abcdef0123456789abcdef"
 
-// formulaServer wires the two write seams (so the Convention-A routes reach the token gate + nil
-// checks) plus a validator over a fakeRunner returning verdictJSON. It sets a token so the write-tier
-// tests drive the real compare; loopback bind is New's default.
+// formulaServer wires the two write seams (so the Convention-A routes reach their nil checks) plus a
+// validator over a fakeRunner returning verdictJSON. Loopback bind is New's default.
 func formulaServer(t *testing.T, store FormulaStore, gen Generator, verdictJSON string) (*Server, *fakeRunner) {
 	t.Helper()
 	fr := &fakeRunner{resp: map[string]exec.Result{"formula": {Stdout: verdictJSON}}}
@@ -1017,60 +1018,59 @@ func serve(s *Server, req *http.Request) *httptest.ResponseRecorder {
 	return rec
 }
 
-// ---- write-token tier ----
+// ---- formula writes on loopback ----
 
-// The write tier must run a constant-time compare EVEN on loopback (authOK short-circuits true there).
-func TestAuthWriteTokenRequiredOnLoopback(t *testing.T) {
+// The formula writes carry Send mail's check: on loopback no token is needed, and a stale token left in
+// a tab from an earlier console process is ignored rather than refused.
+func TestFormulaWritesNeedNoTokenOnLoopback(t *testing.T) {
 	fs := &fakeFormulaStore{}
 	g := &fakeGenerator{}
 	s, _ := formulaServer(t, fs, g, okVerdict)
 
-	// token-less PUT → 401, store never reached.
-	rec := serve(s, loopbackPUT("/api/formulas/foo", `{"text":"x","base_sha256":""}`))
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("loopback token-less PUT: code = %d, want 401", rec.Code)
+	if rec := serve(s, loopbackPUT("/api/formulas/foo", `{"text":"x","base_sha256":""}`)); rec.Code != http.StatusOK {
+		t.Fatalf("loopback token-less PUT: code = %d, want 200; body=%s", rec.Code, rec.Body.String())
 	}
-	if fs.writes != 0 {
-		t.Fatalf("store.Write must not run for a token-less write (got %d)", fs.writes)
+	if fs.writes != 1 {
+		t.Fatalf("store.Write calls = %d, want 1", fs.writes)
 	}
 
-	// token-less generate POST → 401, Start never reached.
-	rec = serve(s, loopbackPOST("/api/factory/generate", `{"confirm":true}`))
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("loopback token-less generate: code = %d, want 401", rec.Code)
+	if rec := serve(s, loopbackPOST("/api/factory/generate", `{"confirm":true}`)); rec.Code != http.StatusAccepted && rec.Code != http.StatusOK {
+		t.Fatalf("loopback token-less generate: code = %d, want 2xx; body=%s", rec.Code, rec.Body.String())
 	}
-	if g.starts != 0 {
-		t.Fatalf("job.Start must not run for a token-less generate (got %d)", g.starts)
+	if g.starts != 1 {
+		t.Fatalf("job.Start calls = %d, want 1", g.starts)
 	}
 
-	// wrong token of equal length → 401 (constant-time compare, not mere presence).
-	req := loopbackPUT("/api/formulas/foo", `{"text":"x","base_sha256":""}`)
-	req.Header.Set("Authorization", "Bearer "+strings.Repeat("f", len(wtoken)))
-	if rec = serve(s, req); rec.Code != http.StatusUnauthorized {
-		t.Fatalf("loopback wrong-length token PUT: code = %d, want 401", rec.Code)
-	}
-
-	// valid token → NOT 401 (the write proceeds).
-	if rec = serve(s, tokPUT("/api/formulas/foo", `{"text":"x","base_sha256":""}`)); rec.Code == http.StatusUnauthorized {
-		t.Fatalf("loopback valid-token PUT should be admitted, got 401")
+	stale := loopbackPUT("/api/formulas/foo", `{"text":"x","base_sha256":""}`)
+	stale.Header.Set("Authorization", "Bearer "+strings.Repeat("f", len(wtoken)))
+	if rec := serve(s, stale); rec.Code != http.StatusOK {
+		t.Fatalf("loopback stale-token PUT: code = %d, want 200; body=%s", rec.Code, rec.Body.String())
 	}
 }
 
-// The write tier COMPOSES with the CSRF-Origin gate — it does not replace it.
-func TestAuthWriteTokenComposesWithOrigin(t *testing.T) {
-	s, _ := formulaServer(t, &fakeFormulaStore{}, &fakeGenerator{}, okVerdict)
+// Dropping the token on loopback leaves the CSRF-Origin gate in front of the formula writes.
+func TestFormulaWritesKeepOriginCheck(t *testing.T) {
+	fs := &fakeFormulaStore{}
+	g := &fakeGenerator{}
+	s, _ := formulaServer(t, fs, g, okVerdict)
 
-	// valid token + foreign Origin → still 403 (Origin gate runs).
-	bad := httptest.NewRequest(http.MethodPut, "/api/formulas/foo", strings.NewReader(`{"text":"x","base_sha256":""}`))
-	bad.Header.Set("Origin", "http://evil.example.com")
-	bad.Header.Set("Authorization", "Bearer "+wtoken)
-	if rec := serve(s, bad); rec.Code != http.StatusForbidden {
-		t.Fatalf("valid token + bad Origin: code = %d, want 403", rec.Code)
+	put := httptest.NewRequest(http.MethodPut, "/api/formulas/foo", strings.NewReader(`{"text":"x","base_sha256":""}`))
+	put.Header.Set("Origin", "http://evil.example.com")
+	put.Header.Set("Authorization", "Bearer "+wtoken)
+	if rec := serve(s, put); rec.Code != http.StatusForbidden {
+		t.Fatalf("valid token + bad Origin PUT: code = %d, want 403", rec.Code)
+	}
+	gen := httptest.NewRequest(http.MethodPost, "/api/factory/generate", strings.NewReader(`{"confirm":true}`))
+	gen.Header.Set("Origin", "http://evil.example.com")
+	if rec := serve(s, gen); rec.Code != http.StatusForbidden {
+		t.Fatalf("bad Origin generate: code = %d, want 403", rec.Code)
+	}
+	if fs.writes != 0 || g.starts != 0 {
+		t.Fatalf("a foreign-Origin write reached its seam: store writes %d, generator starts %d", fs.writes, g.starts)
 	}
 
-	// good Origin + no token → 401 (token tier).
-	if rec := serve(s, loopbackPUT("/api/formulas/foo", `{"text":"x","base_sha256":""}`)); rec.Code != http.StatusUnauthorized {
-		t.Fatalf("good Origin + no token: code = %d, want 401", rec.Code)
+	if rec := serve(s, loopbackPUT("/api/formulas/foo", `{"text":"x","base_sha256":""}`)); rec.Code != http.StatusOK {
+		t.Fatalf("good Origin + no token: code = %d, want 200", rec.Code)
 	}
 }
 
@@ -1337,7 +1337,7 @@ func TestFormulaSave_ValidateProcessError_502(t *testing.T) {
 }
 
 func TestFormulaSave_NilStore_500(t *testing.T) {
-	// No WithFormulaStore/WithValidator, but a token so guardWrite passes and the nil-check is reached.
+	// No WithFormulaStore/WithValidator, so the nil-check is reached.
 	s := New(&fakeMutator{}, fakeAssembler{}, nil, WithToken(wtoken))
 	rec := serve(s, tokPUT("/api/formulas/foo", `{"text":"x","base_sha256":""}`))
 	if rec.Code != http.StatusInternalServerError {
@@ -1410,71 +1410,166 @@ func TestGenerateStart_NilGenerator_500(t *testing.T) {
 	}
 }
 
-// ---- route-table token enumeration ----
+// ---- every state-changing route shares Send mail's check ----
 
-// Exactly the two write routes require the token; on loopback every other route stays non-401.
-func TestRouteTableTokenTierEnumeration(t *testing.T) {
-	fs := &fakeFormulaStore{entries: []formulas.Entry{{Name: "foo"}}, readBody: []byte("x")}
-	g := &fakeGenerator{}
-	s, _ := formulaServer(t, fs, g, okVerdict)
+var stateChangingRegistration = regexp.MustCompile(`\.mux\.Handle(?:Func)?\(\s*"((?:POST|PUT|PATCH|DELETE) [^"]+)"`)
 
-	type route struct {
-		method, path, body string
-		writeTier          bool
+// stateChangingRegistrations reads the write routes from every .mux.Handle* call in the package's
+// non-test files (only package server can reach the unexported mux), so a new write route registered
+// that way fails TestStateChangingRoutesShareMailCheck until it is listed. The scan reads text, so a
+// route registered through an alias of the mux, or a mux passed as a parameter, is invisible to it.
+func stateChangingRegistrations(t *testing.T, dir string) []string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(dir, "*.go"))
+	if err != nil {
+		t.Fatalf("list %s: %v", dir, err)
 	}
-	routes := []route{
-		{http.MethodPut, "/api/formulas/foo", `{"text":"x","base_sha256":""}`, true},
-		{http.MethodPost, "/api/factory/generate", `{"confirm":true}`, true},
-		{http.MethodGet, "/api/formulas", "", false},
-		{http.MethodGet, "/api/formulas/foo", "", false},
-		{http.MethodGet, "/api/factory/generate", "", false},
-		{http.MethodGet, "/api/agents", "", false},
-		{http.MethodGet, "/api/dispatch", "", false},
-		{http.MethodGet, "/api/settings", "", false},
-		// #620 Phase 2 kept this route on s.guard rather than promoting it to s.guardWrite: it is an
-		// existing mutation surface inheriting its tier unchanged, and widening the file allowlist
-		// creates no unauthenticated path that dispatch/startup did not already have
-		// (security.md:154-156). Enumerated here so the decision is pinned rather than assumed.
-		{http.MethodPut, "/api/settings/dispatch", `{"repos":["o/r"]}`, false},
-		{http.MethodPost, "/api/factory/up", "", false},
-		{http.MethodPost, "/api/factory/down", `{}`, false},
-		{http.MethodPost, "/api/agents/alpha/up", "", false},
-		{http.MethodGet, "/api/telemetry", "", false},
-		{http.MethodGet, "/api/telemetry/report", "", false},
-		{http.MethodGet, "/api/telemetry/usage", "", false},
-	}
-
-	for _, rt := range routes {
-		var req *http.Request
-		switch rt.method {
-		case http.MethodGet:
-			req = httptest.NewRequest(http.MethodGet, rt.path, nil)
-		case http.MethodPut:
-			req = loopbackPUT(rt.path, rt.body) // NO token
-		default:
-			req = loopbackPOST(rt.path, rt.body) // NO token
+	literal := regexp.MustCompile(`\.mux\.Handle(?:Func)?\(\s*"([^"]*)"`)
+	var got []string
+	for _, file := range files {
+		if strings.HasSuffix(file, "_test.go") {
+			continue
 		}
-		rec := serve(s, req)
-		if rt.writeTier {
-			if rec.Code != http.StatusUnauthorized {
-				t.Errorf("%s %s: token-less write got %d, want 401 (tier must fire on loopback)", rt.method, rt.path, rec.Code)
+		src, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatalf("read %s: %v", file, err)
+		}
+		literals := literal.FindAllStringSubmatch(string(src), -1)
+		if all := strings.Count(string(src), ".mux.Handle"); all != len(literals) {
+			t.Fatalf("%s has %d .mux.Handle calls but only %d take a literal pattern; the route scan cannot see the rest", file, all, len(literals))
+		}
+		for _, m := range literals {
+			// A pattern without a method also accepts POST, so an /api/ route like that is a write the scan would miss.
+			if strings.HasPrefix(m[1], "/api/") {
+				t.Fatalf("%s registers %q without a method; give every /api/ route one", file, m[1])
 			}
-		} else if rec.Code == http.StatusUnauthorized {
-			t.Errorf("%s %s: got 401 but this route must NOT require the token on loopback", rt.method, rt.path)
+		}
+		for _, m := range stateChangingRegistration.FindAllStringSubmatch(string(src), -1) {
+			got = append(got, m[1])
 		}
 	}
+	sort.Strings(got)
+	return got
+}
 
-	// "not 401" alone would also pass for a route that was never registered.
-	if rec := serve(s, loopbackPOST("/api/agents/alpha/up", "")); rec.Code != http.StatusOK {
-		t.Errorf("POST /api/agents/alpha/up on loopback without a token: got %d, want 200", rec.Code)
+// The reviewer's lane-C4 shape: a write registered by a helper in another file, under another
+// receiver name. A write registered in a _test.go file is not a route the console serves.
+func TestStateChangingRegistrations_ScansEveryNonTestFile(t *testing.T) {
+	dir := t.TempDir()
+	for name, src := range map[string]string{
+		"server.go":       "package server\n\nfunc (s *Server) routes() {\n\ts.mux.HandleFunc(\"POST /api/agents/{name}/mail\", s.handleAgentMail)\n\ts.extraRoutes()\n}\n",
+		"routes_extra.go": "package server\n\nfunc (srv *Server) extraRoutes() {\n\tsrv.mux.HandleFunc(\"POST /api/factory/extra\", srv.handleExtra)\n}\n",
+		"extra_test.go":   "package server\n\nfunc (s *Server) testOnlyRoutes() {\n\ts.mux.HandleFunc(\"POST /api/test-only\", s.handleTestOnly)\n}\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []string{"POST /api/agents/{name}/mail", "POST /api/factory/extra"}
+	if got := stateChangingRegistrations(t, dir); !reflect.DeepEqual(got, want) {
+		t.Fatalf("write routes found = %q, want %q", got, want)
+	}
+}
+
+type writeRoute struct {
+	method, path, body string
+	effects            func() int
+}
+
+// allWritesServer wires every seam the twelve write routes need, so each request reaches its handler
+// and lands exactly one observable effect.
+func allWritesServer(t *testing.T, opts ...Option) (*Server, map[string]writeRoute) {
+	t.Helper()
+	fm := &fakeMutator{}
+	formRunner := &fakeRunner{resp: map[string]exec.Result{"formula": {Stdout: minimalworkerFormulaJSON}}}
+	validateRunner := &fakeRunner{resp: map[string]exec.Result{"formula": {Stdout: okVerdict}}}
+	mailer := &fakeMailSender{}
+	settings := &fakeSettings{}
+	store := &fakeFormulaStore{}
+	gen := &fakeGenerator{}
+	dec := &fakeDecisions{listRaw: protoGateList("mem-6", protoWebUIForm), res: exec.Result{Stdout: decisionsOKEnvelope}}
+
+	base := []Option{
+		WithToken(wtoken),
+		WithFormReader(formschema.New(exec.NewWrapper(formRunner, ""))),
+		WithFormulaResolver(fakeFormula{formula: "minimalworker", found: true}),
+		WithMailer(mailer),
+		WithSettings(settings),
+		WithFormulaStore(store),
+		WithGenerator(gen),
+		WithValidator(exec.NewWrapper(validateRunner, "")),
+		WithDecisions(dec),
+		WithPrototypes(proto.New(protoRoot(t, map[string]int{"web-ui": 1}))),
+	}
+	s := New(fm, fakeAssembler{views: []readmodel.AgentView{{Name: "alpha"}}}, nil, append(base, opts...)...)
+
+	return s, map[string]writeRoute{
+		"POST /api/factory/up":               {http.MethodPost, "/api/factory/up", ``, fm.count},
+		"POST /api/factory/down":             {http.MethodPost, "/api/factory/down", `{}`, fm.count},
+		"POST /api/agents/{name}/down":       {http.MethodPost, "/api/agents/alpha/down", `{}`, fm.count},
+		"POST /api/agents/{name}/up":         {http.MethodPost, "/api/agents/alpha/up", ``, fm.count},
+		"POST /api/agents/{name}/sling":      {http.MethodPost, "/api/agents/alpha/sling", `{"task":"do the thing"}`, fm.count},
+		"POST /api/agents/{name}/mail":       {http.MethodPost, "/api/agents/alpha/mail", `{"subject":"s","body":"b"}`, func() int { return mailer.calls }},
+		"PUT /api/settings/{file}":           {http.MethodPut, "/api/settings/dispatch", `{"repos":["o/r"]}`, func() int { return settings.writes }},
+		"PUT /api/formulas/{name}":           {http.MethodPut, "/api/formulas/foo", `{"text":"[meta]\nname='foo'\n","base_sha256":""}`, func() int { return store.writes }},
+		"POST /api/factory/generate":         {http.MethodPost, "/api/factory/generate", `{"confirm":true}`, func() int { return gen.starts }},
+		"POST /api/decisions/{id}/answer":    {http.MethodPost, "/api/decisions/mem-6/answer", `{"choice":"approve"}`, func() int { return dec.answerCalls }},
+		"POST /api/decisions/{id}/rephrase":  {http.MethodPost, "/api/decisions/mem-6/rephrase", `{"asked":"which branch?"}`, func() int { return dec.rephraseCalls }},
+		"POST /api/prototypes/{id}/feedback": {http.MethodPost, "/api/prototypes/web-ui/feedback", `{"decision":"APPROVED","notes":"x"}`, func() int { return dec.answerCalls }},
+	}
+}
+
+func writeRequest(rt writeRoute, origin, token string) *http.Request {
+	r := httptest.NewRequest(rt.method, rt.path, strings.NewReader(rt.body))
+	r.Header.Set("Origin", origin)
+	if token != "" {
+		r.Header.Set("X-AF-Token", token)
+	}
+	return r
+}
+
+// Every write the console serves gets exactly the check Send mail has: on loopback the Origin
+// allowlist alone (a token, present or stale, is ignored); off loopback the session token as well.
+func TestStateChangingRoutesShareMailCheck(t *testing.T) {
+	_, routes := allWritesServer(t)
+	var table []string
+	for pattern := range routes {
+		table = append(table, pattern)
+	}
+	sort.Strings(table)
+	if got := stateChangingRegistrations(t, "."); !reflect.DeepEqual(got, table) {
+		t.Fatalf("state-changing routes registered in the server package:\n  %q\nroutes in this test's table:\n  %q\nlist every write route here", got, table)
 	}
 
-	// token-supplied: the two write routes become NOT-401 (proving the 401 was the token gate).
-	if rec := serve(s, tokPUT("/api/formulas/foo", `{"text":"x","base_sha256":""}`)); rec.Code == http.StatusUnauthorized {
-		t.Errorf("PUT with a valid token must not be 401")
-	}
-	if rec := serve(s, tokPOST("/api/factory/generate", `{"confirm":true}`)); rec.Code == http.StatusUnauthorized {
-		t.Errorf("POST generate with a valid token must not be 401")
+	for _, pattern := range table {
+		t.Run(pattern, func(t *testing.T) {
+			for _, tok := range []string{"", "stale-token-from-an-old-tab"} {
+				s, rs := allWritesServer(t)
+				rt := rs[pattern]
+				rec := serve(s, writeRequest(rt, "http://127.0.0.1:8080", tok))
+				if rec.Code < 200 || rec.Code > 299 || rt.effects() != 1 {
+					t.Errorf("loopback, loopback Origin, token %q: code %d, effects %d, want 2xx and one effect; body=%s", tok, rec.Code, rt.effects(), rec.Body.String())
+				}
+			}
+
+			s, rs := allWritesServer(t)
+			rt := rs[pattern]
+			if rec := serve(s, writeRequest(rt, "http://evil.example", wtoken)); rec.Code != http.StatusForbidden || rt.effects() != 0 {
+				t.Errorf("foreign Origin with the valid token: code %d, effects %d, want 403 and none", rec.Code, rt.effects())
+			}
+			if rec := serve(s, writeRequest(rt, "null", "")); rec.Code != http.StatusForbidden || rt.effects() != 0 {
+				t.Errorf("null Origin: code %d, effects %d, want 403 and none", rec.Code, rt.effects())
+			}
+
+			exposed, ers := allWritesServer(t, WithBind("0.0.0.0:8080"))
+			ert := ers[pattern]
+			if rec := serve(exposed, writeRequest(ert, "http://127.0.0.1:8080", "")); rec.Code != http.StatusUnauthorized || ert.effects() != 0 {
+				t.Errorf("non-loopback bind, no token: code %d, effects %d, want 401 and none", rec.Code, ert.effects())
+			}
+			if rec := serve(exposed, writeRequest(ert, "http://127.0.0.1:8080", wtoken)); rec.Code < 200 || rec.Code > 299 || ert.effects() != 1 {
+				t.Errorf("non-loopback bind, valid token: code %d, effects %d, want 2xx and one effect; body=%s", rec.Code, ert.effects(), rec.Body.String())
+			}
+		})
 	}
 }
 

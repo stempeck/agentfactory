@@ -117,8 +117,8 @@ the per-connection handler runs under `bash`. The agentfactory image already shi
 
 ## Multiple factories — distinct ports, bookmarkable tabs
 
-Each factory container has a distinct name derived from its repo path (`af_<user>_<repo>`), and each
-name derives a **distinct, deterministic** laptop port:
+Each factory container has a distinct name — `af_<user>_<repo>` from its repo path, or `af_<name>` when
+created with `--name <name>` (`<name>` itself if it already starts with `af_`) — and each name derives a **distinct, deterministic** laptop port:
 
 ```
 HOSTPORT = 20000 + (cksum(container_name) % 10000)      # range 20000–29999
@@ -131,6 +131,8 @@ factory, each reaching its own console:
 quickdocker.sh user/repo-a --web   # -> http://127.0.0.1:21337/
 quickdocker.sh user/repo-b --web   # -> http://127.0.0.1:28042/
 ```
+
+Reach a container you named with `quickdocker.sh <user/repo> --name <name> --web` (or `--shell`).
 
 **Caveat — free-port fallback.** If the computed port is already in use, `--web` advances to the next
 free port within the range. So the **printed** port is authoritative — bookmark the URL `--web`
@@ -172,6 +174,18 @@ the Floor until you dismiss it or start another agent; if the factory refuses th
   start it again.
 - An agent started with Up keeps its session when its formula completes. Stop it with **Down** so it can take new work.
 - After upgrading the console, reload the Floor page: a page opened before the upgrade keeps the old cards.
+
+---
+
+## Decisions — answering what the agents asked
+
+The **Decisions** page, between Dispatch and Prototypes, lists every question the agents need you to answer. It reads
+`GET /api/decisions`. **Send** and **Rephrase** are `POST /api/decisions/{id}/answer` and `/rephrase`, and the
+Prototypes tab's **Send** is `POST /api/prototypes/{id}/feedback`, which answers the prototype's gate decision. All
+three are checked exactly like Send mail: on the loopback console no token is needed.
+
+Start the console from an operator shell: `webui` declines to start inside an agent's tmux session (it exits 3 and says
+why).
 
 ---
 

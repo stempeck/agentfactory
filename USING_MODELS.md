@@ -34,13 +34,24 @@ declaring a non-empty `ANTHROPIC_BASE_URL`) it is a live failure — a gateway s
 | opus | `ANTHROPIC_DEFAULT_OPUS_MODEL` | Copied from `ANTHROPIC_MODEL` |
 | sonnet | `ANTHROPIC_DEFAULT_SONNET_MODEL` | Copied from `ANTHROPIC_MODEL` |
 | haiku | `ANTHROPIC_DEFAULT_HAIKU_MODEL` | Copied from `ANTHROPIC_SMALL_FAST_MODEL`, else from `ANTHROPIC_MODEL` |
-| sub-agent default | `CLAUDE_CODE_SUBAGENT_MODEL` | **Never derived** — it overrides a sub-agent's own model choice, so filling it would route every deliberately cheap spawn to your most expensive backend |
+| sub-agent default | `CLAUDE_CODE_SUBAGENT_MODEL` | **Never derived** — it sets the model of every sub-agent launch that names none, so filling it would move all of those launches to a model you never chose. A launch that names its own model keeps it; only `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` overrides that |
 | fable | *(no key exists)* | **No profile key can cover it** — only a gateway alias for the exact `claude-fable-…` id answers this class |
 
 So **a gateway profile emits more than the keys you wrote**: the four derivable class keys are
 filled from the ladder above before launch, so a profile declaring just a main and a small model
 covers every *derivable* class. Two gaps remain — a profile with no `ANTHROPIC_MODEL` leaves opus
-and sonnet empty, and no profile key reaches the fable class at all.
+and sonnet empty, and no profile key reaches the fable class at all. The haiku row is also the class
+that [sub-agent model routing](USING_TOKENOMICS.md#sub-agent-model-routing) asks for: a gateway
+profile is routed only while an `af config models check` run since its last `models.json` edit found
+that class's model served. Which agent steps are routed is the `haiku_subagent_steps` map in the same
+`models.json`.
+
+**A profile's launch line also owns four host keys.** `CLAUDE_CODE_SUBAGENT_MODEL_FORCE`,
+`CLAUDE_CODE_COORDINATOR_FORCE_WORKER_INHERIT_MODEL`, `CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL` and
+`CLAUDE_CODE_NO_MODEL_FALLBACK` are cleared on every profile launch that does not declare them,
+whether or not token economics is on, and a plugin's `[env]` may not set them. To keep one — say
+`CLAUDE_CODE_NO_MODEL_FALLBACK=1` — declare it in the profile. A profile that declares one non-empty
+has its opted-in sub-agent launches withheld as `force-env`.
 
 Three surfaces tell you where a gateway profile stands, and none of them requires launching an
 agent into the failure:

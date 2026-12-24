@@ -34,7 +34,7 @@ type Prototype struct {
 	ID      string `json:"id"`      // the .designs/<id> directory name (enumerated; never a raw path)
 	Version int    `json:"version"` // the latest prototype-v{N} present on disk
 	Path    string `json:"path"`    // display path, e.g. "web-ui/prototype-v1"
-	// FeedbackOpen is annotated by the server handler from the C6 gate check (false here).
+	// FeedbackOpen is set by the server handler when an open GATE decision waits on this version (false here).
 	FeedbackOpen bool `json:"feedback_open"`
 }
 

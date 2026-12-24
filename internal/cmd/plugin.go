@@ -268,9 +268,10 @@ type collisionUniverse struct {
 }
 
 // builtinIdentities are the roles af embeds without shipping a formula for them — the set
-// agent-gen-all.sh's orphan pass skips. Embedded-ness alone cannot mark an identity as taken:
-// every factory on a host shares one af binary, which also embeds the plugins its siblings installed.
-var builtinIdentities = map[string]bool{"manager": true, "supervisor": true}
+// agent-gen-all.sh's orphan pass skips. autonomous is the identity a template-less autonomous
+// agent falls back to. Embedded-ness alone cannot mark an identity as taken: every factory on a
+// host shares one af binary, which also embeds the plugins its siblings installed.
+var builtinIdentities = map[string]bool{"autonomous": true, "manager": true, "supervisor": true}
 
 func buildCollisionUniverse(root string) (*collisionUniverse, error) {
 	u := &collisionUniverse{

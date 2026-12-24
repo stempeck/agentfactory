@@ -57,6 +57,7 @@ type Delivery struct {
 	Filed    bool   // the mail bead was persisted
 	Notified bool   // a live Claude session received the tmux banner
 	Reason   string // why Notified is what it is, for callers that report it
+	ID       string // the filed mail's store id; empty for a group send, whose members each have their own
 }
 
 // Reasons a Delivery gives for its Notified value. They are part of what
@@ -90,7 +91,8 @@ func (r *Router) SendReporting(ctx context.Context, msg *Message) (Delivery, err
 func (r *Router) sendToSingle(ctx context.Context, msg *Message) (Delivery, error) {
 	msg.To = identityToAddress(msg.To)
 	params := messageToCreateParams(msg.From, msg)
-	if _, err := r.store.Create(ctx, params); err != nil {
+	issue, err := r.store.Create(ctx, params)
+	if err != nil {
 		return Delivery{}, fmt.Errorf("sending to %s: %w", msg.To, err)
 	}
 
@@ -99,7 +101,7 @@ func (r *Router) sendToSingle(ctx context.Context, msg *Message) (Delivery, erro
 	// internal/cmd/containment.go:411-435 is a deliberate self-addressed wake and
 	// relies on this.
 	notified, reason := r.notifyRecipient(msg)
-	return Delivery{Filed: true, Notified: notified, Reason: reason}, nil
+	return Delivery{Filed: true, Notified: notified, Reason: reason, ID: issue.ID}, nil
 }
 
 func (r *Router) sendToGroup(ctx context.Context, msg *Message) (Delivery, error) {

@@ -310,6 +310,7 @@ func TestSaveStartupConfig_WrittenTokenomicsRejectedLoudly(t *testing.T) {
 		{"admission_margin_pct below the range", TokenomicsConfig{AdmissionMarginPct: -1}, "tokenomics.admission_margin_pct", "-1"},
 		{"learned_min_runs below the floor", TokenomicsConfig{LearnedMinRuns: -3}, "tokenomics.learned_min_runs", "-3"},
 		{"efficiency", TokenomicsConfig{Efficiency: "sometimes"}, "tokenomics.efficiency", "sometimes"},
+		{"subagent_route", TokenomicsConfig{SubagentRoute: "sometimes"}, "tokenomics.subagent_route", "sometimes"},
 		{"efficiency_effort_level outside the host vocabulary", TokenomicsConfig{EfficiencyEffortLevel: "medium-ish"}, "tokenomics.efficiency_effort_level", "medium-ish"},
 		{"efficiency_thinking_share_pct above the range", TokenomicsConfig{EfficiencyThinkingSharePct: 140}, "tokenomics.efficiency_thinking_share_pct", "140"},
 		{"efficiency_thinking_share_pct below the range", TokenomicsConfig{EfficiencyThinkingSharePct: -1}, "tokenomics.efficiency_thinking_share_pct", "-1"},

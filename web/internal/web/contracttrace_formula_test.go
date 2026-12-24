@@ -197,20 +197,29 @@ func TestFormulaContractTrace_RoutesMountTransplant(t *testing.T) {
 	}
 }
 
-// TestFormulaContractTrace_PathIsNotAGlob pins the hardcoded contract path. A .designs/**/final/ glob
-// would sweep in the operator-console contract and trace it against the editor screens, so the two
-// traces must each name their own file. The path is also the sign-off's identity: contract v1 is what
-// Decision 6 approved, and this trace exists to be told the truth by the code, never the reverse.
+// TestFormulaContractTrace_PathIsNotAGlob pins the hardcoded contract paths. A .designs/**/final/ glob
+// would sweep in the operator-console and Decisions contracts and trace them against the editor
+// screens, so the three traces must each name their own file. The path is also the sign-off's
+// identity: contract v1 is what Decision 6 approved, and this trace exists to be told the truth by
+// the code, never the reverse.
 func TestFormulaContractTrace_PathIsNotAGlob(t *testing.T) {
 	if got := filepath.ToSlash(formulaContractPath); !strings.HasSuffix(got, ".designs/web-ui/final/design-contract.yaml") {
 		t.Errorf("formulaContractPath = %q — it must name the #445 editor contract exactly", got)
 	}
-	if formulaContractPath == contractPath {
-		t.Error("the two traces must read two different contracts")
+	if got := filepath.ToSlash(decisionsContractPath); !strings.HasSuffix(got, ".designs/822-decisions/final/design-contract.yaml") {
+		t.Errorf("decisionsContractPath = %q — it must name the #822 Decisions contract exactly", got)
 	}
-	for _, p := range []string{formulaContractPath, contractPath} {
+	paths := []string{formulaContractPath, contractPath, decisionsContractPath}
+	for i := range paths {
+		for j := i + 1; j < len(paths); j++ {
+			if paths[i] == paths[j] {
+				t.Errorf("the three traces must read three different contracts, but %q appears twice", paths[i])
+			}
+		}
+	}
+	for _, p := range paths {
 		if strings.ContainsAny(p, "*?[") {
-			t.Errorf("contract path %q contains a glob metacharacter — a glob returns both contracts and fails spuriously", p)
+			t.Errorf("contract path %q contains a glob metacharacter — a glob returns every contract and fails spuriously", p)
 		}
 	}
 }

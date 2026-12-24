@@ -134,9 +134,9 @@ test_results.txt
 # noexec — the Stop-hook e2e harness, the live deny probe, the gate self-verify harness, the
 # per-role SessionStart proof, the formula step-shell sandbox, the publish-script harness, the
 # integration install/check/service harness, the harness-window probe's fake claude, the
-# launch-contribution parity stub and the remote-only acceptance-script harness, in the order
-# listed below. Removed by t.Cleanup; ignored so a hard kill cannot leave a 16 MB af binary, or a
-# whole disposable factory, staged.
+# launch-contribution parity stub, the remote-only acceptance-script harness and the quickdocker.sh
+# docker/socat stand-ins, in the order listed below. Removed by t.Cleanup; ignored so a hard kill
+# cannot leave a 16 MB af binary, or a whole disposable factory, staged.
 /internal/cmd/testdata/hooke2e*
 /internal/cmd/testdata/af-test-denyprobe*
 /internal/cmd/testdata/guardselfverify*
@@ -148,6 +148,7 @@ test_results.txt
 /internal/cmd/testdata/af-test-k14parity*
 /internal/cmd/testdata/af-test-relaunch*
 /internal/cmd/testdata/af-test-remoteonly-accept*
+/internal/cmd/testdata/af-test-quickdocker*
 
 # In-worktree scratch for #743's pin-data gathering and acceptance checks; an AC that fails
 # exits before its cleanup, so these must never be committable.

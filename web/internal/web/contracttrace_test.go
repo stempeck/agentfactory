@@ -19,11 +19,12 @@ import (
 // package helpers (nav_test.go) and `laterPhaseLiteral` comes from agentdetail_test.go.
 //
 // Scope: this interlock covers the operator-console contract ONLY, whose bindings live in app.js.
-// The sibling .designs/web-ui/final/design-contract.yaml is the Formula Editor's (issue #445); its
-// viewmodels now DO live in this app (static/scripts/formulas-*.js) and are traced by their own
-// sibling test, contracttrace_formula_test.go. Each path stays hardcoded and must NEVER become a
-// .designs/**/final/ glob: a glob would trace each contract against the other's assets and fail
-// spuriously. Two contracts, two paths, one checker (traceContract).
+// The package carries three contracts: this one; .designs/web-ui/final/design-contract.yaml, the
+// Formula Editor's (issue #445), traced against its transplanted screens by
+// contracttrace_formula_test.go; and .designs/822-decisions/final/design-contract.yaml, the Decisions
+// page's (issue #822), traced by contracttrace_decisions_test.go. Each path stays hardcoded and must
+// NEVER become a .designs/**/final/ glob: a glob would trace each contract against the others'
+// assets and fail spuriously. Three contracts, three paths.
 var contractPath = filepath.Join("..", "..", "..", ".designs", "web", "final", "design-contract.yaml")
 
 // The screen-id → index.html section-id map is explicit because it is NOT mechanical:
@@ -107,10 +108,10 @@ func checkBinding(binding, js string) []string {
 // SAME code path as the real assets (precedent: scanTree in web/internal/server/lint_test.go).
 // It returns human-readable violations; empty means the contract traces clean.
 //
-// js, screens and exemptBindings are parameters, not package globals, because the repo carries TWO
-// contracts over two disjoint asset sets — this one over app.js, and the #445 editor contract over
-// the three formulas-*.js viewmodels (contracttrace_formula_test.go). One checker, two callers: a
-// second copy would be the drift the traces exist to catch.
+// js, screens and exemptBindings are parameters, not package globals, because two contracts trace
+// their bindings through it with different screen maps and exemptions — this one, and the #822
+// Decisions contract (contracttrace_decisions_test.go). One checker, two callers: a second copy
+// would be the drift the traces exist to catch.
 //
 // exemptBindings maps a binding to the reason it cannot resolve. It exists because a contract may be
 // internally inconsistent and yet unamendable (a signed v1). Passing nil — as this contract does —

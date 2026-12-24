@@ -129,6 +129,7 @@ const (
 	effectEffortAdvised = "the harness told this session its reasoning effort is reduced for this step because no session on this profile can hold it, and to match the depth of its work to the headroom left"
 	effectInterview     = "the harness withheld priming this session had already received, so this turn was given less context than a first turn would be"
 	effectEffortReduced = "the harness started this session at reduced reasoning effort, which holds for every turn of the session"
+	effectRoute         = "the harness ran a sub-agent this session launched on the profile's Haiku-class model; the session did not choose that model"
 
 	// effectRemoteonly is not an interventionEffects entry: remote-only delivery is an operator mode the
 	// state file records, not a mechanism that files records, so it has no pair in the closed vocabularies.
@@ -140,12 +141,13 @@ const (
 )
 
 var interventionEffects = map[interventionKey]string{
-	{string(tokenomics.MechanismBudget), telemetry.ActionAdvise}:    effectBudget,
-	{string(tokenomics.MechanismThrift), telemetry.ActionAdvise}:    effectThrift,
-	{string(tokenomics.MechanismDispatch), telemetry.ActionAdvise}:  effectDispatch,
-	{string(tokenomics.MechanismDispatch), telemetry.ActionRefuse}:  effectDispatch,
-	{string(tokenomics.MechanismEffort), telemetry.ActionAdvise}:    effectEffortAdvised,
-	{string(tokenomics.MechanismInterview), telemetry.ActionAdvise}: effectInterview,
+	{string(tokenomics.MechanismBudget), telemetry.ActionAdvise}:       effectBudget,
+	{string(tokenomics.MechanismThrift), telemetry.ActionAdvise}:       effectThrift,
+	{string(tokenomics.MechanismDispatch), telemetry.ActionAdvise}:     effectDispatch,
+	{string(tokenomics.MechanismDispatch), telemetry.ActionRefuse}:     effectDispatch,
+	{string(tokenomics.MechanismDispatch), telemetry.ActionRouteModel}: effectRoute,
+	{string(tokenomics.MechanismEffort), telemetry.ActionAdvise}:       effectEffortAdvised,
+	{string(tokenomics.MechanismInterview), telemetry.ActionAdvise}:    effectInterview,
 }
 
 var interventionsCmd = &cobra.Command{

@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -699,7 +701,7 @@ func TestTelemetryUsage_HelpListsUsage(t *testing.T) {
 // openobserveCaptureDirs lists every backend version whose captures the parser must keep reading.
 // It is an explicit list rather than a glob so that losing a capture directory fails the readers
 // instead of silently shrinking what they cover.
-var openobserveCaptureDirs = []string{"openobserve-v0.91.3", "openobserve-v1.1.2"}
+var openobserveCaptureDirs = []string{"openobserve-v0.91.3", "openobserve-v1.1.2", "openobserve-v1.2.0"}
 
 // TestTelemetryUsage_MatchesCapturedBackendShapes reads the committed captures rather than a
 // hand-authored idea of what the backend returns. Three of these shapes were not what the design
@@ -1456,20 +1458,7 @@ func TestTelemetryUsage_MetricRowsCarryTheirDistinguishingLabels(t *testing.T) {
 
 			// Every row must be distinguishable from every other. Without labels the captured fixture
 			// collapses several series onto one key, which is the defect.
-			seen := map[string]int{}
-			for _, r := range dto.Metrics.Rows {
-				key := r.Metric + "|" + r.Agent + "|" + r.Instance
-				for _, name := range telemetryUsageMetricLabels {
-					key += "|" + name + "=" + r.Labels[name]
-				}
-				seen[key]++
-			}
-			for key, n := range seen {
-				if n > 1 {
-					t.Errorf("%d rows share the key %q — series that differ only in value are indistinguishable "+
-						"to a reader and cannot be attributed or summed", n, key)
-				}
-			}
+			assertMetricRowsDistinguishable(t, dto.Metrics.Rows)
 
 			// And no identifying label may ride along.
 			blob, err := json.Marshal(dto)
@@ -1484,6 +1473,189 @@ func TestTelemetryUsage_MetricRowsCarryTheirDistinguishingLabels(t *testing.T) {
 					t.Errorf("the payload carries the identifying label %q; the label set is an allowlist, "+
 						"not a copy of whatever the backend attached", forbidden)
 				}
+			}
+		})
+	}
+}
+
+func assertMetricRowsDistinguishable(t *testing.T, rows []telemetryUsageMetricRowJSON) {
+	t.Helper()
+	seen := map[string]int{}
+	for _, r := range rows {
+		key := r.Metric + "|" + r.Agent + "|" + r.Instance
+		for _, name := range telemetryUsageMetricLabels {
+			key += "|" + name + "=" + r.Labels[name]
+		}
+		seen[key]++
+	}
+	for key, n := range seen {
+		if n > 1 {
+			t.Errorf("%d rows share the key %q — series that differ only in value are indistinguishable "+
+				"to a reader and cannot be attributed or summed", n, key)
+		}
+	}
+}
+
+// TestTelemetryUsage_TwoSessionsOfOneRunAnswerAsOneRow pins PR #853's blocker. session_id is withheld
+// from rows, so on a backend that returns no start_time two sessions of one run come back as series
+// that differ only in value — every af handoff makes that shape while the old session's last sample
+// is still inside the lookback.
+//
+// The capture holds the pinned backend's real answers to the exact requests af sends, and the fake
+// answers nothing else: a request no backend was asked fails here instead of passing on an answer
+// someone imagined. Reading the pinned version's directory makes the next pin move re-capture it.
+func TestTelemetryUsage_TwoSessionsOfOneRunAnswerAsOneRow(t *testing.T) {
+	resetReportFlags(t)
+
+	const captureAgent, captureRun = "solver", "af-2sess853"
+	captureDir := "openobserve-" + quickstartPin(t, "OPENOBSERVE_VERSION")
+	captured, err := os.ReadFile(filepath.Join(findRepoRootForUsage(t),
+		"internal", "telemetry", "testdata", captureDir, "metrics_promql_two_sessions.json"))
+	if err != nil {
+		t.Fatalf("reading the pinned backend's two-session capture: %v — re-capture it as %s/README.md describes", err, captureDir)
+	}
+	var exchanges []struct {
+		Path   string          `json:"path"`
+		Query  string          `json:"query"`
+		Match  string          `json:"match"`
+		Status int             `json:"status"`
+		Body   json.RawMessage `json:"body"`
+	}
+	if err := json.Unmarshal(captured, &exchanges); err != nil {
+		t.Fatalf("parsing the two-session capture: %v", err)
+	}
+
+	var sessions []string
+	var capturedTokens float64
+	for _, ex := range exchanges {
+		if ex.Path != telemetryPromQLPath || ex.Query != "claude_code_token_usage"+promQLSelector(captureAgent, captureRun) {
+			continue
+		}
+		var answer struct {
+			Data struct {
+				Result []struct {
+					Metric map[string]string `json:"metric"`
+					Value  []any             `json:"value"`
+				} `json:"result"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(ex.Body, &answer); err != nil {
+			t.Fatalf("parsing the captured series: %v", err)
+		}
+		for _, series := range answer.Data.Result {
+			sessions = append(sessions, series.Metric["session_id"])
+			v, _ := strconv.ParseFloat(fmt.Sprint(series.Value[1]), 64)
+			capturedTokens += v
+		}
+	}
+	if len(sessions) < 2 {
+		t.Fatalf("the capture holds %d token series for %s/%s; it must hold one per session of a two-session run", len(sessions), captureAgent, captureRun)
+	}
+
+	endpoint, _ := fakeBackend(t, func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.URL.Path, "/prometheus/") {
+			okBackend(w, r)
+			return
+		}
+		for _, ex := range exchanges {
+			if !strings.HasSuffix(r.URL.Path, ex.Path) {
+				continue
+			}
+			if (ex.Path == telemetryPromQLPath && r.URL.Query().Get("query") == ex.Query) ||
+				(ex.Path == telemetrySeriesPath && r.URL.Query().Get("match[]") == ex.Match) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(ex.Status)
+				_, _ = w.Write(ex.Body)
+				return
+			}
+		}
+		t.Errorf("af sent %s?%s, a request %s holds no real backend answer for — re-capture it against a scratch backend",
+			r.URL.Path, r.URL.RawQuery, captureDir)
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	fx := newUsageFixture(t, endpoint)
+	dto := usageDTO(t, fx.root, captureAgent, captureRun)
+
+	if dto.Metrics.State != telemetryUsageStateOK {
+		t.Fatalf("metrics.state = %q (detail %q), want ok", dto.Metrics.State, dto.Metrics.Detail)
+	}
+	var tokens []telemetryUsageMetricRowJSON
+	var reported float64
+	for _, r := range dto.Metrics.Rows {
+		if r.Agent != captureAgent || r.Instance != captureRun {
+			t.Errorf("row %+v is not attributed to %s/%s, the only agent and run the capture holds", r, captureAgent, captureRun)
+		}
+		if r.Metric == "claude_code_token_usage" {
+			tokens = append(tokens, r)
+			v, _ := strconv.ParseFloat(r.Value, 64)
+			reported += v
+		}
+	}
+	if len(tokens) == 0 {
+		t.Fatal("the two-session capture produced no token rows")
+	}
+	assertMetricRowsDistinguishable(t, tokens)
+	if reported != capturedTokens {
+		t.Errorf("the token rows add up to %v, but the sessions exported %v: each session's tokens must be counted exactly once", reported, capturedTokens)
+	}
+
+	blob, err := json.Marshal(dto)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	for _, forbidden := range append([]string{"session_id", "user_email", "user_id", "organization_id"}, sessions...) {
+		if strings.Contains(string(blob), forbidden) {
+			t.Errorf("the payload carries %q; summing the sessions must not reintroduce what identifies them", forbidden)
+		}
+	}
+}
+
+// TestTelemetryUsage_MetricQueryGroupsByTheRowKey states the contract the sum makes: one row per
+// allowlisted label set for each agent and run. The grouping is compared with the allowlist itself,
+// because a label left out of the grouping is summed away from every row.
+func TestTelemetryUsage_MetricQueryGroupsByTheRowKey(t *testing.T) {
+	resetReportFlags(t)
+
+	rowKey := append(slices.Clone(telemetryUsageMetricLabels), "af_agent", "af_formula_instance")
+	slices.Sort(rowKey)
+	shape := regexp.MustCompile(`^sum by \(([^()]*)\) \((\w+)(.*)\)$`)
+
+	for _, c := range []struct{ name, agent, instance string }{
+		{"agent and run", "solver", "af-4e894132"},
+		{"unfiltered", "", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			endpoint, rec := fakeBackend(t, okBackend)
+			fx := newUsageFixture(t, endpoint)
+			usageDTO(t, fx.root, c.agent, c.instance)
+
+			var queried []string
+			for _, req := range rec.all() {
+				if !strings.HasSuffix(req.Path, telemetryPromQLPath) {
+					continue
+				}
+				q, err := url.ParseQuery(req.Query)
+				if err != nil {
+					t.Fatalf("parse query %q: %v", req.Query, err)
+				}
+				m := shape.FindStringSubmatch(q.Get("query"))
+				if m == nil {
+					t.Errorf("af queried %q; the metrics query must be `sum by (<row key>) (<metric><selector>)`, or two "+
+						"sessions of one run answer as rows that differ only in value", q.Get("query"))
+					continue
+				}
+				grouping := strings.Split(m[1], ",")
+				slices.Sort(grouping)
+				if !slices.Equal(grouping, rowKey) {
+					t.Errorf("%s is summed by %v, want the row key %v", m[2], grouping, rowKey)
+				}
+				if m[3] != promQLSelector(c.agent, c.instance) {
+					t.Errorf("%s is narrowed by %q, want %q", m[2], m[3], promQLSelector(c.agent, c.instance))
+				}
+				queried = append(queried, m[2])
+			}
+			if !slices.Equal(queried, telemetryUsageMetrics) {
+				t.Errorf("summed metrics = %v, want every one of %v", queried, telemetryUsageMetrics)
 			}
 		})
 	}
@@ -2108,5 +2280,12 @@ func TestTelemetryUsage_SilentMetricExistenceProbe_InstantReadSemanticsUnchanged
 		if ts < before || ts > after {
 			t.Errorf("primary query time=%d outside [%d,%d] — instant-read semantics must be unchanged by the existence probe", ts, before, after)
 		}
+	}
+}
+
+func TestOpenobserveCaptureDirsCoverThePin(t *testing.T) {
+	want := "openobserve-" + quickstartPin(t, "OPENOBSERVE_VERSION")
+	if !slices.Contains(openobserveCaptureDirs, want) {
+		t.Errorf("openobserveCaptureDirs = %v lacks %s: the readers never see the pinned backend's answers", openobserveCaptureDirs, want)
 	}
 }

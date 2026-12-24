@@ -29,16 +29,17 @@ var pinnedWireLiterals = map[string]string{
 	"ModelSourceOverride":   "override",
 	"ModelSourceModelsJSON": "models_json",
 	"ModelSourceUnknown":    "unknown",
-	// #668 Phase 5 / #672: what a firing mechanism DID. A closed FIVE-member vocabulary, pinned for
-	// the same reason the event kinds are — a reader joins on these literals. ActionRefuse (#672 AC-3)
-	// is the pre-act dispatch-capacity refusal; ActionObserve (#672 AC-8) is the armed gate's
-	// visible fail-open admission when an enforcement input would not resolve. The vocabulary grew by
-	// two over #668's three and is still closed.
+	// #668 Phase 5 / #672 / #843: what a firing mechanism DID. A closed SIX-member vocabulary, pinned
+	// for the same reason the event kinds are — a reader joins on these literals. ActionRefuse (#672
+	// AC-3) is the pre-act dispatch-capacity refusal; ActionObserve (#672 AC-8) is the armed gate's
+	// visible fail-open admission when an enforcement input would not resolve; ActionRouteModel
+	// (#843) is a sub-agent launch rewritten onto a pinned model. Still closed.
 	"ActionAdvise":       "advise",
 	"ActionHandoff":      "handoff",
 	"ActionReduceEffort": "reduce_effort",
 	"ActionRefuse":       "refuse",
 	"ActionObserve":      "observe",
+	"ActionRouteModel":   "route_model",
 	// #678 K1: three closed vocabularies the new record fields draw from. Pinned for the reason
 	// every literal above is — the efficiency predicate joins on "why was this unmeasured", the
 	// experiment groups on which objective fired, and both are string comparisons against these
@@ -174,6 +175,9 @@ var allowlist = []string{
 	"transcript_dir", "endpoint",
 	// #780 coverage: two counts of sessions a settle saw that no part counts, on its cost_settle.
 	"headless_unattributed_sessions", "one_sided_sessions",
+	// #843 K1: what a sub-agent route did. A withheld reason from a closed vocabulary, the host's
+	// tool-use id, and three model ids — no launch text reaches any of them.
+	"tool_use_id", "route_from_model", "route_to_model", "route_withheld", "resolved_model",
 }
 
 // contentBearingNames are concepts that must never name a field. The record is the privacy
@@ -368,6 +372,7 @@ func TestStepEventFieldAllowlist(t *testing.T) {
 			"ActionAdvise":          ActionAdvise,
 			"ActionHandoff":         ActionHandoff,
 			"ActionReduceEffort":    ActionReduceEffort,
+			"ActionRouteModel":      ActionRouteModel,
 		} {
 			if want := pinnedWireLiterals[name]; got != want {
 				t.Errorf("%s = %q, want %q", name, got, want)
@@ -783,5 +788,11 @@ func fullyPopulatedEvent() StepEvent {
 
 		HeadlessUnattributedSessions: &headlessUnattributed,
 		OneSidedSessions:             &oneSided,
+
+		ToolUseID:      "toolu_01A9b8C7d6E5f4G3h2I1j0Kl",
+		RouteFromModel: "inherit",
+		RouteToModel:   "claude-haiku-4-5",
+		RouteWithheld:  "coverage-unknown",
+		ResolvedModel:  "claude-haiku-4-5",
 	}
 }

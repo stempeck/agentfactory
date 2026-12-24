@@ -9,8 +9,9 @@ set -euo pipefail
 # and leaves the container ready for `af up`.
 #
 # Usage:
-#   ./quickdocker.sh <github-repo-path>
+#   ./quickdocker.sh <github-repo-path> [--name <name>] [--platform ios] [--build-host user@host] [--web | --shell | --codex-auth]
 #   ./quickdocker.sh user/myrepo
+#   ./quickdocker.sh user/myrepo --name review
 #   ./quickdocker.sh --help
 #
 # Prerequisites:
@@ -72,7 +73,7 @@ step_done() {
 
 # ─── Issue #425 Phase 1B: host (laptop) listen-port derivation ───────────────
 # Derive a deterministic, stateless host listen port from the UNIQUE container
-# name $CONTAINER_NAME (af_<user>_<repo>), never the colliding REPO_NAME
+# name $CONTAINER_NAME, never the colliding REPO_NAME
 # basename — hashing the basename re-opens the design's "Gap 9" (alice/myrepo
 # and bob/myrepo would collide). Formula, range [20000, 30000):
 #     HOSTPORT = 20000 + (cksum(name) mod 10000)
@@ -83,12 +84,6 @@ step_done() {
 # return) so it is safe under `set -euo pipefail`: a free port fails the connect
 # (nonzero) and must NOT abort the script — it is only consumed in a `while`
 # condition, where errexit is suspended. Echoes the chosen port to stdout.
-#
-# Defined here but NOT called in Phase 1B (no --web caller exists yet). Phase 2's
-# --web short-circuit invokes it as:
-#     HOSTPORT="$(derive_hostport "$CONTAINER_NAME")"
-# It takes the container name as $1 because the Phase-2 --web path runs before
-# the CONTAINER_NAME assignment site and computes the name itself.
 derive_hostport() {
     local name="$1"
     local HOSTPORT_BASE=20000
@@ -121,12 +116,15 @@ _web_bridge() {
     # right webui rendezvous and to pin AF_ROOT on relaunch. Never glob-and-guess (a sibling
     # factory under /home/dev/af would otherwise be served by mistake).
     local _factory_root="$2"
+    # Set when the operator named the container with --name: never serve a different one in its place.
+    local _chosen_name="${3:-}"
 
-    # (1) Resolve the target: the <repo>-derived name if running, else a single af_* container.
-    if ! docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "$CONTAINER_NAME"; then
+    # (1) Resolve the target: the requested name if running, else (only for a name the operator did
+    # not choose) a single af_* container.
+    if ! docker ps --format '{{.Names}}' 2>/dev/null | grep -qxF -- "$CONTAINER_NAME"; then
         local _running
         _running="$(docker ps --format '{{.Names}}' 2>/dev/null | grep '^af_' || true)"
-        if [[ -n "$_running" && "$(printf '%s\n' "$_running" | grep -c . || true)" == "1" ]]; then
+        if [[ -z "$_chosen_name" && -n "$_running" && "$(printf '%s\n' "$_running" | grep -c . || true)" == "1" ]]; then
             CONTAINER_NAME="$_running"
         else
             echo "ERROR: container '$CONTAINER_NAME' is not running — start it (docker start '$CONTAINER_NAME') or create it first, then retry." >&2
@@ -231,11 +229,15 @@ print("LIVE " + a if (a and live(a)) else "STALE")
 
     # Per-connection relay (host helper): pipe a connection's bytes through docker exec into an
     # INLINE in-container python3 relay that reaches webui's loopback. The relay is inlined via
-    # `python3 -c` (never copied into the container).
+    # `python3 -c` (never copied into the container). The container name and the address (read from
+    # inside the container) go in as %q-quoted data and the relay as a quoted heredoc, so neither can
+    # be parsed as code by the shell that runs this handler on the host.
     local _handler="${TMPDIR:-/tmp}/af-web-bridge-${CONTAINER_NAME}.handler"
-    cat > "$_handler" <<EOF
-#!/bin/bash
-exec docker exec -i "${CONTAINER_NAME}" python3 -c 'import os,socket,sys,threading
+    {
+        printf '#!/bin/bash\n'
+        printf 'container=%q\naddr=%q\n' "$CONTAINER_NAME" "$_internal"
+        cat <<'EOF'
+exec docker exec -i "$container" python3 -c 'import os,socket,sys,threading
 h,p=sys.argv[1].rsplit(":",1)
 s=socket.create_connection((h,int(p)))
 def up():
@@ -249,8 +251,9 @@ threading.Thread(target=up,daemon=True).start()
 while True:
     d=s.recv(65536)
     if not d: break
-    os.write(1,d)' "${_internal}"
+    os.write(1,d)' "$addr"
 EOF
+    } > "$_handler"
     chmod +x "$_handler"
 
     # (5,6) Detached supervisor: a forking 127.0.0.1-only listener on HOSTPORT + a watcher that
@@ -335,11 +338,16 @@ rm -f "$marker" "$handler"'
 
 # Parse arguments
 if [[ $# -lt 1 ]] || [[ "$1" == "-h" ]] || [[ "$1" == "--help" ]]; then
-    echo "Usage: $0 <github-repo-path> [--platform ios] [--build-host user@host] [--web] [--shell]"
+    echo "Usage: $0 <github-repo-path> [--name <name>] [--platform ios] [--build-host user@host] [--web | --shell | --codex-auth]"
     echo ""
     echo "  <github-repo-path>   Target project repo (e.g., user/myrepo)"
     echo ""
     echo "Options:"
+    echo "  --name <name>          Name the container af_<name> instead of af_<owner>_<repo>; a name"
+    echo "                         that already starts with af_ is used as is. Use a new name to create"
+    echo "                         another container for the same repo, and pass the same --name with"
+    echo "                         --web, --shell or --codex-auth to reach it. Letters, digits, '_',"
+    echo "                         '.' and '-' only."
     echo "  --platform ios         Enable iOS build-host support (dedicated SSH key setup,"
     echo "                         build-host.json config, connectivity verification)"
     echo "  --build-host user@host SSH build host in user@host format"
@@ -358,6 +366,8 @@ if [[ $# -lt 1 ]] || [[ "$1" == "-h" ]] || [[ "$1" == "--help" ]]; then
     echo "Example:"
     echo "  $0 stempeck/myproject"
     echo "  $0 stempeck/myproject --platform ios --build-host admin@macmini.local"
+    echo "  $0 stempeck/myproject --name review"
+    echo "  $0 stempeck/myproject --name review --shell"
     echo ""
     echo "Environment variables (optional — prompts if not set):"
     echo "  GH_TOKEN or GITHUB_TOKEN      GitHub Personal Access Token"
@@ -369,6 +379,11 @@ if [[ $# -lt 1 ]] || [[ "$1" == "-h" ]] || [[ "$1" == "--help" ]]; then
     exit 0
 fi
 
+if [[ "$1" == -* ]]; then
+    echo "Error: the first argument must be the GitHub repo path (e.g. user/myrepo); see $0 --help" >&2
+    exit 1
+fi
+
 # Normalize input: accept full URLs, SSH URLs, or shorthand (owner/repo)
 REPO_PATH="$1"
 REPO_PATH="${REPO_PATH#https://}"
@@ -378,28 +393,20 @@ REPO_PATH="${REPO_PATH#git@github.com/}"
 REPO_PATH="${REPO_PATH#github.com/}"
 REPO_PATH="${REPO_PATH%.git}"
 
-# ─── Issue #425 Phase 2: --web / --shell early short-circuit ──────────────────
-# Detect --web/--shell among the args and act on the ALREADY-RUNNING container,
-# then exit — BEFORE the flag loop / clone / create / recreate logic below.
-# Falling through would reach the unknown-option reject, the recreate prompt, and
-# `docker run`, rebuilding the user's factory (ADR-017: af infrastructure must
-# never destroy customer data). CONTAINER_NAME is assigned further down, so
-# compute it here from the already-normalized REPO_PATH.
-for _arg in "$@"; do
-    case "$_arg" in
+# --shell, --web and --codex-auth act on an ALREADY-RUNNING container and leave the script before the
+# create/recreate steps below (ADR-017, ADR-019).
+_run_action() {
+    case "$1" in
         --shell)
-            CONTAINER_NAME="af_$(echo "$REPO_PATH" | sed 's/[^a-zA-Z0-9_.-]/_/g')"
             exec docker exec -it -u dev "$CONTAINER_NAME" bash
             ;;
         --web)
-            CONTAINER_NAME="af_$(echo "$REPO_PATH" | sed 's/[^a-zA-Z0-9_.-]/_/g')"
             # Target THIS repo's factory root inside the container (WORKSPACE_DIR/<repo basename>),
-            # so the bridge serves agentfactory-pro's console — not a sibling factory under /home/dev/af.
-            _web_bridge "$CONTAINER_NAME" "${WORKSPACE_DIR}/${REPO_PATH##*/}"
+            # so the bridge serves this repo's console — not a sibling factory under /home/dev/af.
+            _web_bridge "$CONTAINER_NAME" "${WORKSPACE_DIR}/${REPO_PATH##*/}" "$NAME_ARG"
             exit 0
             ;;
         --codex-auth)
-            CONTAINER_NAME="af_$(echo "$REPO_PATH" | sed 's/[^a-zA-Z0-9_.-]/_/g')"
             # Relay the operator's Codex CLI ChatGPT-subscription login into an ALREADY-RUNNING
             # container, mirroring the SSH-key idiom below (mkdir -p, docker cp, chown, chmod 600).
             # mkdir -p is required, not optional: this feature's primary use case is a container
@@ -413,21 +420,64 @@ for _arg in "$@"; do
             exit 0
             ;;
     esac
-done
+}
 
+_require_value() {
+    if [[ "$2" -lt 2 || -z "$3" || "$3" == -* ]]; then
+        echo "Error: $1 requires a value" >&2
+        exit 1
+    fi
+}
+
+# Every argument is parsed, and the name resolved, before any action runs: an action that ran first
+# would act on the repo-derived container whatever --name said.
 PLATFORM=""
 BUILD_HOST_ARG=""
-[[ $# -gt 0 ]] && shift
+NAME_ARG=""
+ACTION=""
+shift
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --platform) PLATFORM="$2"; shift 2 ;;
-        --build-host) BUILD_HOST_ARG="$2"; shift 2 ;;
+        --name)       _require_value "$1" "$#" "${2:-}"; NAME_ARG="$2"; shift 2 ;;
+        --platform)   _require_value "$1" "$#" "${2:-}"; PLATFORM="$2"; shift 2 ;;
+        --build-host) _require_value "$1" "$#" "${2:-}"; BUILD_HOST_ARG="$2"; shift 2 ;;
+        --web|--shell|--codex-auth)
+            if [[ -n "$ACTION" && "$ACTION" != "$1" ]]; then
+                echo "Error: $ACTION and $1 cannot be combined" >&2
+                exit 1
+            fi
+            ACTION="$1"; shift ;;
         *) echo "Unknown option: $1" >&2; exit 1 ;;
     esac
 done
 
+# The name is spliced into a script the web bridge generates and runs, socat's address syntax, file
+# names, the iOS -v argument and the build host's shell (via --mount-path). So a chosen name is held to
+# Docker's own characters and refused otherwise: repairing it would merge different names into one.
+_resolve_container_name() {
+    if [[ -z "$NAME_ARG" ]]; then
+        CONTAINER_NAME="af_$(echo "$REPO_PATH" | sed 's/[^a-zA-Z0-9_.-]/_/g')"
+        return
+    fi
+    local LC_ALL=C
+    local suffix="${NAME_ARG#af_}"
+    if [[ -z "$suffix" || ${#suffix} -gt 200 || ! "$suffix" =~ ^[a-zA-Z0-9_.-]+$ ]]; then
+        echo "Error: --name takes 1-200 letters, digits, '_', '.' or '-' (an af_ prefix is optional)" >&2
+        exit 1
+    fi
+    CONTAINER_NAME="af_${suffix}"
+}
+
+_resolve_container_name
+if [[ -n "$ACTION" ]]; then
+    _run_action "$ACTION"
+fi
+
 REPO_NAME="${REPO_PATH##*/}"
-CONTAINER_NAME="af_$(echo "$REPO_PATH" | sed 's/[^a-zA-Z0-9_.-]/_/g')"
+WEB_REOPEN="./quickdocker.sh ${REPO_PATH} --web"
+if [[ -n "$NAME_ARG" ]]; then
+    WEB_REOPEN="./quickdocker.sh ${REPO_PATH} --name ${CONTAINER_NAME} --web"
+fi
 
 echo ""
 echo "=========================================="
@@ -535,14 +585,14 @@ step_done
 step 3 "Creating container: $CONTAINER_NAME..."
 
 # Check for existing container
-if docker ps -a --format '{{.Names}}' | grep -q "^${CONTAINER_NAME}$"; then
+if docker ps -a --format '{{.Names}}' | grep -qxF -- "$CONTAINER_NAME"; then
     echo "  Container '$CONTAINER_NAME' already exists."
     read -rp "  Remove and recreate? (y/N): " CONFIRM
     if [[ "$CONFIRM" == "y" || "$CONFIRM" == "Y" ]]; then
         docker rm -f "$CONTAINER_NAME"
         echo "  Removed existing container."
     else
-        echo "  Aborted. Use a different repo path or remove the container manually."
+        echo "  Aborted; '$CONTAINER_NAME' was left as it is. To create another container for this repo, re-run with --name <name>."
         unset GH_TOKEN
         exit 1
     fi
@@ -622,6 +672,13 @@ step_done
 
 step 4 "Authenticating GitHub inside container..."
 
+# Before the login: on a gh >= 2.108.0 image the login's first config write saves expiring_credentials:
+# enabled, which quickstart then keeps as a saved choice. See quickstart.sh _pin_gh_expiring_credentials.
+if docker exec -u dev "$CONTAINER_NAME" gh config set expiring_credentials disabled; then
+    echo "  gh: new logins will not prefer expiring credentials (expiring_credentials: disabled); run 'gh config set expiring_credentials enabled' to opt in"
+else
+    echo "  WARNING: could not set gh's expiring_credentials, so a login by gh 2.108.0 or later prefers expiring credentials; run 'gh config set expiring_credentials disabled' in the container"
+fi
 echo "$GH_TOKEN" | docker exec -i -u dev "$CONTAINER_NAME" gh auth login --with-token
 unset GH_TOKEN
 
@@ -781,7 +838,7 @@ echo ""
 echo "  Connect:"
 echo "    docker exec -it -u dev $CONTAINER_NAME bash"
 echo "  Web console:"
-echo "    printed above (re-open later with ./quickdocker.sh $REPO_PATH --web)"
+echo "    printed above (re-open later with ${WEB_REOPEN})"
 echo ""
 echo "  Start agents:"
 echo "    af up"
@@ -799,7 +856,7 @@ echo ""
 # The subshell inherits `set -e`, so any non-zero command inside also trips the `if !`
 # branch — which is fine: still non-fatal, the shell below always lands. Do not "tidy" the
 # subshell away.
-if ! ( _web_bridge "$CONTAINER_NAME" "${WORKSPACE_DIR}/${REPO_NAME}" ); then
-    echo "  Web console not started — continuing to shell. Re-run './quickdocker.sh ${REPO_PATH} --web' once the cause is fixed." >&2
+if ! ( _web_bridge "$CONTAINER_NAME" "${WORKSPACE_DIR}/${REPO_NAME}" "$NAME_ARG" ); then
+    echo "  Web console not started — continuing to shell. Re-run '${WEB_REOPEN}' once the cause is fixed." >&2
 fi
 docker exec -it -u dev "$CONTAINER_NAME" bash

@@ -1,0 +1,226 @@
+{
+  "state": "ok",
+  "v": 1,
+  "generated_at": "2026-12-01T12:00:00Z",
+  "repo": "acme/widgets",
+  "caller": {
+    "authority": "operator",
+    "session": ""
+  },
+  "supervisor": {
+    "agent": "supervisor",
+    "running": false,
+    "recovery": "none",
+    "sweep": {
+      "at": "2026-12-01T09:00:00Z",
+      "stale": true,
+      "complete": true,
+      "backlog": {
+        "mail": 0,
+        "branches": 0,
+        "bytes": 0
+      },
+      "sources": {
+        "mail": "ok",
+        "branches": "ok",
+        "prs": "ok",
+        "agents": "ok"
+      }
+    }
+  },
+  "integrity": [],
+  "open": [
+    {
+      "id": "mem-4",
+      "kind": "MAIL",
+      "detected": "agent",
+      "blocking": true,
+      "status": "open",
+      "raised_at": "2026-12-01T09:05:00Z",
+      "title": "Which cache key?",
+      "question": "Which cache key?",
+      "original": null,
+      "raised_by": {
+        "agent": "alice",
+        "running": false,
+        "run_current": true,
+        "holding": true
+      },
+      "issue": null,
+      "pr": null,
+      "branch": "",
+      "source": {
+        "label": "mail",
+        "subject": "DECISION NEEDED: Which cache key?",
+        "file": "",
+        "section": "",
+        "mail_id": ""
+      },
+      "excerpt": "Excerpt for Which cache key?",
+      "options": [
+        {
+          "key": "a",
+          "label": "Per profile",
+          "implication": "one entry per profile"
+        },
+        {
+          "key": "b",
+          "label": "Global",
+          "implication": "one shared entry"
+        }
+      ],
+      "rephrase": null,
+      "destination": {
+        "method": "mail",
+        "target": "alice",
+        "file": "",
+        "section": ""
+      },
+      "thread": [
+        {
+          "who": "alice",
+          "at": "2026-12-01T09:05:01Z",
+          "text": "Raised."
+        }
+      ],
+      "answer": null,
+      "delivery": null
+    },
+    {
+      "id": "mem-6",
+      "kind": "DOC",
+      "detected": "scan",
+      "blocking": false,
+      "status": "open",
+      "raised_at": "2026-12-01T09:10:00Z",
+      "title": "Which retention period?",
+      "question": "Which retention period?",
+      "original": null,
+      "raised_by": {
+        "agent": "supervisor",
+        "running": false,
+        "run_current": false,
+        "holding": false
+      },
+      "issue": null,
+      "pr": null,
+      "branch": "feat/docs",
+      "source": {
+        "label": "doc",
+        "subject": "",
+        "file": "docs/design.md",
+        "section": "Open questions",
+        "mail_id": ""
+      },
+      "excerpt": "Excerpt for Which retention period?",
+      "options": [
+        {
+          "key": "a",
+          "label": "Per profile",
+          "implication": "one entry per profile"
+        },
+        {
+          "key": "b",
+          "label": "Global",
+          "implication": "one shared entry"
+        }
+      ],
+      "rephrase": null,
+      "destination": {
+        "method": "doc",
+        "target": "docs/design.md",
+        "file": "docs/design.md",
+        "section": "Open questions"
+      },
+      "thread": [
+        {
+          "who": "supervisor",
+          "at": "2026-12-01T09:10:01Z",
+          "text": "Raised."
+        }
+      ],
+      "answer": null,
+      "delivery": null
+    }
+  ],
+  "decided": [
+    {
+      "id": "mem-8",
+      "kind": "MAIL",
+      "detected": "agent",
+      "blocking": false,
+      "status": "delivered",
+      "raised_at": "2026-12-01T09:15:00Z",
+      "title": "Delivered",
+      "question": "Delivered?",
+      "original": null,
+      "raised_by": {
+        "agent": "alice",
+        "running": false,
+        "run_current": true,
+        "holding": true
+      },
+      "issue": null,
+      "pr": null,
+      "branch": "",
+      "source": {
+        "label": "mail",
+        "subject": "DECISION NEEDED: Delivered",
+        "file": "",
+        "section": "",
+        "mail_id": ""
+      },
+      "excerpt": "Excerpt for Delivered",
+      "options": [
+        {
+          "key": "a",
+          "label": "Per profile",
+          "implication": "one entry per profile"
+        },
+        {
+          "key": "b",
+          "label": "Global",
+          "implication": "one shared entry"
+        }
+      ],
+      "rephrase": null,
+      "destination": {
+        "method": "mail",
+        "target": "alice",
+        "file": "",
+        "section": ""
+      },
+      "thread": [
+        {
+          "who": "alice",
+          "at": "2026-12-01T09:15:01Z",
+          "text": "Raised."
+        },
+        {
+          "who": "operator",
+          "at": "2026-12-01T09:15:02Z",
+          "text": "Answered."
+        },
+        {
+          "who": "supervisor",
+          "at": "2026-12-01T09:15:04Z",
+          "text": "Delivery recorded: delivered."
+        }
+      ],
+      "answer": {
+        "choice": "a",
+        "text": "go with a",
+        "via": "cli",
+        "at": "2026-12-01T09:15:02Z"
+      },
+      "delivery": {
+        "method": "mail",
+        "target": "alice",
+        "state": "delivered",
+        "ref": "mem-11",
+        "at": "2026-12-01T09:15:04Z",
+        "note": ""
+      }
+    }
+  ]
+}

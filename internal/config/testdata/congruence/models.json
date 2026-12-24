@@ -7,5 +7,10 @@
   },
   "agents": {
     "CANARY-agent": "CANARY-profile"
+  },
+  "haiku_subagent_steps": {
+    "CANARY-agent": [
+      "CANARY-step"
+    ]
   }
 }

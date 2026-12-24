@@ -1,7 +1,9 @@
 package issuestore
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -9,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // SetStatusFn is a test-only helper that places a seeded issue into a target
@@ -358,6 +361,53 @@ func RunStoreContract(t *testing.T, factory func(actor string) Store, setStatus 
 		}
 		if contains(titles, "created-after-early") {
 			t.Errorf("CreatedAfter returned the issue created before the bound; got %v", titles)
+		}
+	})
+
+	t.Run("Filter_CreatedAfter_cursor_layout_bound_against_store_comparator", func(t *testing.T) {
+		// The decision intake cursor formats its bound with microseconds and a fixed Z
+		// (decision.CursorTimeLayout, which this package cannot import). The real store compares
+		// that bound to its stored text lexically, so these cases pin the BOUND's formatting
+		// against the backend's own comparator. memstore parses the bound as a time and passes
+		// them vacuously; a whole-second stored ROW cannot be seeded through Store, so
+		// that direction is the Python store's own test.
+		const cursorLayout = "2006-01-02T15:04:05.000000Z"
+		ctx := context.Background()
+		store := factory("")
+
+		created, err := store.Create(ctx, CreateParams{
+			Title: "cursor-bound-row", Type: TypeTask, Assignee: "AF_ACTOR",
+		})
+		if err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+		got, err := store.Get(ctx, created.ID)
+		if err != nil {
+			t.Fatalf("Get: %v", err)
+		}
+		stamp := got.CreatedAt.UTC()
+
+		for _, tc := range []struct {
+			name  string
+			bound time.Time
+			want  bool
+		}{
+			{"bound_at_the_stored_stamp_includes_it", stamp, true},
+			{"bound_floored_to_the_whole_second_includes_it", stamp.Truncate(time.Second), true},
+			{"bound_with_trailing_zero_fraction_includes_it", stamp.Truncate(10 * time.Millisecond), true},
+			{"bound_two_whole_seconds_later_excludes_it", stamp.Truncate(time.Second).Add(2 * time.Second), false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				bound := tc.bound.Format(cursorLayout)
+				list, err := store.List(ctx, Filter{IncludeAllAgents: true, CreatedAfter: bound})
+				if err != nil {
+					t.Fatalf("List CreatedAfter %s: %v", bound, err)
+				}
+				if has := contains(titlesOf(list), "cursor-bound-row"); has != tc.want {
+					t.Errorf("CreatedAfter %s against a row stored at %s: included=%v, want %v",
+						bound, stamp.Format(time.RFC3339Nano), has, tc.want)
+				}
+			})
 		}
 	})
 
@@ -799,6 +849,80 @@ func RunStoreContract(t *testing.T, factory func(actor string) Store, setStatus 
 		}
 	})
 
+	// A decision record's whole state lives in its JSON Description, so any
+	// adapter that normalises, re-escapes or truncates it corrupts the record.
+	t.Run("Create_description_round_trip_byte_exact", func(t *testing.T) {
+		ctx := context.Background()
+		store := factory("")
+
+		const label = "contract-description-round-trip"
+		want := decisionLikeDescription(t)
+
+		created, err := store.Create(ctx, CreateParams{
+			Title:       "description-round-trip",
+			Description: want,
+			Type:        TypeTask,
+			Labels:      []string{label},
+			Assignee:    "AF_ACTOR",
+		})
+		if err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+
+		fetched, err := store.Get(ctx, created.ID)
+		if err != nil {
+			t.Fatalf("Get(%s): %v", created.ID, err)
+		}
+		if fetched.Description != want {
+			t.Errorf("Get: Description is not byte-identical (len %d, want %d)", len(fetched.Description), len(want))
+		}
+
+		listed, err := store.List(ctx, Filter{Labels: []string{label}, IncludeAllAgents: true})
+		if err != nil {
+			t.Fatalf("List: %v", err)
+		}
+		if len(listed) != 1 || listed[0].ID != created.ID {
+			t.Fatalf("List by label returned %d issues (%v), want exactly %s", len(listed), titlesOf(listed), created.ID)
+		}
+		if listed[0].Description != want {
+			t.Errorf("List: Description is not byte-identical (len %d, want %d)", len(listed[0].Description), len(want))
+		}
+	})
+
+	t.Run("Close_without_reason_leaves_CloseReason_empty", func(t *testing.T) {
+		ctx := context.Background()
+		store := factory("")
+
+		created, err := store.Create(ctx, CreateParams{
+			Title:       "close-no-reason-test",
+			Description: "orig",
+			Type:        TypeTask,
+			Assignee:    "AF_ACTOR",
+		})
+		if err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+
+		if err := store.Close(ctx, created.ID, ""); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+
+		fetched, err := store.Get(ctx, created.ID)
+		if err != nil {
+			t.Fatalf("Get after Close: %v", err)
+		}
+		if fetched.CloseReason != "" {
+			t.Errorf("CloseReason = %q, want empty", fetched.CloseReason)
+		}
+		if !fetched.Status.IsTerminal() {
+			t.Errorf("Status = %q, want a terminal status after Close", fetched.Status)
+		}
+		if fetched.Description != "orig" {
+			t.Errorf("Description = %q, want %q (Close should not mutate Description)",
+				fetched.Description, "orig")
+		}
+	})
+
 	t.Run("Labels_preserve_insertion_order", func(t *testing.T) {
 		ctx := context.Background()
 		store := factory("")
@@ -1231,4 +1355,31 @@ func RunStoreContract(t *testing.T, factory func(actor string) Store, setStatus 
 			t.Errorf("Direction 4 (Ready): IncludeAllAgents:true must NOT leak agent-Y's step past an explicit Assignee; got %v", rtitles)
 		}
 	})
+}
+
+// decisionLikeDescription builds a JSON document shaped like a decision
+// record's Description: non-ASCII text, characters JSON must escape, raw HTML
+// metacharacters, and a 4,000-rune excerpt (the cap a decision excerpt carries).
+func decisionLikeDescription(t *testing.T) string {
+	t.Helper()
+	alphabet := []rune("aé日本🙂\"\\<>&\n\tz")
+	excerpt := make([]rune, 4000)
+	for i := range excerpt {
+		excerpt[i] = alphabet[i%len(alphabet)]
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(map[string]any{
+		"kind":     "decision",
+		"question": "Ship café 日本 🚀 with \"quotes\" and a \\ backslash & <tags>?",
+		"excerpt":  string(excerpt),
+	}); err != nil {
+		t.Fatalf("encoding description: %v", err)
+	}
+	desc := strings.TrimSuffix(buf.String(), "\n")
+	if got := utf8.RuneCountInString(string(excerpt)); got != 4000 {
+		t.Fatalf("excerpt has %d runes, want 4000", got)
+	}
+	return desc
 }

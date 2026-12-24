@@ -2569,6 +2569,42 @@ func wtrRunJobActive(t *testing.T, active string, state []byte) int {
 	return -1
 }
 
+// TestOpenobserveInstallFailedNamesNoIssue pins PR #853 BODY-2. The warning printed when a download
+// fails beside an older binary named one past move's issue row as that binary's advisories, which went
+// false at the next move. It names the running version and that version's advisories, and no issue.
+func TestOpenobserveInstallFailedNamesNoIssue(t *testing.T) {
+	home := t.TempDir()
+	const running = "v0.0.0"
+	localBin := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(localBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeConvergeStub(t, localBin, "openobserve", "echo 'openobserve "+running+"'\n")
+
+	harness := convergeHarness(t, home, "log_error", "_probe_openobserve", "_openobserve_install_failed")
+	out, rc := runConvergeHarness(t, harness, `_openobserve_install_failed "OpenObserve download failed (u)"`,
+		hermeticConvergeEnv(hermeticConvergeBinDir(t), home, home))
+
+	var stop string
+	for _, l := range strings.Split(out, "\n") {
+		if strings.Contains(l, "!= pinned") {
+			stop = l
+		}
+	}
+	if stop == "" {
+		t.Fatalf("_openobserve_install_failed printed no `!= pinned` line beside an older binary (rc %d):\n%s", rc, out)
+	}
+	if m := regexp.MustCompile(`#[0-9]+|\brow [0-9]+\b`).FindString(stop); m != "" {
+		t.Errorf("the warning names %q; an issue's advisory list goes stale at the next pin move: %s", m, stop)
+	}
+	if !regexp.MustCompile(`(?i)advisor`).MatchString(stop) {
+		t.Errorf("the warning no longer says the old binary runs with its version's advisories: %s", stop)
+	}
+	if want := "openobserve " + running + " != pinned " + quickstartPin(t, "OPENOBSERVE_VERSION"); !strings.Contains(stop, want) {
+		t.Errorf("the warning does not name the running version and the pin (%q): %s", want, stop)
+	}
+}
+
 func TestQuickstartWaiterKeysOnTerminalPhase(t *testing.T) {
 	t.Parallel()
 	wtrWaiterSuite(t, readQuickstart(t))

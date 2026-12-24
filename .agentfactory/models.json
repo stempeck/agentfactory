@@ -148,5 +148,45 @@
     "rootcause-all": "opus-5-5",
     "ultra-review": "opus-5-5",
     "web-design": "opus-5-5"
+  },
+  "haiku_subagent_steps": {
+    "design-phase-impl": [
+      "gate-1-verify-implreadme"
+    ],
+    "design-plan-impl": [
+      "phase-2-investigate-codebase",
+      "gate-0-verify-outline",
+      "phase-1-discover-artifacts"
+    ],
+    "design-v7": [
+      "phase-2-parallel-analysis",
+      "phase-1-source-capture",
+      "phase-2-5-fidelity-verification"
+    ],
+    "fable-implement": [
+      "phase-3-parallel-investigation",
+      "gate-9-every-clause-confirmed",
+      "phase-1-claims-verification"
+    ],
+    "fable-increment": [
+      "phase-1-claims-verification",
+      "phase-2-consumer-sweep",
+      "phase-3-parallel-investigation",
+      "gate-3-consensus",
+      "phase-7-verify-wide-sideways",
+      "phase-8-blind-review",
+      "gate-8-blind-review-score",
+      "phase-9-clause-audit",
+      "self-review"
+    ],
+    "fable-review": [
+      "phase-3-residence",
+      "phase-9-self-audit"
+    ],
+    "ultra-review": [
+      "phase-1-eligibility",
+      "phase-2-context-gathering",
+      "phase-4-confidence-scoring"
+    ]
   }
 }

@@ -907,8 +907,9 @@ func TestCompleteEndpointProfile(t *testing.T) {
 	t.Run("never fills CLAUDE_CODE_SUBAGENT_MODEL", func(t *testing.T) {
 		got := CompleteEndpointProfile(endpointProfile(nil))
 
-		// The host key overrides the per-spawn model param and the sub-agent's own frontmatter, so
-		// deriving it would collapse every deliberate cheap-tier spawn onto the main model.
+		// The host key sets the model of every spawn that names none, so deriving it would move all of
+		// them onto a model the operator never chose. A spawn that names its own model keeps it; only
+		// CLAUDE_CODE_SUBAGENT_MODEL_FORCE overrides that.
 		if v, ok := got["CLAUDE_CODE_SUBAGENT_MODEL"]; ok {
 			t.Errorf("CLAUDE_CODE_SUBAGENT_MODEL is in the inventory for hygiene parity but is deliberately excluded from derivation; got %q", v)
 		}

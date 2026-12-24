@@ -689,3 +689,521 @@ body.app{
   .app .ghost{ margin-inline-start:0; }
   .app .view-title{ font-size:28px; }
 }
+
+/* ============================================================================
+   DECISIONS PAGE · "Halt Meters" (issue #822, approved in iteration 2)
+   Everything from here to the end of this block is new for the Decisions
+   tab: the nav count, the sign wall with its halt meters, the counter dialog
+   and the page's states. Tokens only (variables.css), no raw hex.
+   ========================================================================== */
+
+/* nav pending count. Sits inside the active (cyan) tab, so it inverts to ink. */
+.app .nav a .nav-count{
+  display:inline-flex; align-items:center; gap:4px; margin-inline-start:6px;
+  font-family:var(--font-mono); font-size:11px; font-weight:700; letter-spacing:0;
+  padding:1px 7px; border-radius:999px;
+  background:var(--ink); color:var(--text); border:1px solid var(--ink);
+}
+.app .nav a .nav-count b{ color:var(--signage-amber); font-weight:700; }
+.app .nav a .nav-count.unknown{ color:var(--signage-amber); border-color:var(--signage-amber); }
+.app .nav a:not([aria-current]) .nav-count{ background:var(--panel-2); border-color:var(--line); }
+
+.app .d-skip{
+  position:absolute; left:var(--space-4); top:-80px; z-index:100;
+  padding:8px 12px; border:1px solid var(--focus); border-radius:var(--r-sm);
+  background:var(--panel); color:var(--text);
+}
+.app .d-skip:focus{ top:var(--space-3); }
+
+#view-decisions code, .d-counter code{ font-family:var(--font-mono); font-size:.92em; color:var(--neon-cyan); }
+
+/* The amber pulse lives only here, on the nav badge, as the console's existing gate convention. */
+.app .nav a .nav-count b{ animation:d-navPulse 1.8s ease-in-out infinite; }
+@keyframes d-navPulse{
+  0%,100%{ text-shadow:none; }
+  50%{     text-shadow:0 0 8px var(--signage-amber), 0 0 2px var(--signage-amber); }
+}
+
+/* ============================ HEAD · TALLY · FILTERS ============================ */
+.app .d-tally{
+  display:flex; flex-wrap:wrap; gap:var(--space-2) var(--space-4); margin-top:var(--space-4);
+  font-family:var(--font-mono); font-size:var(--t-xs); color:var(--muted);
+}
+.app .d-tally > span + span::before{ content:"·"; margin-inline-end:var(--space-4); color:var(--muted); }
+.app .d-tally b{ color:var(--text); font-weight:700; }
+.app .d-tally .d-tally-halt b{ color:var(--meter-halt); }
+.app .d-tally-b{
+  padding:0; border:0; background:none; color:inherit; font:inherit; cursor:pointer;
+  border-bottom:1px dotted var(--line); transition:border-color .15s, color .15s;
+}
+.app .d-tally-b:hover{ color:var(--text); border-bottom-color:var(--neon-cyan); }
+.app .d-tally-b:focus-visible{ outline:2px solid var(--focus); outline-offset:3px; border-radius:2px; }
+
+.app .d-filters{ margin-bottom:var(--space-4); }
+.app .d-seg{ display:inline-flex; gap:var(--space-1); flex-wrap:wrap; }
+.app .d-seg button{
+  font-family:var(--font-display); text-transform:uppercase; letter-spacing:.04em;
+  font-size:12px; font-weight:600; color:var(--muted);
+  border:1px solid var(--line); border-radius:var(--r-xs); padding:7px 11px; background:var(--panel);
+  transition:.15s;
+}
+.app .d-seg button:hover{ color:var(--text); border-color:var(--neon-violet); }
+.app .d-seg button[aria-pressed="true"]{ color:var(--ink); background:var(--neon-violet); border-color:var(--neon-violet); }
+.app .d-n{ font-family:var(--font-mono); font-weight:700; letter-spacing:0; margin-inline-start:7px; }
+.app .d-toggle{
+  font-family:var(--font-display); text-transform:uppercase; letter-spacing:.04em;
+  font-size:12px; font-weight:600; color:var(--muted);
+  border:1px solid var(--line); border-radius:var(--r-xs); padding:7px 11px; background:var(--panel);
+  transition:.15s;
+}
+.app .d-toggle:hover{ color:var(--text); border-color:var(--neon-cyan); }
+.app .d-toggle[aria-pressed="true"]{ color:var(--ink); background:var(--neon-cyan); border-color:var(--neon-cyan); }
+/* Amber stays reserved for "halted", so only the halted filter lights amber. */
+.app .d-toggle-halt:hover{ border-color:var(--meter-halt); }
+.app .d-toggle-halt[aria-pressed="true"]{
+  background:var(--meter-halt); border-color:var(--meter-halt);
+  box-shadow:0 0 12px color-mix(in srgb, var(--meter-halt) 45%, transparent);
+}
+.app .d-fgroup{ display:inline-flex; align-items:center; flex-wrap:wrap; gap:var(--space-1); }
+.app .d-fl{ margin-inline-end:var(--space-2); font-family:var(--font-mono); font-size:12px; color:var(--muted); }
+.app .d-clear{ margin-inline-start:auto; }
+.app .d-clear[hidden]{ display:none; }
+
+.app .d-legend{
+  display:inline-flex; flex-wrap:wrap; align-items:center; gap:var(--space-2) var(--space-5);
+  margin:0 0 var(--space-2); padding:6px 14px;
+  border:1px solid var(--line-soft); border-radius:var(--r-sm); background:color-mix(in srgb, var(--panel) 70%, transparent);
+  font-family:var(--font-mono); font-size:12px; color:var(--muted);
+}
+.app .d-legend-k{ color:var(--text); }
+.app .d-key{ display:inline-flex; align-items:center; gap:var(--space-3); }
+.app .d-sw{
+  display:inline-block; width:24px; height:5px; border-radius:1px;
+  background:linear-gradient(90deg, var(--lit) 0 62%, var(--meter-track) 62% 100%);
+  box-shadow:0 0 8px color-mix(in srgb, var(--lit) 55%, transparent);
+}
+.app .d-sw.d-m-done{ background:var(--lit); }
+.app .d-sw.d-m-pending{
+  background:repeating-linear-gradient(90deg, color-mix(in srgb, var(--tel-ok) 60%, transparent) 0 6px, transparent 6px 9px);
+  box-shadow:none;
+}
+
+/* ============================ THE WALL ============================ */
+.app .d-bands > .empty{ margin:var(--space-6) 0 var(--space-8); }
+.app .d-band{ margin-top:var(--space-8); }
+.app .d-band-h{
+  display:flex; align-items:center; flex-wrap:wrap; gap:var(--space-2) var(--space-4);
+  padding-bottom:var(--space-4); border-bottom:1px solid var(--line-soft);
+  font-family:var(--font-display); font-size:13px; font-weight:700; letter-spacing:.14em;
+  text-transform:uppercase; color:var(--lit);
+}
+.app .d-band-h .d-sw{ background:var(--lit); }
+.app .d-m-pending > .d-band-h .d-sw{
+  background:repeating-linear-gradient(90deg, color-mix(in srgb, var(--tel-ok) 60%, transparent) 0 6px, transparent 6px 9px);
+  box-shadow:none;
+}
+.app .d-band-n{
+  padding:1px 8px; border:1px solid color-mix(in srgb, var(--lit) 45%, var(--line)); border-radius:var(--r-xs);
+  background:color-mix(in srgb, var(--lit) 12%, transparent);
+  font-family:var(--font-mono); font-size:12px; letter-spacing:0; color:var(--text);
+}
+.app .d-band-why{
+  font-family:var(--font-body); font-size:13px; font-weight:400; letter-spacing:0;
+  text-transform:none; color:var(--muted);
+}
+
+/* Each work item is a stall: its address plate, then its signs. Subgrid lines up every plate in a
+   row and every sign in a row. */
+.app .d-wall{
+  display:grid; column-gap:var(--space-6); row-gap:0;
+  grid-template-columns:repeat(auto-fill, minmax(min(280px, 100%), 1fr));
+  margin-top:var(--space-6);
+}
+.app .d-none-act{ margin-top:var(--space-5); }
+.app .d-stall{ display:grid; grid-template-rows:auto 1fr; min-width:0; margin-bottom:var(--space-8); }
+@supports (grid-template-rows:subgrid){
+  .app .d-stall{ grid-row:span 2; grid-template-rows:subgrid; row-gap:0; }
+}
+
+.app .d-plate{
+  align-self:end; display:flex; flex-direction:column; gap:var(--space-2); min-width:0;
+  margin:0 0 var(--space-4); font-size:13px; font-weight:400;
+}
+.app .d-plate-r{ display:flex; align-items:center; gap:var(--space-2); min-width:0; white-space:nowrap; }
+.app .d-plate-t{
+  flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis;
+  font-family:var(--font-body); font-size:var(--t-xs); color:var(--muted);
+}
+.app .d-loc{
+  flex:none; display:inline-flex; align-items:center; line-height:1.3; padding:2px 7px;
+  font-family:var(--font-mono); font-size:12px; font-weight:700; letter-spacing:0; text-transform:none;
+  color:var(--text); background:var(--panel);
+  border:1px solid var(--line); border-radius:var(--r-xs);
+}
+.app a.d-loc:hover{ text-decoration:none; border-color:var(--neon-cyan); }
+.app .d-loc-pr{ color:var(--neon-cyan); border-color:color-mix(in srgb, var(--neon-cyan) 45%, var(--line)); }
+.app .d-loc-branch{
+  flex:0 1 auto; display:block; min-width:0; overflow:hidden; text-overflow:ellipsis;
+  color:var(--neon-cyan); font-weight:400;
+}
+.app .d-loc-nopr, .app .d-loc-none{
+  font-family:var(--font-display); font-size:11px; font-weight:600; letter-spacing:.1em; text-transform:uppercase;
+  color:var(--muted); background:transparent; border-style:dashed;
+}
+
+.app .d-signs{ display:flex; flex-direction:column; gap:var(--space-5); margin:0; padding:0; list-style:none; }
+.app .d-signs > li{ flex:1 1 auto; display:flex; min-width:0; }
+
+/* ============================ DECISION SIGN ============================ */
+.app .d-sign{
+  --lit:var(--meter-track);
+  flex:1 1 auto; height:auto; min-width:0;
+  background:var(--sign); color:var(--text); text-decoration:none;
+  transition:border-color .15s, transform .15s;
+}
+/* The sign's full-width light-bar (.sign::before) becomes the meter's unlit track. */
+.app .d-sign::before{ background:var(--meter-track); box-shadow:none; }
+.app .d-sign::after{
+  background:linear-gradient(180deg, color-mix(in srgb, var(--lit) 10%, transparent), transparent 40%);
+}
+.app a.d-sign:hover{
+  text-decoration:none; transform:translateY(-2px);
+  border-color:color-mix(in srgb, var(--lit) 55%, var(--line));
+}
+.app a.d-sign:focus-visible{ outline:2px solid var(--focus); outline-offset:3px; border-radius:var(--r); }
+.app .d-sign.d-current{ border-color:var(--lit); }
+
+.app .d-m-halt{     --lit:var(--meter-halt); }
+.app .d-m-scan{     --lit:var(--meter-scan); }
+.app .d-m-rephrase{ --lit:var(--meter-rephrase); }
+.app .d-m-done,
+.app .d-m-pending{  --lit:var(--tel-ok); }
+.app .d-m-fail{     --lit:var(--fail); }
+.app .d-m-quiet{    --lit:var(--meter-track); }
+
+/* THE SIGNATURE: the halt meter (lit fill over the track). */
+.app .d-meter{ position:absolute; inset:0 0 auto 0; height:5px; z-index:1; pointer-events:none; }
+.app .d-meter > i{
+  display:block; height:100%; width:calc(var(--fill, 0) * 100%);
+  background:var(--lit); box-shadow:0 0 16px var(--lit), 0 0 32px var(--lit);
+  transform-origin:left center;
+  transition:width .5s ease-out, background-color .3s, box-shadow .3s;
+}
+/* Answered but not confirmed: full length, dashed and unlit. It lights only on a commit or mail id. */
+.app .d-m-pending .d-meter > i{
+  background:repeating-linear-gradient(90deg, color-mix(in srgb, var(--tel-ok) 60%, transparent) 0 10px, transparent 10px 15px);
+  box-shadow:none;
+}
+/* Supervisor down: the reading is unknown, not zero. Hatched, unlit, amber-outlined (--tel-unknown). */
+.app .d-frozen .d-meter > i{
+  background:repeating-linear-gradient(-45deg, color-mix(in srgb, var(--lit) 60%, transparent) 0 2px, transparent 2px 5px);
+  box-shadow:inset 0 0 0 1px var(--tel-unknown);
+}
+.app .d-frozen::after{ background:none; }
+.app .d-m-quiet .d-meter > i{ box-shadow:none; }
+
+@keyframes d-sweep{ from{ transform:scaleX(0); } to{ transform:scaleX(1); } }
+.app .d-sweeping .d-meter > i{
+  animation:d-sweep .36s cubic-bezier(.2,.8,.2,1) both;
+  animation-delay:calc(var(--i, 0) * 28ms);
+}
+@media (prefers-reduced-motion: reduce){
+  .app .d-sweeping .d-meter > i{ animation:none; }
+  .app .d-meter > i{ transition:none; }
+}
+
+.app .badge.d-kind{ color:var(--text); }
+.app .d-det{ font-family:var(--font-mono); font-weight:400; letter-spacing:0; text-transform:none; color:var(--muted); }
+.app .d-id{ margin-inline-start:auto; font-family:var(--font-mono); font-size:12px; color:var(--muted); }
+
+.app .d-q{
+  display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; line-clamp:2; overflow:hidden;
+}
+.app .d-by{ display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-1) var(--space-3); font-size:13px; }
+.app .d-by .online{ font-family:var(--font-mono); font-size:13px; }
+.app .d-live-l{ color:var(--muted); }
+
+.app .d-mlabel{
+  margin-top:auto; padding-top:var(--space-4); border-top:1px solid var(--line-soft);
+  justify-content:space-between; align-items:center;
+}
+.app .d-mtext{ color:var(--lit); font-weight:700; }
+.app .d-m-quiet .d-mtext{ color:var(--muted); }
+.app .d-frozen .d-mtext{ color:var(--tel-unknown-text); font-weight:400; font-style:italic; }
+.app .d-go{
+  font-family:var(--font-display); text-transform:uppercase; letter-spacing:.06em;
+  font-size:12px; font-weight:600; color:var(--muted); transition:color .15s;
+}
+.app a.d-sign:hover .d-go, .app a.d-sign:focus-visible .d-go{ color:var(--neon-cyan); }
+
+/* decided signs: the answer and its outcome stamp */
+.app .d-ans{ display:flex; flex-direction:column; gap:2px; font-size:14px; line-height:1.4; color:var(--text); }
+.app .d-ans-k{
+  font-family:var(--font-display); font-size:11px; font-weight:600; letter-spacing:.1em;
+  text-transform:uppercase; color:var(--muted);
+}
+.app .d-ans-to{ font-family:var(--font-mono); font-size:12px; color:var(--muted); overflow-wrap:anywhere; }
+.app .d-stamp{
+  align-self:flex-start; display:inline-flex; align-items:baseline; flex-wrap:wrap; gap:var(--space-3);
+  padding:5px 10px; border:1px solid var(--tel-ok); border-radius:var(--r-xs);
+  font-family:var(--font-display); font-size:12px; font-weight:700; letter-spacing:.12em;
+  text-transform:uppercase; color:var(--tel-ok);
+  box-shadow:inset 0 0 0 2px var(--sign), inset 0 0 0 3px color-mix(in srgb, var(--tel-ok) 40%, transparent);
+}
+.app .d-stamp-ref{ font-family:var(--font-mono); font-weight:400; letter-spacing:0; text-transform:none; }
+.app .d-stamp.d-pending{ color:var(--tel-pending-text); border-color:var(--muted); border-style:dashed; box-shadow:none; }
+.app .d-stamp-note{ font-family:var(--font-mono); font-size:12px; color:var(--muted); }
+.app .d-sign .d-stamp-note{ margin-top:calc(var(--space-2) * -1); }
+
+.app .d-note{
+  display:flex; align-items:center; flex-wrap:wrap; gap:var(--space-4);
+  margin:0 0 var(--space-6); font-family:var(--font-mono); font-size:var(--t-xs); color:var(--muted);
+}
+.app .d-note[hidden]{ display:none; }
+.app .d-parity{
+  padding-top:var(--space-5); border-top:1px solid var(--line-soft);
+  color:var(--muted); font-size:14px; max-width:80ch;
+}
+
+/* ============================ COUNTER DIALOG ============================ */
+/* Not dialog.confirm: its danger border means "destructive", and answering is not.
+   780px fits an agent's 87-column mail lines in the context box without wrapping them a second time. */
+.app dialog.d-counter{
+  padding:0; border:1px solid var(--line); border-radius:var(--r);
+  background:var(--sign); color:var(--text);
+  width:min(780px, calc(100vw - 16px)); max-width:none;
+  max-height:calc(100vh - 24px); max-height:calc(100dvh - 24px);
+  overflow:hidden; isolation:isolate; box-shadow:var(--shadow-pop);
+}
+.app dialog.d-counter[open]{ display:flex; flex-direction:column; }
+.app dialog.d-counter::backdrop{ background:color-mix(in srgb, var(--ink) 74%, transparent); backdrop-filter:blur(3px); }
+.app dialog.d-counter::before{ content:""; position:absolute; inset:0 0 auto 0; height:5px; background:var(--meter-track); }
+.app dialog.d-counter::after{
+  content:""; position:absolute; inset:0; z-index:-1; pointer-events:none;
+  background:linear-gradient(180deg, color-mix(in srgb, var(--lit) 12%, transparent), transparent 200px);
+}
+.app dialog.d-counter > .d-meter{ z-index:2; }
+
+.app .d-cf{ display:flex; flex-direction:column; flex:1 1 auto; min-height:0; }
+.app .d-dh{
+  position:relative; display:flex; flex-direction:column; gap:var(--space-3);
+  padding:var(--space-8) var(--space-7) var(--space-5); border-bottom:1px solid var(--line);
+}
+.app .d-dh .badges{ padding-inline-end:44px; }
+.app .d-x{
+  position:absolute; top:var(--space-6); right:var(--space-6);
+  width:34px; height:34px; display:grid; place-items:center;
+  border:1px solid var(--line); border-radius:var(--r-xs); background:var(--panel-2); color:var(--muted);
+}
+.app .d-x:hover{ color:var(--text); border-color:var(--neon-cyan); }
+/* Focus lands on these headings only so a screen reader starts in the right place; they are not controls. */
+.app .d-dt:focus, .app .d-h3[tabindex]:focus{ outline:none; }
+.app .d-dt{
+  font-family:var(--font-display); font-weight:700; text-transform:uppercase; letter-spacing:.02em;
+  font-size:var(--t-md); line-height:1.15;
+}
+.app .d-dmeta{ display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-2) var(--space-5); }
+.app .d-dmeta p{ margin:0; }
+.app .d-dmeter{ font-family:var(--font-mono); font-size:var(--t-xs); color:var(--muted); }
+.app .d-dmeter .d-mtext{ margin-inline-end:var(--space-3); }
+.app .d-sentline{
+  display:flex; align-items:center; gap:7px;
+  font-family:var(--font-display); text-transform:uppercase; letter-spacing:.03em;
+  font-size:12px; font-weight:600; color:var(--tel-ok);
+}
+.app .d-sentline::before{ content:"✓"; font-size:13px; }
+.app .d-sentline.d-queued{ color:var(--tel-unknown); }
+.app .d-sentline.d-queued::before{ content:"…"; }
+
+.app .d-db{
+  display:flex; flex-direction:column; gap:var(--space-6); flex:1 1 auto; min-height:0;
+  overflow:auto; overscroll-behavior:contain; padding:var(--space-6) var(--space-7);
+}
+.app .d-db .d-plate{ align-self:stretch; margin:0; }
+.app .d-dq{ font-size:var(--t-md); line-height:1.4; color:var(--text); }
+.app .d-prov{ font-family:var(--font-mono); font-size:12px; line-height:1.6; color:var(--muted); overflow-wrap:anywhere; }
+.app .d-prov b{ color:var(--text); font-weight:400; }
+.app .d-h3{
+  margin:0 0 var(--space-3); padding:0;
+  font-family:var(--font-display); text-transform:uppercase; letter-spacing:.08em;
+  font-size:12px; font-weight:600; color:var(--muted);
+}
+
+.app .d-fold{ border:1px solid var(--line); border-radius:var(--r-sm); background:var(--panel-2); }
+.app .d-fold > summary{
+  display:flex; align-items:center; gap:var(--space-3); flex-wrap:wrap;
+  padding:var(--space-4) var(--space-5); cursor:pointer; list-style:none;
+  font-family:var(--font-display); text-transform:uppercase; letter-spacing:.06em;
+  font-size:12px; font-weight:600; color:var(--muted);
+}
+.app .d-fold > summary::-webkit-details-marker{ display:none; }
+.app .d-fold > summary::before{ content:"▸"; transition:transform .15s; }
+.app .d-fold[open] > summary::before{ transform:rotate(90deg); }
+.app .d-fold > summary:hover{ color:var(--text); }
+.app .d-src{ font-family:var(--font-mono); font-weight:400; letter-spacing:0; text-transform:none; color:var(--neon-cyan); overflow-wrap:anywhere; }
+.app .d-fold pre{
+  margin:0; padding:0 var(--space-5) var(--space-5); max-height:220px; overflow:auto;
+  font-family:var(--font-mono); font-size:var(--t-xs); line-height:1.55; color:var(--text);
+  white-space:pre-wrap; overflow-wrap:anywhere;
+}
+.app .d-hist{ display:flex; flex-direction:column; gap:var(--space-4); margin:0; padding:0 var(--space-5) var(--space-5); list-style:none; }
+.app .d-hist li{ font-size:13px; line-height:1.45; }
+.app .d-hist .d-h-who{ font-family:var(--font-mono); font-size:12px; color:var(--neon-cyan); margin-inline-end:var(--space-3); }
+.app .d-hist .d-h-at{ font-family:var(--font-mono); font-size:12px; color:var(--muted); }
+.app .d-hist p{ margin-top:2px; }
+
+.app .d-answer{ display:flex; flex-direction:column; gap:var(--space-5); }
+.app .d-answer[hidden], .app .d-reph[hidden]{ display:none; }
+.app .d-opts{ border:0; margin:0; padding:0; min-width:0; }
+.app .d-opt-grid{ display:grid; gap:var(--space-4); grid-template-columns:repeat(auto-fit, minmax(min(170px, 100%), 1fr)); }
+.app .d-opt{
+  --lit:var(--meter-track);
+  position:relative; overflow:hidden; display:flex; flex-direction:column; gap:var(--space-2);
+  padding:var(--space-6) var(--space-5) var(--space-5);
+  background:var(--panel-2); border:1px solid var(--line); border-radius:var(--r-sm);
+  cursor:pointer; transition:border-color .15s, box-shadow .15s;
+}
+.app .d-opt::before{ content:""; position:absolute; inset:0 0 auto 0; height:3px; background:var(--lit); transition:box-shadow .15s; }
+.app .d-opt:hover{ border-color:color-mix(in srgb, var(--tel-ok) 50%, var(--line)); }
+.app .d-opt:has(input:checked){
+  --lit:var(--tel-ok); border-color:var(--tel-ok);
+  box-shadow:0 0 16px color-mix(in srgb, var(--tel-ok) 22%, transparent);
+}
+.app .d-opt:has(input:checked)::before{ box-shadow:0 0 10px var(--tel-ok), 0 0 20px var(--tel-ok); }
+.app .d-opt:has(input:focus-visible){ outline:2px solid var(--focus); outline-offset:2px; }
+.app .d-opt input{ position:absolute; top:0; left:0; width:1px; height:1px; margin:0; opacity:0; }
+.app .d-opt-k{ font-family:var(--font-mono); font-size:12px; color:var(--muted); }
+.app .d-opt:has(input:checked) .d-opt-k{ color:var(--tel-ok); }
+.app .d-opt:has(input:checked) .d-opt-k::after{ content:" · chosen"; }
+.app .d-opt-l{
+  font-family:var(--font-display); font-weight:700; font-size:var(--t-sm); line-height:1.2;
+  text-transform:uppercase; letter-spacing:.03em; color:var(--text);
+}
+.app .d-opt-i{ font-size:13px; line-height:1.45; color:var(--muted); }
+.app .d-opt:has(input:disabled){ cursor:default; }
+.app .d-opt:has(input:disabled:not(:checked)){ opacity:.45; }
+
+.app .d-db .formrow{ margin:0; }
+.app .d-db textarea.w{ min-height:84px; background:var(--ink); }
+.app .d-db .validation{ margin-top:0; }
+
+.app .d-dest{
+  display:flex; align-items:baseline; gap:var(--space-4);
+  padding:var(--space-4) var(--space-5); border:1px solid var(--line); border-left:3px solid var(--neon-cyan);
+  border-radius:var(--r-sm); background:var(--panel-2); font-size:14px; line-height:1.5;
+}
+.app .d-dest-k{
+  flex:none; font-family:var(--font-display); font-size:11px; font-weight:700;
+  letter-spacing:.1em; text-transform:uppercase; color:var(--neon-cyan);
+}
+.app .d-dest.d-queued{ border-left-color:var(--tel-unknown); }
+.app .d-dest.d-queued .d-dest-k{ color:var(--tel-unknown); }
+.app .d-dest.d-to-sup{ border-left-color:var(--meter-rephrase); }
+.app .d-dest.d-to-sup .d-dest-k{ color:var(--meter-rephrase); }
+
+/* The lifecycle is the meter again, cut into segments: lit = confirmed, dashed = pending,
+   track = not yet, hatched amber = unknown. */
+.app .d-steps{ display:grid; gap:var(--space-3) var(--space-2); grid-template-columns:repeat(auto-fit, minmax(96px, 1fr)); margin:0; padding:0; list-style:none; }
+.app .d-step{ display:flex; flex-direction:column; gap:var(--space-1); min-width:0; }
+.app .d-step::before{ content:""; height:4px; border-radius:2px; margin-bottom:var(--space-2); background:var(--meter-track); }
+.app .d-step.d-s-done::before{ background:var(--tel-ok); box-shadow:0 0 10px var(--tel-ok); }
+.app .d-step.d-s-pending::before{
+  background:repeating-linear-gradient(90deg, color-mix(in srgb, var(--tel-ok) 60%, transparent) 0 8px, transparent 8px 12px);
+}
+.app .d-step.d-s-unknown::before{
+  background:repeating-linear-gradient(-45deg, color-mix(in srgb, var(--tel-unknown) 60%, transparent) 0 2px, transparent 2px 5px);
+  box-shadow:inset 0 0 0 1px var(--tel-unknown);
+}
+.app .d-step.d-s-skip::before{ background:var(--line-soft); }
+.app .d-step-l{
+  font-family:var(--font-display); font-size:12px; font-weight:600; letter-spacing:.05em;
+  text-transform:uppercase; color:var(--muted);
+}
+.app .d-s-done .d-step-l, .app .d-s-pending .d-step-l{ color:var(--text); }
+.app .d-s-skip .d-step-l{ text-decoration:line-through; }
+.app .d-step-m{ font-family:var(--font-mono); font-size:11px; line-height:1.4; color:var(--muted); overflow-wrap:anywhere; }
+.app .d-s-done .d-step-m{ color:var(--neon-cyan); }
+.app .d-s-pending .d-step-m{ color:var(--tel-pending-text); font-style:italic; }
+.app .d-s-unknown .d-step-m{ color:var(--tel-unknown-text); font-style:italic; }
+
+.app .d-rq{
+  display:flex; flex-direction:column; gap:var(--space-3); padding:var(--space-5);
+  border:1px solid var(--line); border-left:3px solid var(--meter-rephrase); border-radius:var(--r-sm);
+  background:var(--panel-2); font-size:14px; line-height:1.45;
+}
+.app .d-rq:focus{ outline:none; }
+.app .d-rq:focus-visible{ outline:2px solid var(--focus); outline-offset:2px; }
+.app .d-rq-h{
+  font-family:var(--font-display); font-size:12px; font-weight:700; letter-spacing:.06em;
+  text-transform:uppercase; color:var(--meter-rephrase);
+}
+.app .d-rq-k{ display:block; margin-bottom:2px; font-family:var(--font-mono); font-size:11px; color:var(--muted); }
+.app .d-rq-s{ color:var(--muted); font-size:13px; }
+.app .d-reph{
+  display:flex; flex-direction:column; gap:var(--space-5); padding:var(--space-5);
+  border:1px solid color-mix(in srgb, var(--meter-rephrase) 55%, var(--line)); border-radius:var(--r-sm);
+  background:color-mix(in srgb, var(--meter-rephrase) 6%, var(--panel-2));
+}
+.app .d-reph-lede{ color:var(--muted); font-size:14px; line-height:1.5; }
+
+.app .d-answered{
+  display:flex; flex-direction:column; gap:var(--space-2); padding:var(--space-5);
+  border:1px solid color-mix(in srgb, var(--tel-ok) 45%, var(--line)); border-radius:var(--r-sm);
+  background:var(--panel-2);
+}
+.app .d-answered-t{ font-size:var(--t-md); line-height:1.35; }
+.app .d-ro{ color:var(--muted); font-size:13px; }
+
+.app .d-df{
+  display:flex; align-items:center; flex-wrap:wrap; gap:var(--space-4);
+  padding:var(--space-5) var(--space-7); border-top:1px solid var(--line);
+  background:color-mix(in srgb, var(--panel-2) 60%, transparent);
+}
+.app .d-df .d-grow{ flex:1 1 auto; }
+.app .d-df .btn{ padding:10px 16px; }
+/* Hosted in the dialog (see screens/decide.html), the toast docks as a status strip under the footer. */
+.app dialog.d-counter > .toast{
+  position:static; transform:none; flex:none; max-width:none; margin:0;
+  border-width:1px 0 0; border-radius:0; box-shadow:none; background:var(--panel-2);
+  padding:var(--space-4) var(--space-7);
+}
+
+/* ============================ STATES (S6 · S7) ============================ */
+.app .d-wall-quiet{
+  display:grid; gap:var(--space-6); margin-top:var(--space-6);
+  grid-template-columns:repeat(auto-fill, minmax(min(280px, 100%), 1fr));
+}
+.app .d-socket{ position:relative; min-height:230px; border:1px dashed var(--line-soft); border-radius:var(--r); }
+.app .d-socket::before{
+  content:""; position:absolute; inset:0 0 auto 0; height:5px;
+  border-radius:var(--r) var(--r) 0 0; background:var(--line-soft);
+}
+.app .d-quiet{ border-style:dashed; }
+.app .d-quiet::after{ display:none; }
+.app .d-quiet .acts .btn, .app .d-failsign .acts .btn{ text-decoration:none; }
+.app .d-failsign{ border-color:color-mix(in srgb, var(--fail) 55%, var(--line)); }
+.app .d-failsign .input code{ color:var(--text); }
+
+.app .d-stage-status{ font-family:var(--font-mono); font-size:var(--t-xs); color:var(--muted); margin-bottom:var(--space-3); }
+.app .d-sk-foot{ margin-top:auto; }
+.app .d-sk-plate{ height:16px; width:72%; margin-bottom:var(--space-4); align-self:end; }
+.app .d-banner .tel-line-what{ font-size:15px; }
+.app .d-banner .acts{ margin-top:var(--space-4); padding-top:0; }
+
+/* ============================ RESPONSIVE ============================ */
+@media (max-width:640px){
+  .app .d-socket{ display:none; }
+  .app .d-band-why{ flex-basis:100%; }
+  .app .d-clear{ margin-inline-start:0; }
+  /* With Source and Location the bar is ~190px tall at phone width; pinned, it would hide the wall. */
+  .app .d-filters{ position:static; }
+  .app .d-legend{ font-size:11px; }
+  .app .d-dh{ padding:var(--space-7) var(--space-5) var(--space-4); }
+  .app .d-x{ top:var(--space-5); right:var(--space-4); }
+  .app .d-db{ padding:var(--space-5); }
+  .app .d-df{ padding:var(--space-4) var(--space-5); }
+  .app .d-df .d-grow{ display:none; }
+  .app .d-df .btn{ flex:1 1 auto; }
+  .app .d-dest{ flex-direction:column; gap:var(--space-1); }
+  .app .d-dq{ font-size:18px; }
+}
