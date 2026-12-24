@@ -116,6 +116,14 @@ func runDoneCore(ctx context.Context, cwd string, phaseComplete bool, gate strin
 		return fmt.Errorf("initializing issue store: %w", err)
 	}
 
+	// Refused before the step lookup, so no path of af done closes the step, writes
+	// last_closed_step or finishes the run for a gate that is a decision record.
+	if phaseComplete && gate != "" {
+		if err := refuseDecisionRecordID(ctx, store, gate); err != nil {
+			return fmt.Errorf("gate %s: %w", gate, err)
+		}
+	}
+
 	// 2. Find current step
 	// Ready steps from the store are the work queue — the actual recovery mechanism, not checkpoint data.
 	result, err := store.Ready(ctx, issuestore.Filter{MoleculeID: instanceID})
@@ -174,6 +182,8 @@ func runDoneCore(ctx context.Context, cwd string, phaseComplete bool, gate strin
 	if err := store.Close(ctx, step.ID, ""); err != nil {
 		return fmt.Errorf("closing step %s: %w", step.ID, err)
 	}
+	// The sub-agent route keys on this label, so a closed step must stop routing before the next prime.
+	writeStepLabel(cwd, "")
 	fmt.Printf("✓ Step closed: %s\n", step.Title)
 
 	// 3a. Record close timestamp for velocity tracking
@@ -1407,6 +1417,7 @@ func cleanupRuntimeArtifacts(cwd string) {
 	os.Remove(filepath.Join(cwd, ".runtime", "dispatched"))
 	os.Remove(filepath.Join(cwd, ".runtime", "last_closed_step"))
 	os.Remove(filepath.Join(cwd, ".runtime", "step_primed"))
+	os.Remove(stepLabelPath(cwd))
 	os.Remove(filepath.Join(cwd, ".runtime", "done_velocity"))
 	os.Remove(filepath.Join(cwd, ".runtime", "tokenomics_advisories.json"))
 	os.Remove(integrationPinPath(cwd))
@@ -1425,6 +1436,7 @@ func cleanupRuntimeArtifacts(cwd string) {
 	// A formula that completes must not carry a leaked sequential.slot into the next one; clear the
 	// whole sub-agent reservation ledger, not just the eight named files above (#669 F5).
 	clearDispatchReservations(cwd)
+	clearSubagentRouteBreadcrumbs(cwd)
 }
 
 // readWorktreeID reads the worktree ID from .runtime/worktree_id.

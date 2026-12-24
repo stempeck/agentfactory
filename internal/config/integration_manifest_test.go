@@ -219,6 +219,18 @@ func TestLoadIntegrationManifest_Refusals(t *testing.T) {
 		{name: "env_CLAUDE_CODE_SUBAGENT_MODEL_derived_redirect",
 			manifest: imHeader + imService + imEnv(`CLAUDE_CODE_SUBAGENT_MODEL = "x"`),
 			want:     []string{"af-integration.toml: [env]", "CLAUDE_CODE_SUBAGENT_MODEL belongs to models.json profiles"}},
+		{name: "env_CLAUDE_CODE_SUBAGENT_MODEL_FORCE_derived_redirect",
+			manifest: imHeader + imService + imEnv(`CLAUDE_CODE_SUBAGENT_MODEL_FORCE = "x"`),
+			want:     []string{"af-integration.toml: [env]", "CLAUDE_CODE_SUBAGENT_MODEL_FORCE belongs to models.json profiles"}},
+		{name: "env_CLAUDE_CODE_COORDINATOR_FORCE_WORKER_INHERIT_MODEL_derived_redirect",
+			manifest: imHeader + imService + imEnv(`CLAUDE_CODE_COORDINATOR_FORCE_WORKER_INHERIT_MODEL = "x"`),
+			want:     []string{"af-integration.toml: [env]", "CLAUDE_CODE_COORDINATOR_FORCE_WORKER_INHERIT_MODEL belongs to models.json profiles"}},
+		{name: "env_CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL_derived_redirect",
+			manifest: imHeader + imService + imEnv(`CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL = "x"`),
+			want:     []string{"af-integration.toml: [env]", "CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL belongs to models.json profiles"}},
+		{name: "env_CLAUDE_CODE_NO_MODEL_FALLBACK_derived_redirect",
+			manifest: imHeader + imService + imEnv(`CLAUDE_CODE_NO_MODEL_FALLBACK = "x"`),
+			want:     []string{"af-integration.toml: [env]", "CLAUDE_CODE_NO_MODEL_FALLBACK belongs to models.json profiles"}},
 		{name: "env_telemetry_key",
 			manifest: imHeader + imService + imEnv(`OTEL_EXPORTER_OTLP_ENDPOINT = "http://x"`),
 			want:     []string{"af-integration.toml: [env]", "OTEL_EXPORTER_OTLP_ENDPOINT"}},
@@ -443,7 +455,8 @@ func TestLoadIntegrationManifest_AcceptsDesignSample(t *testing.T) {
 // redirect-family model key).
 func TestShellCriticalAndRedirectFamilyAreConfigOwned(t *testing.T) {
 	wantShell := []string{"PATH", "HOME", "SHELL", "IFS", "LD_LIBRARY_PATH", "LD_PRELOAD", "LD_AUDIT"}
-	// session.go:82-98's exact order; the launch line emits KEY='' in this order.
+	// The launch line emits KEY='' in this order. The four sub-agent force keys are appended at the
+	// END so every earlier key keeps its byte position on the launch line.
 	wantRedirect := []string{
 		"ANTHROPIC_BASE_URL",
 		"ANTHROPIC_AUTH_TOKEN",
@@ -454,6 +467,10 @@ func TestShellCriticalAndRedirectFamilyAreConfigOwned(t *testing.T) {
 		"ANTHROPIC_DEFAULT_HAIKU_MODEL",
 		"ANTHROPIC_DEFAULT_FABLE_MODEL",
 		"CLAUDE_CODE_SUBAGENT_MODEL",
+		"CLAUDE_CODE_SUBAGENT_MODEL_FORCE",
+		"CLAUDE_CODE_COORDINATOR_FORCE_WORKER_INHERIT_MODEL",
+		"CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL",
+		"CLAUDE_CODE_NO_MODEL_FALLBACK",
 	}
 
 	t.Run("shell_critical_members", func(t *testing.T) {
@@ -468,7 +485,7 @@ func TestShellCriticalAndRedirectFamilyAreConfigOwned(t *testing.T) {
 
 	t.Run("redirect_family_order", func(t *testing.T) {
 		if !reflect.DeepEqual(RedirectFamilyEnvVars, wantRedirect) {
-			t.Errorf("config.RedirectFamilyEnvVars =\n %v\nwant (session.go:82-98 order)\n %v", RedirectFamilyEnvVars, wantRedirect)
+			t.Errorf("config.RedirectFamilyEnvVars =\n %v\nwant (launch-line clear order)\n %v", RedirectFamilyEnvVars, wantRedirect)
 		}
 	})
 

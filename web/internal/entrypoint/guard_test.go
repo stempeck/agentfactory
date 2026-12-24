@@ -58,14 +58,24 @@ func extractGuard(t *testing.T, script string) string {
 	return script[i+len(guardStart) : j]
 }
 
+// shippedLogRedirect is the guard's one redirection of the console's output. Left in place, every run
+// of the guard would truncate the host's log.
+const shippedLogRedirect = ">/tmp/webui.log"
+
 // runGuard executes the extracted guard under quickstart's own error posture (set -euo pipefail),
 // with HOME pointed at homeDir and no-op log shims, then prints a trailing sentinel that appears in
-// output ONLY if control flowed past the guard. Returns combined output and the run error.
-func runGuard(t *testing.T, guard, homeDir string) (string, error) {
+// output ONLY if control flowed past the guard. The guard's redirection is pointed at a per-test log,
+// whose path is returned with the combined output and the run error.
+func runGuard(t *testing.T, guard, homeDir string) (string, string, error) {
 	t.Helper()
 	if _, err := exec.LookPath("bash"); err != nil {
 		t.Skipf("bash not available: %v", err)
 	}
+	if n := strings.Count(guard, shippedLogRedirect); n != 1 {
+		t.Fatalf("the guard holds %d copies of %q, want exactly 1: a changed redirection would escape the test-owned log", n, shippedLogRedirect)
+	}
+	logPath := filepath.Join(t.TempDir(), "webui.log")
+	guard = strings.Replace(guard, shippedLogRedirect, ">"+strconv.Quote(logPath), 1)
 	script := "set -euo pipefail\n" +
 		"log_info() { echo \"INFO: $*\"; }\n" +
 		"log_success() { echo \"SUCCESS: $*\"; }\n" +
@@ -79,7 +89,7 @@ func runGuard(t *testing.T, guard, homeDir string) (string, error) {
 	// touches $PWD (the repo tree). The real $HOME is deliberately NOT inherited.
 	cmd.Env = []string{"HOME=" + homeDir, "AF_ROOT=" + homeDir, "PATH=" + os.Getenv("PATH")}
 	out, err := cmd.CombinedOutput()
-	return string(out), err
+	return string(out), logPath, err
 }
 
 // TestEntrypoint_WebuiAbsent_NoOp — AC #2. With no webui binary under $HOME/.local/bin, the real
@@ -96,7 +106,7 @@ func TestEntrypoint_WebuiAbsent_NoOp(t *testing.T) {
 
 	home := t.TempDir() // no $HOME/.local/bin/webui here → absent case
 
-	out, err := runGuard(t, guard, home)
+	out, _, err := runGuard(t, guard, home)
 	if err != nil {
 		t.Fatalf("guard aborted with %v; output:\n%s", err, out)
 	}
@@ -296,7 +306,7 @@ func TestEntrypoint_WebuiPresent_TakesLaunchBranch(t *testing.T) {
 	installFake(t, home, fakeWebui{publish: true, linger: "1"})
 	publishOldConsole(t, home)
 
-	out, err := runGuard(t, guard, home)
+	out, _, err := runGuard(t, guard, home)
 	if err != nil {
 		t.Fatalf("guard aborted with %v; output:\n%s", err, out)
 	}
@@ -386,7 +396,7 @@ func TestEntrypoint_GuardReportsReplacedOrDeclined(t *testing.T) {
 				publishOldConsole(t, home)
 			}
 
-			out, err := runGuard(t, guard, home)
+			out, _, err := runGuard(t, guard, home)
 			if err != nil {
 				t.Fatalf("guard aborted with %v; output:\n%s", err, out)
 			}
@@ -415,5 +425,55 @@ func TestEntrypoint_GuardReportsReplacedOrDeclined(t *testing.T) {
 	}
 	if len(skipped) > 0 {
 		t.Errorf("subtests skipped, so the guard went unexercised: %v", skipped)
+	}
+}
+
+// TestEntrypoint_GuardReportsAgentSessionDecline pins that a console refusing to start inside an agent
+// session (K19) is reported as a failed launch, not as "the old console keeps serving", and that its
+// reason reaches the log the outcome line points the operator at. The fake takes its code and line
+// from rendezvous, so the test follows the binary rather than a repeated literal.
+func TestEntrypoint_GuardReportsAgentSessionDecline(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Fatalf("bash is required to run the shipped guard: %v", err)
+	}
+	src, err := os.ReadFile(filepath.Join(repoRoot(t), "quickstart.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard := extractGuard(t, string(src))
+
+	home := execCapableTempDir(t)
+	marker := installFake(t, home, fakeWebui{
+		stderr:   rendezvous.AgentSessionDeclineLine("af-alice"),
+		exitCode: rendezvous.AgentSessionExitCode,
+	})
+
+	out, logPath, err := runGuard(t, guard, home)
+	if err != nil {
+		t.Fatalf("guard aborted with %v; output:\n%s", err, out)
+	}
+	if !strings.Contains(out, "PAST_GUARD_SENTINEL") {
+		t.Errorf("control did not flow past the guard; output:\n%s", out)
+	}
+	if !strings.Contains(out, outcomeFailed) {
+		t.Errorf("want outcome %q; output:\n%s", outcomeFailed, out)
+	}
+	if n := countOutcomes(out); n != 1 {
+		t.Errorf("want exactly one outcome line, got %d; output:\n%s", n, out)
+	}
+	for _, s := range []string{"declined", "started"} {
+		if strings.Contains(out, s) {
+			t.Errorf("output must not contain %q; output:\n%s", s, out)
+		}
+	}
+
+	waitFakeDone(t, marker)
+	logged, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("reading the test-owned log: %v", err)
+	}
+	// A literal, because an empty decline line would be contained in any log.
+	if !strings.Contains(string(logged), "inside agent session af-alice") {
+		t.Errorf("the test-owned log lacks the decline reason; log:\n%s", logged)
 	}
 }

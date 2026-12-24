@@ -757,6 +757,9 @@ func runInstallRole(cmd *cobra.Command, role string) error {
 	if err := os.MkdirAll(roleDir, 0755); err != nil {
 		return fmt.Errorf("creating role directory: %w", err)
 	}
+	if err := templates.EnsureScratchDir(role, roleDir); err != nil {
+		return err
+	}
 
 	// 4. Render CLAUDE.md from template — try agent-specific template first, fall back to type default
 	claudeMD, err := templates.RenderIdentity(templates.New(), role, entry, factoryRoot, roleDir)
@@ -1726,6 +1729,9 @@ func reprovisionAgentSettings(cwd string, out io.Writer) error {
 		agentEntry, ok := agents.Agents[name]
 		if !ok {
 			continue
+		}
+		if err := templates.EnsureScratchDir(name, agentDir); err != nil {
+			fmt.Fprintf(out, "warning: could not re-provision scratch dir for agent %s: %v\n", name, err)
 		}
 		identity, err := templates.RenderIdentity(tmpl, name, agentEntry, cwd, agentDir)
 		if err != nil {

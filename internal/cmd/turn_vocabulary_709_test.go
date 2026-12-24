@@ -115,18 +115,19 @@ func vocabularyFromSource(t *testing.T, rel, prefix string) []string {
 func TestInterventionEffectsCoverTheClosedVocabularies(t *testing.T) {
 	mechanisms := vocabularyFromSource(t, "internal/tokenomics/policy.go", "Mechanism")
 	actions := vocabularyFromSource(t, "internal/telemetry/event.go", "Action")
-	if len(mechanisms) != 6 || len(actions) != 5 {
-		t.Fatalf("vocabularies are %d mechanisms × %d actions, want 6 × 5; a new constant needs a row "+
+	if len(mechanisms) != 6 || len(actions) != 6 {
+		t.Fatalf("vocabularies are %d mechanisms × %d actions, want 6 × 6; a new constant needs a row "+
 			"in this table before it can reach the grader: %v × %v", len(mechanisms), len(actions), mechanisms, actions)
 	}
 
 	clause := map[interventionKey]string{
-		{string(tokenomics.MechanismBudget), telemetry.ActionAdvise}:    effectBudget,
-		{string(tokenomics.MechanismThrift), telemetry.ActionAdvise}:    effectThrift,
-		{string(tokenomics.MechanismDispatch), telemetry.ActionAdvise}:  effectDispatch,
-		{string(tokenomics.MechanismDispatch), telemetry.ActionRefuse}:  effectDispatch,
-		{string(tokenomics.MechanismEffort), telemetry.ActionAdvise}:    effectEffortAdvised,
-		{string(tokenomics.MechanismInterview), telemetry.ActionAdvise}: effectInterview,
+		{string(tokenomics.MechanismBudget), telemetry.ActionAdvise}:       effectBudget,
+		{string(tokenomics.MechanismThrift), telemetry.ActionAdvise}:       effectThrift,
+		{string(tokenomics.MechanismDispatch), telemetry.ActionAdvise}:     effectDispatch,
+		{string(tokenomics.MechanismDispatch), telemetry.ActionRefuse}:     effectDispatch,
+		{string(tokenomics.MechanismEffort), telemetry.ActionAdvise}:       effectEffortAdvised,
+		{string(tokenomics.MechanismInterview), telemetry.ActionAdvise}:    effectInterview,
+		{string(tokenomics.MechanismDispatch), telemetry.ActionRouteModel}: effectRoute,
 	}
 	omitted := func(k interventionKey) bool {
 		return k.Action == telemetry.ActionObserve || k.Action == telemetry.ActionHandoff ||
@@ -164,8 +165,8 @@ func TestInterventionEffectsCoverTheClosedVocabularies(t *testing.T) {
 			}
 		}
 	}
-	if nOmitted != 13 || nClause != 6 || nBare != 11 {
-		t.Errorf("pairs: %d omitted, %d clause, %d bare; want 13, 6, 11", nOmitted, nClause, nBare)
+	if nOmitted != 13 || nClause != 7 || nBare != 16 {
+		t.Errorf("pairs: %d omitted, %d clause, %d bare; want 13, 7, 16", nOmitted, nClause, nBare)
 	}
 	if len(interventionEffects) != len(clause) {
 		t.Errorf("interventionEffects has %d entries, want exactly the %d clause pairs", len(interventionEffects), len(clause))

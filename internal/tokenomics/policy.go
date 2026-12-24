@@ -71,6 +71,10 @@ type Policy struct {
 	// must not pick this up, so it is a plain bool a caller has to name.
 	EfficiencyOn bool
 
+	// SubagentRouteOn is a ninth switch and, for the same reason, not a Mechanism (#843): whether a
+	// sub-agent launch is rewritten onto a pinned model is not a question about a window.
+	SubagentRouteOn bool
+
 	// The four efficiency operands, clamped. EfficiencyEffortLevel is a host vocabulary value and is
 	// the only one config validates by membership rather than by range, so it arrives already
 	// checked and is carried rather than clamped.
@@ -97,6 +101,9 @@ func (p Policy) WithContextThreshold(pct int) Policy {
 func (p Policy) Equal(other Policy) bool {
 	if p.AdmissionMarginPct != other.AdmissionMarginPct || p.LearnedMinRuns != other.LearnedMinRuns ||
 		p.ContextThresholdPct != other.ContextThresholdPct {
+		return false
+	}
+	if p.SubagentRouteOn != other.SubagentRouteOn {
 		return false
 	}
 	if p.EfficiencyOn != other.EfficiencyOn || p.EfficiencyEffortLevel != other.EfficiencyEffortLevel ||
@@ -140,6 +147,7 @@ func ResolvePolicy(umbrellaOn bool, cfg config.TokenomicsConfig) Policy {
 		// reducing a step's wasted generation changes no backend and costs nothing to inherit. The
 		// umbrella still decides absolutely, exactly as it does for the six mechanisms.
 		EfficiencyOn:               umbrellaOn && resolveMechanism(cfg.Efficiency, true),
+		SubagentRouteOn:            umbrellaOn && resolveMechanism(cfg.SubagentRoute, true),
 		EfficiencyEffortLevel:      cfg.EfficiencyEffortLevel,
 		EfficiencyThinkingSharePct: ClampSharePct(cfg.EfficiencyThinkingSharePct),
 		EfficiencyRepeatReadFloor:  ClampNonNegative(cfg.EfficiencyRepeatReadFloor),

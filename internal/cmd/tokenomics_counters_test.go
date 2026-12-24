@@ -408,6 +408,89 @@ func TestTokenomicsStatusCounters(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("a route_model record IS a firing, for efficiency", func(t *testing.T) {
+		root := countersFactory(t, countersDefaultBlock)
+		seedCountersDigestN(t, root, 3)
+		seedCountersIntervention(t, root, string(tokenomics.MechanismDispatch),
+			telemetry.ActionRouteModel, telemetry.ObjectiveEfficiency, "bd-5")
+
+		dispatch := counterFor(t, countersStatusJSON(t), string(tokenomics.MechanismDispatch))
+		if dispatch.Fired != 1 {
+			t.Errorf("dispatch fired = %d, want 1 — changing which model a sub-agent runs on changed "+
+				"what happened to the launch", dispatch.Fired)
+		}
+		if dispatch.FiredForEfficiency != 1 || dispatch.FiredForCapacity != 0 {
+			t.Errorf("dispatch objective split = efficiency %d / capacity %d, want 1 / 0",
+				dispatch.FiredForEfficiency, dispatch.FiredForCapacity)
+		}
+		if dispatch.Dark {
+			t.Error("dispatch is dark after routing a launch")
+		}
+
+		for _, row := range srsList(t, srsStatusDoc(t), "counters") {
+			m, _ := row.(map[string]any)
+			got, present := m["route_model"]
+			if !present {
+				t.Errorf("counter row %v has no route_model key; every JSON row carries it", m["mechanism"])
+				continue
+			}
+			want := 0.0
+			if m["mechanism"] == string(tokenomics.MechanismDispatch) {
+				want = 1
+			}
+			if got != want {
+				t.Errorf("%v route_model = %v, want %v", m["mechanism"], got, want)
+			}
+		}
+
+		out, err := runTokenomicsArgs(t, "status")
+		if err != nil {
+			t.Fatalf("af tokenomics status: %v", err)
+		}
+		for _, line := range strings.Split(out, "\n") {
+			if !strings.HasPrefix(line, "  ") || !strings.Contains(line, ": eligible=") {
+				continue
+			}
+			isDispatch := strings.HasPrefix(line, "  "+string(tokenomics.MechanismDispatch)+": ")
+			if isDispatch && !strings.Contains(line, "route_model=1") {
+				t.Errorf("the dispatch counter row has no route_model=1 leg: %q", line)
+			}
+			if !isDispatch && strings.Contains(line, "route_model=") {
+				t.Errorf("a non-dispatch counter row carries the route_model leg: %q", line)
+			}
+		}
+	})
+
+	t.Run("a withheld route is counted in the observe leg, never as a firing", func(t *testing.T) {
+		root := countersFactory(t, countersDefaultBlock)
+		seedCountersDigestN(t, root, 3)
+		seedCountersIntervention(t, root, string(tokenomics.MechanismDispatch),
+			telemetry.ActionObserve, telemetry.ObjectiveEfficiency, "bd-6")
+
+		dispatch := counterFor(t, countersStatusJSON(t), string(tokenomics.MechanismDispatch))
+		if dispatch.Observe != 1 || dispatch.Fired != 0 || dispatch.FiredForEfficiency != 0 {
+			t.Errorf("dispatch observe/fired/efficiency = %d/%d/%d, want 1/0/0",
+				dispatch.Observe, dispatch.Fired, dispatch.FiredForEfficiency)
+		}
+	})
+
+	// The route switch is not in Mechanisms(), so the capacity posture does not count it.
+	t.Run("the capacity line is unchanged by the route switch", func(t *testing.T) {
+		for _, block := range []string{
+			countersDefaultBlock,
+			`{"enabled":"on","learned_min_runs":1,"subagent_route":"on"}`,
+		} {
+			srsOptIn(t, countersFactory(t, block), "manager")
+			out, err := runTokenomicsArgs(t, "status")
+			if err != nil {
+				t.Fatalf("af tokenomics status: %v", err)
+			}
+			if !strings.Contains(out, "capacity: mechanisms=5/6 ") {
+				t.Errorf("under %s the capacity line does not read mechanisms=5/6:\n%s", block, out)
+			}
+		}
+	})
 }
 
 // TestThinkingProbeReadsNested pins that probeTranscriptUsageShape reports carries_thinking from the

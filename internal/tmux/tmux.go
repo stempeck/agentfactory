@@ -333,6 +333,27 @@ func (t *Tmux) CurrentSessionName() (string, error) {
 	return t.run("display-message", "-p", "#S")
 }
 
+// AttachedClients counts the clients attached to session. Read-only, so like
+// CurrentSessionName it answers the benign zero under the test guard and must NOT
+// use guardOp. Any error reports 0 clients: callers gate on a human being
+// attached, so an unanswerable probe must fail closed.
+func (t *Tmux) AttachedClients(session string) (int, error) {
+	if t.guard {
+		return 0, nil // read-only probe: benign zero-value, no real exec
+	}
+	out, err := t.run("list-clients", "-t", "="+session, "-F", "#{client_name}")
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, line := range strings.Split(out, "\n") {
+		if strings.TrimSpace(line) != "" {
+			n++
+		}
+	}
+	return n, nil
+}
+
 // AttachSession attaches to an existing session with stdio wired directly.
 // This replaces the current terminal with the tmux session.
 func (t *Tmux) AttachSession(name string) error {

@@ -193,8 +193,21 @@ func telemetryRecordFor(ctx context.Context, factoryRoot, workDir, agent, instan
 // blocks work. But the error is not dropped either — a write that failed silently is
 // indistinguishable from a step that never ran.
 func appendTelemetryRecord(factoryRoot string, ev telemetry.StepEvent) {
+	warnTelemetryRecordFailure(appendTelemetryRecordErr(factoryRoot, ev))
+}
+
+// appendTelemetryRecordErr is the same write for a caller whose next act depends on whether the
+// record landed: a site that must not act without a record of it cannot be handed a warning.
+func appendTelemetryRecordErr(factoryRoot string, ev telemetry.StepEvent) error {
 	if err := telemetry.AppendEvent(config.TelemetryDir(factoryRoot), ev); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: could not record %s telemetry: %v\n", ev.Event, err)
+		return fmt.Errorf("could not record %s telemetry: %w", ev.Event, err)
+	}
+	return nil
+}
+
+func warnTelemetryRecordFailure(err error) {
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: %v\n", err)
 	}
 }
 

@@ -32,6 +32,7 @@ internal/
   claude/            Claude Code settings templates (autonomous, interactive)
   cmd/               CLI commands (see below)
   config/            Config loading (factory.json, agents.json, messaging.json, dispatch.json)
+  decision/          The decision ledger (records, fold, sweep cursor)
   formula/           Formula system (TOML parsing, DAG validation, topo sort, variable resolution)
   issuestore/        Store interface over any underlying datastore
   lock/              Identity lock with PID-based stale detection
@@ -51,7 +52,7 @@ web/                 Optional web console — SEPARATE Go module (web/go.mod)
     formschema/      Formula input-schema reader
     proto/           On-disk prototype server (.designs/)
     rendezvous/      Singleton-launch rendezvous (.runtime/webui_server.json)
-    feedback/        Gate-verify feedback writer
+    feedback/        Prototype panel's gate check and answer mapping (writes nothing)
     entrypoint/      Launch-guard helpers
     web/             Embedded static assets (index.html, app.js)
 ```
@@ -82,6 +83,7 @@ web/                 Optional web console — SEPARATE Go module (web/go.mod)
 - `af config statusline set` / `af config statusline get` — replace statusline.json from a JSON document on stdin (the `elements` list, plus an optional `color` key — ANSI color renders ON by default, disable with `"color":false` or the `NO_COLOR` env var; every element is on by default), or print the effective config back
 - `af config models show|set|check|attest` — print the model registry with secrets redacted, replace models.json from a JSON document on stdin, probe a profile's endpoint transport **and its per-class model coverage**, and measure the context window the installed harness applies to every not-foreign profile (one verdict per requestable class; any unserved class or missing `claude-*` gateway alias, an unrecognised model id, a measured window that differs from a usable declaration, or a window probe that does not complete is a non-zero exit; `--first` short-circuits to a single classified liveness probe instead of the full per-class sweep), or record a fitness attestation (required before a non-loopback profile can launch; a profile is a plain map of env exports, and `set` validates every one of them)
 - `af recovery reset <agent>` — clear an agent's context-exhaustion recovery breaker after investigating a `RECOVERY HALTED` escalation (operator-only; mutates breaker state and the agent's `STARTUP` measurement only — it does not relaunch the agent, `af up` does)
+- `af decision list|raise|track|answer|rephrase|restate|note|withdraw|reopen|intake|sweep|deliver|form` — the operator decision ledger; `list --json` is the one read (always exits 0; branch on `.state`)
 - `af gateway auth import [--from <path>]` / `af gateway auth status [--json]` — import an authenticated Codex CLI ChatGPT-subscription session into the gateway's own credential handle (`.agentfactory/secrets/chatgpt/auth.json`, 0600 in a 0700 dir; operator-only, refused in agent context), or offline-audit that handle's state without ever printing a token (`status --json` reports `selected_mode` and `device_code_requested` alongside the recorded launch identity)
 
 ## Architecture

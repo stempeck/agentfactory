@@ -19,9 +19,9 @@ import (
 	"os"
 
 	"github.com/stempeck/agentfactory-web/internal/config"
+	"github.com/stempeck/agentfactory-web/internal/decisionview"
 	"github.com/stempeck/agentfactory-web/internal/dispatch"
 	"github.com/stempeck/agentfactory-web/internal/exec"
-	"github.com/stempeck/agentfactory-web/internal/feedback"
 	"github.com/stempeck/agentfactory-web/internal/formschema"
 	"github.com/stempeck/agentfactory-web/internal/formulas"
 	"github.com/stempeck/agentfactory-web/internal/genjob"
@@ -33,7 +33,23 @@ import (
 	web "github.com/stempeck/agentfactory-web/internal/web"
 )
 
+// Seams so a test drives main's launch guard without the ambient $TMUX/AF_ROLE of the af-* pane it
+// runs in, and without exiting the test binary.
+var (
+	insideAgentSession = rendezvous.InsideAgentSession
+	ensure             = rendezvous.Ensure
+	exit               = os.Exit
+)
+
 func main() {
+	// First, so a declined start has no other effect: a guard after Ensure's replace decision would
+	// let a relaunch from an agent pane stop the operator's console first.
+	if name, inside := insideAgentSession(); inside {
+		log.Print(rendezvous.AgentSessionDeclineLine(name))
+		exit(rendezvous.AgentSessionExitCode)
+		return
+	}
+
 	// Fail loud rather than serve without a build: an empty build cannot be told apart from an older
 	// console's, and this console's own pages would send it an empty build header.
 	build, err := rendezvous.SelfBuild()
@@ -61,11 +77,11 @@ func main() {
 	forms := formschema.New(wrapper)
 	disp := dispatch.New(wrapper)
 	telemetryv := telemetryview.New(wrapper) // #580: read projection of `af telemetry status|report|usage --json`
+	decisionsv := decisionview.New(wrapper)  // #822: GET /api/decisions, POST /api/decisions/{id}/answer|rephrase (af decision)
 	settings := config.New(root, wrapper)
-	protos := proto.New(root)                // serve on-disk prototypes under <root>/.designs/
-	feedbackWriter := feedback.New(root, rm) // gate-verify via the read-model (no new exec)
-	formulaStore := formulas.New(root)       // #502: live formula store (list/read/CAS write)
-	genJob := genjob.New(root)               // #502: detached singleton Generate-All runner
+	protos := proto.New(root)          // serve on-disk prototypes under <root>/.designs/
+	formulaStore := formulas.New(root) // #502: live formula store (list/read/CAS write)
+	genJob := genjob.New(root)         // #502: detached singleton Generate-All runner
 
 	opts := []server.Option{
 		server.WithRoot(root), // surfaced via /healthz so a wrong-but-valid root is visible, not silent
@@ -75,13 +91,13 @@ func main() {
 		server.WithSettings(settings),
 		server.WithFormulaResolver(settings), // #455: Sling form resolves the DECLARED formula from agents.json (same *config.Service)
 		server.WithPrototypes(protos),
-		server.WithFeedback(feedbackWriter),
 		server.WithTailer(capture),            // #500: GET /api/agents/{name}/detail session snapshot
 		server.WithMailer(wrapper),            // #500: POST /api/agents/{name}/mail (Wrapper.MailSend, sender=operator)
 		server.WithFormulaStore(formulaStore), // #502: GET/PUT /api/formulas[/{name}]
 		server.WithGenerator(genJob),          // #502: POST/GET /api/factory/generate
 		server.WithValidator(wrapper),         // #502: PUT-time `af formula validate` gate (reuses the exec wrapper)
 		server.WithTelemetry(telemetryv),      // #580: GET /api/telemetry[/report|/usage]
+		server.WithDecisions(decisionsv),      // #822: GET /api/decisions, POST /api/decisions/{id}/answer|rephrase
 	}
 	if bind := os.Getenv("AF_BIND"); bind != "" {
 		opts = append(opts, server.WithBind(bind))
@@ -95,7 +111,7 @@ func main() {
 	// .runtime/webui_server.json, and serve. Listen applies a published address through WithBind,
 	// so a non-loopback address still demands the token.
 	var ln net.Listener
-	url, owned, err := rendezvous.Ensure(root, fmt.Sprintf("webui-%d", os.Getpid()), func(addr string) (string, error) {
+	url, owned, err := ensure(root, fmt.Sprintf("webui-%d", os.Getpid()), func(addr string) (string, error) {
 		l, lerr := srv.Listen(addr)
 		if lerr != nil {
 			return "", lerr
@@ -115,7 +131,7 @@ func main() {
 	_ = ln                                      // the listener stays open; srv.Listen serves on it in its own goroutine
 	log.Printf("afweb: factory root: %s", root) // so an operator can see which factory this process resolved to
 	log.Printf("afweb: serving the Floor at %s/", url)
-	log.Printf("afweb: session token: %s  (paste into the console to Save formulas / Generate; also required for all requests when the bind is not loopback)", srv.Token())
+	log.Printf("afweb: session token: %s  (required only when the bind is not loopback)", srv.Token())
 
 	// Block forever; the server runs in its own goroutine.
 	select {}

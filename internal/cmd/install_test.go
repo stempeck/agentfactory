@@ -147,6 +147,33 @@ func TestInstallRole_AutonomousSettings(t *testing.T) {
 	assertProvisionedSessionStart(t, settings)
 }
 
+// The review thread's own reproduction: a fresh `af install supervisor` renders an identity whose first
+// command redirects into <WorkDir>/scratch, so the install must create that directory.
+func TestInstallRole_SupervisorScratchExists(t *testing.T) {
+	dir := setupFactoryDir(t)
+
+	if out, err := runInstallInDir(t, dir, "supervisor"); err != nil {
+		t.Fatalf("install supervisor failed: %v\nOutput: %s", err, out)
+	}
+
+	scratch := filepath.Join(dir, ".agentfactory", "agents", "supervisor", "scratch")
+	if fi, err := os.Stat(scratch); err != nil || !fi.IsDir() {
+		t.Errorf("af install supervisor left no scratch directory at %s (err=%v)", scratch, err)
+	}
+}
+
+func TestInstallRole_NoScratchForOtherRoles(t *testing.T) {
+	dir := setupFactoryDir(t)
+
+	if out, err := runInstallInDir(t, dir, "manager"); err != nil {
+		t.Fatalf("install manager failed: %v\nOutput: %s", err, out)
+	}
+
+	if _, err := os.Stat(filepath.Join(dir, ".agentfactory", "agents", "manager", "scratch")); !os.IsNotExist(err) {
+		t.Errorf("af install manager created a scratch directory (err=%v); only a role whose identity uses one gets it", err)
+	}
+}
+
 func TestInstallRole_UnknownRole(t *testing.T) {
 	dir := setupFactoryDir(t)
 

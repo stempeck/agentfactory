@@ -101,6 +101,19 @@ func TestEndpointClassKeysSubsetOfRedirectFamilyVars(t *testing.T) {
 			t.Errorf("class key %q is in config.EndpointClassKeys but MISSING from config.RedirectFamilyEnvVars — the launch chokepoint would not clear it, so a value derived under a previous profile survives a profile switch on a reused session (issue #508's failure class, reopened for a derived value)", k)
 		}
 	}
+
+	// Spelled out rather than read from config.SubagentRouteForceEnvVars: the family is built from
+	// that slice, so a key dropped from it would vanish from both sides and the check would still pass.
+	for _, k := range []string{
+		"CLAUDE_CODE_SUBAGENT_MODEL_FORCE",
+		"CLAUDE_CODE_COORDINATOR_FORCE_WORKER_INHERIT_MODEL",
+		"CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL",
+		"CLAUDE_CODE_NO_MODEL_FALLBACK",
+	} {
+		if !family[k] {
+			t.Errorf("sub-agent force key %q is MISSING from config.RedirectFamilyEnvVars — the launch chokepoint would not clear a value inherited from the operator's shell or a previous profile", k)
+		}
+	}
 }
 
 // TestEndpointClassDerivationTablesAgreeWithInventory guards the two SATELLITE tables against the

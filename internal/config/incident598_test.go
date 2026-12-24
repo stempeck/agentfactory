@@ -76,10 +76,10 @@ func TestIncident598_C11_CodexShapedProfileCoversEveryClass(t *testing.T) {
 		}
 	}
 
-	// The sub-agent default is never derived (models.go:300-307). Filling it would override both a
-	// per-invocation model parameter and a sub-agent definition's own frontmatter, routing every
-	// deliberate cheap-tier spawn to the main model — a cost and quality inversion no operator chose,
-	// and it would make the per-class keys above dead letters for exactly the traffic that died here.
+	// The sub-agent default is never derived (derivedEndpointClassKeys). Filling it would move every
+	// sub-agent launch that names no model onto a model no operator chose. A launch that names its own
+	// model keeps it on Claude Code 2.1.322; the key that overrides that is
+	// CLAUDE_CODE_SUBAGENT_MODEL_FORCE, which derivation never fills either.
 	if _, found := docEnvValue(env, "CLAUDE_CODE_SUBAGENT_MODEL"); found {
 		t.Errorf("CLAUDE_CODE_SUBAGENT_MODEL was filled by derivation; it is the operator's override alone\nemitted: %v", env)
 	}

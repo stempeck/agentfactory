@@ -43,7 +43,7 @@ func g5ListRows(t *testing.T) (map[string]pluginListFormulaJSON, string) {
 // PR #539 T3: an embedded built-in identity that no agents.json entry and no plugin record claims
 // is refused — including through the unrecorded-identical-store-copy (H1 heal) exit.
 func TestPluginListRefusesEmbeddedIdentitySquat(t *testing.T) {
-	for _, stem := range []string{"manager", "supervisor"} {
+	for _, stem := range []string{"autonomous", "manager", "supervisor"} {
 		t.Run(stem, func(t *testing.T) {
 			dir := setupFactoryDir(t)
 			writeAgentsJSON(t, dir, `{"agents":{}}`)
@@ -55,7 +55,7 @@ func TestPluginListRefusesEmbeddedIdentitySquat(t *testing.T) {
 			}
 		})
 	}
-	for _, stem := range []string{"manager", "supervisor"} {
+	for _, stem := range []string{"autonomous", "manager", "supervisor"} {
 		t.Run(stem+"_unrecorded_identical_store_copy", func(t *testing.T) {
 			dir := setupFactoryDir(t)
 			writeAgentsJSON(t, dir, `{"agents":{}}`)

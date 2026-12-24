@@ -14,12 +14,13 @@ import (
 // Nothing auto-syncs these mirrors to their sources. For most of them nothing can compare them
 // either, because the seal that makes the copy necessary is the same thing that puts the original
 // out of reach: each side's tests pin its own copy, so a rule widened in the root module leaves
-// this one rejecting values the CLI accepts, with both lanes green. The model-id rule is the one
-// exception: its accept and reject lists live in a shared fixture,
-// internal/cost/testdata/model-id-rule.json, read by both TestReducerModelIDRule and
-// TestValidateTelemetryModel, so a copy that disagrees with a LISTED id turns its lane red. An id
-// outside the lists can still drift. Keeping every mirror in step is manual — a change to a source
-// below must be repeated here in the same commit.
+// this one rejecting values the CLI accepts, with both lanes green. Two rules are the exception:
+// their accept and reject lists live in shared fixtures read by both lanes, so a copy that disagrees
+// with a LISTED value turns its lane red. The model-id rule's is internal/cost/testdata/model-id-rule.json
+// (TestReducerModelIDRule and TestValidateTelemetryModel); the decision rules' is
+// internal/cmd/testdata/decision-validators.json (TestDecisionValidators_RootReadsSharedFixture and
+// TestDecisionValidators_SharedFixture). A value outside the lists can still drift. Keeping every
+// mirror in step is manual — a change to a source below must be repeated here in the same commit.
 //
 // Sources (copied, not imported):
 //   - validAgentName / reservedNames / ValidateAgentName: internal/config/config.go
@@ -29,8 +30,12 @@ import (
 //   - ValidateTelemetryModel: ValidModelID in internal/cost/reduce.go (#780)
 //   - ValidateTelemetryStep: validTelemetryStepFilter in internal/cmd/telemetry_where.go (#780)
 //   - ValidateTelemetryInstant: the --since/--until parse in internal/cmd/telemetry_cost.go (#780)
-//   - the four agent-identity keys withoutAgentIdentity drops (runner.go): the session environment
-//     internal/session/session.go sets for an agent, less AF_ROOT
+//   - ValidateDecisionID / ValidateDecisionChoice / ValidateDecisionText: validateDecisionID,
+//     validateDecisionOptionKey and validateDecisionText in internal/cmd/decision_verbs.go (#822)
+//   - the decision rules' accept and reject lists: the shared fixture
+//     internal/cmd/testdata/decision-validators.json, read by both lanes (#822)
+//   - the four agent-identity keys withoutAgentIdentity drops (runner.go) for `up` and `decision`: the
+//     session environment internal/session/session.go sets for an agent, less AF_ROOT
 
 // validAgentName mirrors validAgentName in internal/config/config.go.
 var validAgentName = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]*$`)
@@ -80,6 +85,8 @@ var allowedVerbs = map[string]bool{
 	// and appends only validated filter flags. Pinned by the argv tests in runner_test.go. The gate
 	// file stays operator- and CLI-owned.
 	"telemetry": true,
+	// #822: the wrapper fixes the subcommand to `list`, `answer` or `rephrase` as literals.
+	"decision": true,
 }
 
 // ValidateVerb refuses any verb outside the allowlist.
@@ -316,4 +323,48 @@ func varArgs(vars map[string]string) ([]string, error) {
 // surrounding whitespace and trailing slashes are stripped before validation/use.
 func trimAgent(name string) string {
 	return strings.TrimRight(strings.TrimSpace(name), "/")
+}
+
+const (
+	decisionIDMaxLen     = 64
+	decisionTextMaxRunes = 10000
+)
+
+var (
+	decisionIDRule     = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]*$`)
+	decisionChoiceRule = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
+)
+
+// ValidateDecisionID refuses an id the root would refuse. The message never echoes the value: it
+// reaches the browser.
+func ValidateDecisionID(id string) error {
+	if len(id) > decisionIDMaxLen || !decisionIDRule.MatchString(id) {
+		return fmt.Errorf("decision id is not valid")
+	}
+	return nil
+}
+
+// ValidateDecisionChoice refuses an option key the root would refuse, without echoing it.
+func ValidateDecisionChoice(key string) error {
+	if !decisionChoiceRule.MatchString(key) {
+		return fmt.Errorf("choice must match ^[A-Za-z0-9_-]{1,32}$")
+	}
+	return nil
+}
+
+// ValidateDecisionText is the mail-body rule, named by the field it refuses: every free-text field
+// may end up in a mail.
+func ValidateDecisionText(field, text string) error {
+	if text == "" {
+		return fmt.Errorf("%s must not be empty", field)
+	}
+	if utf8.RuneCountInString(text) > decisionTextMaxRunes {
+		return fmt.Errorf("%s must be at most %d characters", field, decisionTextMaxRunes)
+	}
+	for _, r := range text {
+		if r == '\r' || (r < 0x20 && r != '\t' && r != '\n') || r == 0x7f {
+			return fmt.Errorf("%s: control characters other than newline and tab are not allowed", field)
+		}
+	}
+	return nil
 }

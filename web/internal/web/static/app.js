@@ -14,19 +14,12 @@
   var $ = function (sel) { return document.querySelector(sel); };
   var byId = function (id) { return document.getElementById(id); };
 
-  // Session token for the #502 write-tier routes (PUT /api/formulas/{name}, POST
-  // /api/factory/generate), which require it EVEN on pure loopback. The operator pastes it from the
-  // afweb startup log; it is held in sessionStorage (never templated into the served document, so the
-  // CSP script-src 'self' stays intact — no inline script). The legacy <meta name="af-token"> is a
-  // vestigial fallback for a future templated-delivery path.
+  // Session token: required on every /api/ request only when AF_BIND is not loopback, where a
+  // write's 401 prompts for it once (it is printed in the afweb startup log). On loopback no route
+  // answers 401, so the prompt never opens.
   var TOKEN_KEY = 'af-token';
   function authToken() {
-    try {
-      var t = window.sessionStorage.getItem(TOKEN_KEY);
-      if (t) return t;
-    } catch (e) { /* sessionStorage unavailable — fall through to the meta */ }
-    var m = document.querySelector('meta[name="af-token"]');
-    return m ? m.getAttribute('content') : '';
+    try { return window.sessionStorage.getItem(TOKEN_KEY) || ''; } catch (e) { return ''; }
   }
   function setAuthToken(tok) {
     try { window.sessionStorage.setItem(TOKEN_KEY, tok); } catch (e) { /* ignore */ }
@@ -128,7 +121,7 @@
     try {
       // Settings never loaded has no baselines to diff against, and nothing in it to lose.
       if (SettingsViewModel.data && SETTINGS_WRITABLE.some(function (f) { return settingsDiff(f).length > 0; })) return true;
-      var held = ['agent-mail-subject', 'agent-mail-body', 'proto-notes'].some(function (id) {
+      var held = ['agent-mail-subject', 'agent-mail-body', 'proto-notes', 'dc-note', 'dc-confuse', 'dc-guide'].some(function (id) {
         var box = byId(id);
         return !!(box && String(box.value || '').trim());
       });
@@ -521,9 +514,10 @@
 
   // ---- view toggles (exactly one #view-* section visible at a time) ----
   var VIEW_IDS = ['view-floor', 'view-sling', 'view-dispatch', 'view-settings', 'view-prototypes', 'view-agent',
-    'view-formulas', 'view-telemetry'];
+    'view-formulas', 'view-telemetry', 'view-decisions'];
   function showView(id) {
     VIEW_IDS.forEach(function (v) { var s = byId(v); if (s) s.hidden = (v !== id); });
+    var skip = byId('skip-to-decisions'); if (skip) skip.hidden = (id !== 'view-decisions');
   }
   function showFloor() { showView('view-floor'); }
   function showSling() { showView('view-sling'); }
@@ -532,6 +526,7 @@
   function showPrototypes() { showView('view-prototypes'); }
   function showFormulas() { showView('view-formulas'); }
   function showTelemetry() { showView('view-telemetry'); }
+  function showDecisions() { showView('view-decisions'); dcMeasureTopbar(); }
 
   // ---- sling view: idle-agent list ----
   function renderIdleList() {
@@ -823,11 +818,12 @@
 
   // =========================================================================
   // PrototypesViewModel — list agent-built prototypes (GET /api/prototypes), view the selected one
-  // in a SANDBOXED iframe (src GET /proto/{id}/), and submit gate-aware feedback (POST
-  // /api/prototypes/{id}/feedback). The feedback panel is disabled with an honest "feedback not
-  // currently open" message whenever the prototype's owning agent is not parked at the matching gate
-  // (feedback_open=false). "Request changes" deliberately leaves the Decision blank (REJECTED would
-  // HALT the agent) and relies on the notes so the design loop iterates.
+  // in a SANDBOXED iframe (src GET /proto/{id}/), and answer the prototype's GATE decision (POST
+  // /api/prototypes/{id}/feedback); the supervisor then writes the form on the agent's branch. The
+  // feedback panel is disabled with an honest "feedback not currently open" message whenever no open
+  // GATE decision waits on the listed iteration (feedback_open=false). "Request changes" deliberately
+  // leaves the Decision blank (REJECTED would HALT the agent) and relies on the notes so the design
+  // loop iterates.
   // =========================================================================
   var PrototypesViewModel = {
     protos: [],
@@ -875,7 +871,7 @@
       return API.post('/api/prototypes/' + encodeURIComponent(p.id) + '/feedback', body).then(function (env) {
         if (btn) { btn.disabled = false; btn.textContent = 'Send feedback'; }
         if (env && env.ok) {
-          byId('proto-fb-ok-msg').textContent = env.message || 'Feedback saved.';
+          byId('proto-fb-ok-msg').textContent = 'Sent to the supervisor, which writes the form on the agent’s branch.';
           byId('proto-fb-ok').hidden = false;
           byId('proto-fb-ok').scrollIntoView({ block: 'nearest' });
         } else {
@@ -2987,6 +2983,1561 @@
   }
 
   // =========================================================================
+  // DecisionsViewModel / DecisionViewModel — the Decisions tab (#822): the ledger that
+  // `af decision list --json` reads, its sign wall, and the counter dialog that answers one decision.
+  // =========================================================================
+  var DECISION_VIEW_KEY = 'af-decisions-view';
+  var DECISION_HORIZON_MIN = 480;
+  var DECISION_SOURCES = ['MAIL', 'DOC', 'GATE', 'REVIEW'];
+  var DECISION_SEGMENTS = ['open', 'rephrasing', 'decided'];
+  var DECISION_LANDED = ['delivered', 'written', 'posted', 'acknowledged'];
+  var DECISION_FOCUS_KEYS = [{ host: 'd-bands', attr: 'data-id' }, { host: 'd-tally', attr: 'data-tally' }];
+  var dcTicks = 0;
+  var dcSwept = false;
+
+  var DecisionsViewModel = {
+    ledgerState: 'loading',
+    supervisor: null,
+    decisions: [],
+    decided: [],
+    segment: 'open',
+    filters: { halted: false, sources: [], location: '' },
+    counts: { open: 0, halted: 0, rephrasing: 0, decided: 0, oldestMin: 0 },
+    bands: [],
+    navLabel: 'Decisions, loading',
+    list: null,
+    now: 0,
+    offline: null,
+    failure: '',
+    inflight: null,
+    superseded: false,
+    // One read at a time: a slower af than the tick would otherwise pile reads up, each one
+    // overtaken before it lands. An operator's read outranks the one out, which may predate their
+    // Send, so that one is discarded and a fresh read follows it. The console's read budget
+    // (server.go decisionsListBudget) is what keeps the one out from waiting forever.
+    load: function (background) {
+      var vm = this;
+      if (!background && vm.ledgerState === 'unreadable') {
+        vm.ledgerState = 'loading';
+        vm.navLabel = dcNavLabel(vm);
+        dcRender(false);
+      }
+      if (vm.inflight) {
+        if (!background) vm.superseded = true;
+        return vm.inflight;
+      }
+      vm.superseded = false;
+      var settle = function () {
+        vm.inflight = null;
+        if (vm.superseded) return vm.load(false);
+      };
+      vm.inflight = API.get('/api/decisions', { background: background }).then(function (env) {
+        if (!vm.superseded) dcApplyRead(env);
+      }, function (err) {
+        if (!vm.superseded) dcSetUnreadable('The console did not answer: ' + dcErrorText(err));
+      }).catch(function (err) {
+        dcSetUnreadable('This page could not show the decision list: ' + dcErrorText(err));
+      }).then(settle, settle);
+      return vm.inflight;
+    },
+    setSegment: function (segment) {
+      if (DECISION_SEGMENTS.indexOf(segment) < 0) return;
+      this.segment = segment;
+      dcViewChanged();
+    },
+    toggleHalted: function () {
+      this.filters.halted = !this.filters.halted;
+      dcViewChanged();
+    },
+    toggleSource: function (kind) {
+      if (DECISION_SOURCES.indexOf(kind) < 0) return;
+      var at = this.filters.sources.indexOf(kind);
+      if (at < 0) this.filters.sources.push(kind); else this.filters.sources.splice(at, 1);
+      dcViewChanged();
+    },
+    setLocation: function (location) {
+      if (location !== 'pr' && location !== 'branch') return;
+      this.filters.location = this.filters.location === location ? '' : location;
+      dcViewChanged();
+    },
+    clearFilters: function () {
+      this.filters = { halted: false, sources: [], location: '' };
+      dcViewChanged();
+    },
+    applyTally: function (key) {
+      this.filters = { halted: key === 'halted', sources: [], location: '' };
+      this.segment = key === 'decided' ? 'decided' : 'open';
+      dcViewChanged();
+    },
+    open: function (id) { AppViewModel.navigate('decisions/' + id); }
+  };
+
+  var DecisionViewModel = {
+    decision: null,
+    mode: 'answer',
+    choice: null,
+    note: '',
+    error: null,
+    destination: '',
+    rephrase: { asked: '', guidance: '' },
+    lifecycle: [],
+    pendingId: '',
+    sending: false,
+    reloadOnRead: false,
+    activate: function (id) {
+      this.pendingId = id;
+      dcResolvePending();
+    },
+    choose: function (key) {
+      this.choice = key;
+      this.error = null;
+      dcShowError();
+    },
+    send: function () {
+      var vm = this, d = vm.decision;
+      if (!d || vm.mode !== 'answer' || vm.sending) return Promise.resolve();
+      vm.note = dcFieldValue('dc-note');
+      var note = vm.note.trim();
+      if (dcOptions(d).length && !vm.choice && !note) return dcRefuse('Pick an option, or write your answer in the note.', 'dc-note');
+      if (!dcOptions(d).length && !note) return dcRefuse('Write your answer. This decision has no options to pick from.', 'dc-note');
+      vm.error = null;
+      dcShowError();
+      vm.sending = true;
+      return API.post('/api/decisions/' + encodeURIComponent(d.id) + '/answer', { choice: vm.choice || '', note: note }).then(function (env) {
+        vm.sending = false;
+        if (env && env.ok) {
+          vm.mode = 'sent';
+          dcRenderDialog();
+          toast(dcQueued() ? 'Answer queued. It goes out when the supervisor starts.' : 'Answer sent to the supervisor.');
+          dcFocus('dc-life-h');
+          DecisionsViewModel.load(false);
+          return;
+        }
+        dcWriteFailed(env);
+      }, function (err) {
+        vm.sending = false;
+        vm.error = 'The console did not answer: ' + dcErrorText(err);
+        dcShowError();
+      });
+    },
+    openRephrase: function () {
+      this.mode = 'rephrase';
+      this.error = null;
+      dcRenderDialog();
+      dcFocus('dc-confuse');
+    },
+    cancelRephrase: function () {
+      this.rephrase = { asked: dcFieldValue('dc-confuse'), guidance: dcFieldValue('dc-guide') };
+      this.mode = 'answer';
+      this.error = null;
+      dcRenderDialog();
+      dcFocus('dc-reph-open');
+    },
+    sendRephrase: function () {
+      var vm = this, d = vm.decision;
+      if (!d || vm.mode !== 'rephrase' || vm.sending) return Promise.resolve();
+      vm.rephrase = { asked: dcFieldValue('dc-confuse'), guidance: dcFieldValue('dc-guide') };
+      var asked = vm.rephrase.asked.trim(), guidance = vm.rephrase.guidance.trim();
+      if (!asked) return dcRefuse('Say what is confusing, so the supervisor knows what to ask.', 'dc-confuse');
+      vm.error = null;
+      dcShowError();
+      vm.sending = true;
+      return API.post('/api/decisions/' + encodeURIComponent(d.id) + '/rephrase', { asked: asked, guidance: guidance }).then(function (env) {
+        vm.sending = false;
+        if (env && env.ok) {
+          vm.rephrase = { asked: '', guidance: '' };
+          vm.mode = 'answer';
+          vm.reloadOnRead = true;
+          dcRenderDialog();
+          toast('Rephrase requested. The decision stays open until the supervisor brings it back restated.');
+          DecisionsViewModel.load(false);
+          return;
+        }
+        dcWriteFailed(env);
+      }, function (err) {
+        vm.sending = false;
+        vm.error = 'The console did not answer: ' + dcErrorText(err);
+        dcShowError();
+      });
+    },
+    close: function () {
+      var dlg = byId('dc');
+      if (dlg && dlg.open && typeof dlg.close === 'function') { dlg.close(); return; }
+      dcDialogClosed();
+    }
+  };
+
+  // ---- reading the ledger ----
+  function dcErrorText(err) {
+    return String((err && err.message) || err || 'no reason given');
+  }
+  function dcIsObject(v) {
+    return v !== null && typeof v === 'object' && !Array.isArray(v);
+  }
+  function dcObject(v) { return dcIsObject(v) ? v : {}; }
+  function dcMinutes(base, iso) {
+    var at = Date.parse(iso);
+    if (base === null || isNaN(at)) return 0;
+    return Math.max(0, Math.floor((base - at) / 60000));
+  }
+  function dcUnreadSources(sources) {
+    var order = ['mail', 'branches', 'prs', 'agents'];
+    var keys = Object.keys(dcObject(sources));
+    return order.filter(function (k) { return keys.indexOf(k) >= 0; })
+      .concat(keys.filter(function (k) { return order.indexOf(k) < 0; }))
+      .filter(function (k) { return sources[k] !== 'ok'; });
+  }
+  function dcBacklogCount(backlog) {
+    return (Number(backlog.mail) || 0) + (Number(backlog.branches) || 0) + (Number(backlog.bytes) || 0);
+  }
+  function dcApplyRead(env) {
+    var vm = DecisionsViewModel;
+    if (!env || env.ok !== true) {
+      dcSetUnreadable(env && env.message ? String(env.message) : 'The console could not read the decision list.');
+      return;
+    }
+    var data = env.data;
+    if (!dcIsObject(data) || typeof data.state !== 'string') { dcSetUnreadable('The console’s answer is not a decision list.'); return; }
+    if (data.state === 'error') { dcSetUnreadable(data.error ? String(data.error) : 'af decision list failed without saying why.'); return; }
+    if (data.state !== 'ok') { dcSetUnreadable('The decision list’s state "' + data.state + '" is not one this page understands.'); return; }
+    if (data.v !== 1) { dcSetUnreadable('The decision list’s version ' + JSON.stringify(data.v) + ' is not one this page understands.'); return; }
+    if (!Array.isArray(data.open) || !Array.isArray(data.decided)) { dcSetUnreadable('The console’s answer is not a decision list.'); return; }
+    var now = Date.parse(data.generated_at);
+    if (isNaN(now)) { dcSetUnreadable('The decision list’s generated_at could not be read.'); return; }
+
+    var sup = dcObject(data.supervisor), sweep = dcObject(sup.sweep);
+    var sweepAt = sweep.at == null ? NaN : Date.parse(sweep.at);
+    var swept = !isNaN(sweepAt);
+    var integrity = Array.isArray(data.integrity) ? data.integrity : [];
+    var unread = dcUnreadSources(sweep.sources);
+    var backlog = dcObject(sweep.backlog);
+    var cause = !sup.running ? 'stopped'
+      : sup.recovery === 'halted' ? 'halted'
+      : !swept ? 'never'
+      : sweep.stale ? 'stale'
+      : unread.length ? 'sources'
+      : integrity.length ? 'integrity'
+      : !data.open.length && dcBacklogCount(backlog) > 0 ? 'backlog'
+      : '';
+    vm.list = data;
+    vm.now = now;
+    vm.decisions = data.open;
+    vm.decided = data.decided;
+    vm.ledgerState = cause ? 'offline' : data.open.length ? 'ok' : 'empty';
+    vm.offline = { cause: cause, unread: unread, integrity: integrity.length, backlog: backlog };
+    // The supervisor's records stop at its last sweep, so an offline wall ages decisions to that sweep.
+    var base = vm.ledgerState === 'offline' ? (swept ? sweepAt : null) : now;
+    data.open.concat(data.decided).forEach(function (d) { d.ageMin = dcMinutes(base, d.raised_at); });
+    var sinceSweep = swept ? dcMinutes(now, sweep.at) : null;
+    vm.supervisor = {
+      agent: sup.agent ? String(sup.agent) : 'supervisor',
+      running: !!sup.running,
+      recovery: sup.recovery ? String(sup.recovery) : 'none',
+      liveness: sup.running ? 'online' : 'offline',
+      lastSweepAt: swept ? String(sweep.at) : '',
+      lastSweepMin: sinceSweep,
+      lastSweepStaleMin: sinceSweep
+    };
+    vm.counts = {
+      open: data.open.length,
+      halted: data.open.filter(function (d) { return d.blocking === true; }).length,
+      rephrasing: data.open.filter(function (d) { return d.status === 'rephrasing'; }).length,
+      decided: data.decided.length,
+      oldestMin: data.open.reduce(function (m, d) { return Math.max(m, d.ageMin); }, 0)
+    };
+    vm.failure = '';
+    vm.navLabel = dcNavLabel(vm);
+    dcCompute();
+    dcRender(false);
+    dcSyncDialog();
+  }
+  function dcSetUnreadable(message) {
+    var vm = DecisionsViewModel;
+    vm.ledgerState = 'unreadable';
+    vm.failure = message;
+    vm.navLabel = dcNavLabel(vm);
+    dcCompute();
+    dcRender(false);
+  }
+  function dcNavLabel(vm) {
+    if (vm.ledgerState === 'loading') return 'Decisions, loading';
+    if (vm.ledgerState === 'empty') return 'Decisions, none open';
+    if (vm.ledgerState === 'ok') return 'Decisions, ' + vm.counts.open + ' open, ' + vm.counts.halted + ' halted';
+    return 'Decisions, count unknown';
+  }
+
+  // ---- the segment, the filters and the bands they leave ----
+  function dcViewChanged() {
+    dcSaveView();
+    dcCompute();
+    dcRender(true);
+  }
+  function dcSaveView() {
+    var vm = DecisionsViewModel;
+    var saved = { segment: vm.segment, halted: vm.filters.halted, sources: vm.filters.sources, location: vm.filters.location };
+    try { window.sessionStorage.setItem(DECISION_VIEW_KEY, JSON.stringify(saved)); } catch (e) { return; }
+  }
+  function dcRestoreView() {
+    var saved = null;
+    try { saved = JSON.parse(window.sessionStorage.getItem(DECISION_VIEW_KEY) || 'null'); } catch (e) { return; }
+    if (!dcIsObject(saved)) return;
+    var vm = DecisionsViewModel;
+    vm.segment = DECISION_SEGMENTS.indexOf(saved.segment) >= 0 ? saved.segment : 'open';
+    vm.filters = {
+      halted: saved.halted === true,
+      sources: (Array.isArray(saved.sources) ? saved.sources : []).filter(function (k) { return DECISION_SOURCES.indexOf(k) >= 0; }),
+      location: saved.location === 'pr' || saved.location === 'branch' ? saved.location : ''
+    };
+  }
+  function dcFilterCount(f) { return (f.halted ? 1 : 0) + f.sources.length + (f.location ? 1 : 0); }
+  function dcMatches(d, f) {
+    if (f.halted && d.blocking !== true) return false;
+    if (f.sources.length && f.sources.indexOf(d.kind) < 0) return false;
+    if (f.location === 'pr' && !d.pr) return false;
+    if (f.location === 'branch' && (!d.branch || d.pr)) return false;
+    return true;
+  }
+  function dcSegmentList(vm) {
+    if (vm.segment === 'decided') return vm.decided;
+    if (vm.segment === 'rephrasing') return vm.decisions.filter(function (d) { return d.status === 'rephrasing'; });
+    return vm.decisions;
+  }
+  function dcIsOpen(d) {
+    var vm = DecisionsViewModel;
+    if (vm.decisions.indexOf(d) >= 0) return true;
+    if (vm.decided.indexOf(d) >= 0) return false;
+    return d.status === 'open' || d.status === 'rephrasing';
+  }
+  // A blocking decision stays in "Halted on you" even while it is being rephrased: blocking wins.
+  function dcReason(d) {
+    if (!dcIsOpen(d)) {
+      if (d.status === 'failed') return 'fail';
+      return DECISION_LANDED.indexOf(d.status) >= 0 || d.status === 'withdrawn' ? 'done' : 'pending';
+    }
+    return d.blocking === true ? 'halt' : d.status === 'rephrasing' ? 'rephrase' : 'scan';
+  }
+  function dcBandMeta(key) {
+    return {
+      halt: { name: 'Halted on you', mark: '⚑', why: 'An agent or a gate is stopped until you answer.' },
+      scan: { name: 'Open', why: 'Nothing is halted. Answer when it suits you.' },
+      rephrase: { name: 'Waiting on the supervisor', why: 'You asked for a rephrase. It comes back here restated.' },
+      pending: { name: 'Not confirmed yet', why: 'Answered, but no commit or mail id has been seen.' },
+      done: { name: 'Confirmed', why: 'Each answer here landed, or the decision was withdrawn.' }
+    }[key];
+  }
+  function dcStallsOf(items) {
+    var out = [], byKey = {};
+    items.forEach(function (d) {
+      var k = (d.issue ? d.issue.num : '') + '|' + (d.pr ? d.pr.num : '') + '|' + (d.branch || '');
+      if (!byKey[k]) { byKey[k] = { key: k, items: [] }; out.push(byKey[k]); }
+      byKey[k].items.push(d);
+    });
+    return out;
+  }
+  function dcCompute() {
+    var vm = DecisionsViewModel;
+    if (vm.ledgerState !== 'ok' && vm.ledgerState !== 'offline') { vm.bands = []; return; }
+    var shown = dcSegmentList(vm).filter(function (d) { return dcMatches(d, vm.filters); });
+    var order = vm.segment === 'decided' ? ['pending', 'done'] : ['halt', 'scan', 'rephrase'];
+    vm.bands = order.map(function (key) {
+      var items = shown.filter(function (d) {
+        var r = dcReason(d);
+        return (r === 'fail' ? 'pending' : r) === key;
+      });
+      var meta = dcBandMeta(key);
+      return { key: key, name: meta.name, items: items, stalls: dcStallsOf(items) };
+    }).filter(function (b) { return b.items.length; });
+  }
+
+  // ---- words for ages, sources and sizes ----
+  function dcAge(min) {
+    if (min < 60) return min + 'm';
+    if (min < 1440) return Math.round(min / 60) + 'h';
+    return Math.round(min / 1440) + 'd';
+  }
+  function dcSpoken(min) {
+    function unit(n, w) { return n + ' ' + w + (n === 1 ? '' : 's'); }
+    if (min < 60) return unit(min, 'minute');
+    if (min < 1440) return unit(Math.round(min / 60), 'hour');
+    return unit(Math.round(min / 1440), 'day');
+  }
+  function dcAgo(iso) {
+    var vm = DecisionsViewModel;
+    if (iso == null || isNaN(Date.parse(iso))) return '';
+    return dcAge(dcMinutes(vm.now, iso)) + ' ago';
+  }
+  function dcJoin(words) {
+    if (words.length < 2) return words.join('');
+    return words.slice(0, -1).join(', ') + ' and ' + words[words.length - 1];
+  }
+  function dcPlural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+  function dcSize(bytes) {
+    if (bytes < 1024) return dcPlural(bytes, 'byte', 'bytes');
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+    return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+  }
+  function dcVia(via) { return via === 'chat' ? 'supervisor chat' : String(via || 'an unknown door'); }
+  function dcKindTitle(kind) {
+    return {
+      MAIL: 'An agent raised this by mail',
+      DOC: 'An open question found in a design document or plan',
+      GATE: 'A formula gate waiting on your feedback',
+      REVIEW: 'An unresolved pull-request review thread'
+    }[kind] || String(kind);
+  }
+  function dcOfflineSentence(vm) {
+    var o = vm.offline, sup = vm.supervisor, ago = sup.lastSweepMin === null ? '' : dcAge(sup.lastSweepMin);
+    if (o.cause === 'stopped') {
+      return 'Meters are frozen at the last sweep (' + (ago ? ago + ' ago' : 'no sweep yet') + '). The supervisor isn’t running, and answers will wait in its mailbox.';
+    }
+    if (o.cause === 'halted') return 'The supervisor’s recovery breaker is latched, so its sweeps have stopped. Check its mail, then run af recovery reset supervisor.';
+    if (o.cause === 'never') return 'The supervisor has not finished a sweep yet, so this list may be incomplete.';
+    if (o.cause === 'stale') return 'The last sweep finished ' + ago + ' ago, so newer decisions may be missing.';
+    if (o.cause === 'sources') {
+      var names = { mail: 'mail', branches: 'branches', prs: 'pull requests', agents: 'agents' };
+      return 'The last sweep could not read ' + dcJoin(o.unread.map(function (k) { return names[k] || k; })) + ', so this list may be incomplete.';
+    }
+    if (o.cause === 'integrity') {
+      return o.integrity === 1
+        ? '1 decision record was closed outside af decision, so this list may be missing it.'
+        : o.integrity + ' decision records were closed outside af decision, so this list may be missing them.';
+    }
+    var b = o.backlog;
+    return 'The supervisor is still reading a backlog: ' + dcPlural(Number(b.mail) || 0, 'mail', 'mails') + ' and ' +
+      dcPlural(Number(b.branches) || 0, 'branch', 'branches') + ' (' + dcSize(Number(b.bytes) || 0) + ' of changed documents) not yet checked.';
+  }
+
+  // ---- rendering the view ----
+  function dcClear(node) { if (node) node.textContent = ''; }
+  function dcText(parent, text) { parent.appendChild(document.createTextNode(text)); }
+  function dcShow(id, on) { var n = byId(id); if (n) n.hidden = !on; }
+  function dcRender(announce) {
+    var vm = DecisionsViewModel;
+    dcRenderNav(vm);
+    var view = byId('view-decisions');
+    if (!view) return;
+    var listed = vm.ledgerState === 'ok' || vm.ledgerState === 'offline';
+    dcShow('d-loading', vm.ledgerState === 'loading');
+    dcShow('d-fail', vm.ledgerState === 'unreadable');
+    dcShow('d-empty', vm.ledgerState === 'empty');
+    dcShow('d-offline', vm.ledgerState === 'offline');
+    if (vm.ledgerState === 'unreadable') {
+      var msg = byId('d-fail-msg');
+      if (msg) msg.textContent = vm.failure;
+    }
+    if (vm.ledgerState === 'offline') {
+      var what = byId('d-banner-what');
+      if (what) what.textContent = dcOfflineSentence(vm);
+      dcShow('d-banner-next', vm.offline.cause === 'stopped');
+    }
+    if (vm.ledgerState === 'empty') dcRenderQuiet(vm);
+    dcRenderControls(vm);
+    var focused = dcFocusedControl();
+    dcRenderTally(vm, listed);
+    dcRenderLegend(vm);
+    dcRenderBands(vm, listed, !view.hidden);
+    dcRefocus(focused);
+    dcRenderPendingNote(vm, listed);
+    if (announce) {
+      var result = byId('d-result');
+      var shown = vm.bands.reduce(function (n, b) { return n + b.items.length; }, 0);
+      if (result) result.textContent = 'Showing ' + shown + ' in ' + dcSegmentName(vm.segment) + '.';
+    }
+  }
+  // The tally and the wall are rebuilt on every read, which would drop a keyboard user's focus to the page.
+  function dcFocusedControl() {
+    var active = document.activeElement;
+    if (!active || typeof active.getAttribute !== 'function') return null;
+    for (var i = 0; i < DECISION_FOCUS_KEYS.length; i++) {
+      var k = DECISION_FOCUS_KEYS[i], host = byId(k.host), value = active.getAttribute(k.attr);
+      if (host && value !== null && host.contains(active)) return { host: k.host, attr: k.attr, value: value };
+    }
+    return null;
+  }
+  function dcRefocus(focused) {
+    var host = focused ? byId(focused.host) : null;
+    if (!host) return;
+    var nodes = host.querySelectorAll('[' + focused.attr + ']');
+    for (var i = 0; i < nodes.length; i++) {
+      if (nodes[i].getAttribute(focused.attr) === focused.value) { nodes[i].focus({ preventScroll: true }); return; }
+    }
+  }
+  function dcSegmentName(segment) { return { open: 'Open', rephrasing: 'Rephrasing', decided: 'Decided' }[segment]; }
+  function dcRenderNav(vm) {
+    var nav = byId('nav-decisions');
+    if (!nav) return;
+    nav.setAttribute('aria-label', vm.navLabel);
+    var old = nav.querySelector('.nav-count');
+    if (old) nav.removeChild(old);
+    if (vm.ledgerState === 'empty') return;
+    var count = el('span', 'nav-count');
+    count.setAttribute('aria-hidden', 'true');
+    if (vm.ledgerState === 'ok') {
+      count.textContent = String(vm.counts.open);
+      count.appendChild(el('b', null, '⚑' + vm.counts.halted));
+    } else {
+      count.className = 'nav-count unknown';
+      count.textContent = vm.ledgerState === 'loading' ? '…' : '?';
+    }
+    nav.appendChild(count);
+  }
+  function dcRenderControls(vm) {
+    var counts = { open: vm.counts.open, rephrasing: vm.counts.rephrasing, decided: vm.counts.decided };
+    var known = vm.ledgerState !== 'loading' && vm.ledgerState !== 'unreadable';
+    document.querySelectorAll('#view-decisions [data-seg]').forEach(function (b) {
+      b.setAttribute('aria-pressed', String(b.getAttribute('data-seg') === vm.segment));
+    });
+    document.querySelectorAll('#view-decisions [data-count]').forEach(function (n) {
+      n.textContent = known ? String(counts[n.getAttribute('data-count')]) : '';
+    });
+    document.querySelectorAll('#view-decisions [data-src]').forEach(function (b) {
+      b.setAttribute('aria-pressed', String(vm.filters.sources.indexOf(b.getAttribute('data-src')) >= 0));
+    });
+    document.querySelectorAll('#view-decisions [data-loc]').forEach(function (b) {
+      b.setAttribute('aria-pressed', String(b.getAttribute('data-loc') === vm.filters.location));
+    });
+    var halted = byId('d-halted');
+    if (halted) halted.setAttribute('aria-pressed', String(vm.filters.halted));
+    var n = dcFilterCount(vm.filters);
+    dcShow('d-clear-all', n > 0);
+    var nf = byId('d-nf');
+    if (nf) nf.textContent = n + ' filter' + (n === 1 ? '' : 's');
+  }
+  function dcRenderTally(vm, listed) {
+    var host = byId('d-tally');
+    if (!host) return;
+    dcClear(host);
+    if (!listed && vm.ledgerState !== 'empty') return;
+    var c = vm.counts;
+    function entry(key, label, cls, count, word) {
+      var wrap = el('span', cls);
+      var b = el('button', 'd-tally-b');
+      b.type = 'button';
+      b.setAttribute('data-tally', key);
+      b.setAttribute('aria-label', label);
+      var num = el('b');
+      if (key === 'halted') num.appendChild(dcHidden('⚑ '));
+      dcText(num, String(count));
+      b.appendChild(num);
+      dcText(b, ' ' + word);
+      b.addEventListener('click', function () { DecisionsViewModel.applyTally(key); });
+      wrap.appendChild(b);
+      host.appendChild(wrap);
+    }
+    if (vm.ledgerState === 'offline' && vm.supervisor.lastSweepMin !== null) {
+      host.appendChild(el('span', null, 'as of ' + dcAge(vm.supervisor.lastSweepMin) + ' ago'));
+    }
+    entry('open', 'Show all ' + c.open + ' open', null, c.open, 'open');
+    entry('halted', 'Show only the ' + c.halted + ' halted', 'd-tally-halt', c.halted, 'halted');
+    if (c.open) {
+      var oldest = el('span', null, 'oldest ');
+      oldest.appendChild(el('b', null, dcAge(c.oldestMin)));
+      host.appendChild(oldest);
+    }
+    entry('decided', 'Show the ' + c.decided + ' decided', null, c.decided, 'decided');
+  }
+  function dcHidden(text) {
+    var s = el('span', null, text);
+    s.setAttribute('aria-hidden', 'true');
+    return s;
+  }
+  function dcSwatch(reason) {
+    var i = el('i', 'd-sw' + (reason ? ' d-m-' + reason : ''));
+    i.setAttribute('aria-hidden', 'true');
+    return i;
+  }
+  function dcRenderLegend(vm) {
+    var host = byId('d-legend');
+    if (!host) return;
+    dcClear(host);
+    function key(reason, text) {
+      var k = el('span', 'd-key');
+      k.appendChild(dcSwatch(reason));
+      dcText(k, text);
+      host.appendChild(k);
+    }
+    if (vm.segment === 'decided') {
+      host.appendChild(el('span', 'd-legend-k', 'Bar = outcome'));
+      key('done', 'lit cyan: confirmed by a commit or mail id');
+      key('pending', 'dashed cyan: pending, nothing confirmed yet');
+      return;
+    }
+    host.appendChild(el('span', 'd-legend-k', 'Meter = time waiting · full at 8h'));
+    key('halt', 'amber halted');
+    key('scan', 'cyan found in a doc or review');
+    key('rephrase', 'violet waiting on the supervisor');
+    host.appendChild(el('span', 'd-legend-k', 'Halted first, oldest first in each band'));
+  }
+  function dcRenderQuiet(vm) {
+    var sup = vm.supervisor, ago = sup.lastSweepMin === null ? '' : dcAge(sup.lastSweepMin) + ' ago';
+    var agent = byId('d-quiet-agent');
+    if (agent) agent.textContent = sup.agent;
+    var live = byId('d-quiet-live');
+    if (live) live.textContent = 'online · swept ' + ago;
+    var when = byId('d-quiet-when');
+    if (when) when.textContent = 'all clear · checked ' + ago;
+    var n = byId('d-review-n');
+    if (n) n.textContent = String(vm.counts.decided);
+  }
+  function dcRenderPendingNote(vm, listed) {
+    var unconfirmed = listed ? vm.decided.filter(function (d) { return d.status === 'answered'; }).length : 0;
+    dcShow('d-note', vm.segment === 'open' && unconfirmed > 0);
+    var text = byId('d-note-text');
+    if (text) text.textContent = unconfirmed === 1 ? '1 answer not confirmed yet.' : unconfirmed + ' answers not confirmed yet.';
+  }
+  function dcRenderBands(vm, listed, visible) {
+    var host = byId('d-bands');
+    if (!host) return;
+    dcClear(host);
+    if (!listed) return;
+    if (!vm.bands.length) { host.appendChild(dcNothing(vm)); return; }
+    var frozen = vm.ledgerState === 'offline', n = 0, stalls = 0;
+    vm.bands.forEach(function (band, bi) {
+      var hid = 'd-band-' + bi, meta = dcBandMeta(band.key);
+      var section = el('section', 'd-band d-m-' + band.key);
+      section.setAttribute('aria-labelledby', hid + '-name ' + hid + '-n');
+      var h = el('h2', 'd-band-h');
+      h.id = hid;
+      h.appendChild(dcSwatch(''));
+      if (meta.mark) h.appendChild(dcHidden(meta.mark + ' '));
+      var name = el('span', null, meta.name);
+      name.id = hid + '-name';
+      var count = el('span', 'd-band-n', String(band.items.length));
+      count.id = hid + '-n';
+      h.appendChild(name);
+      h.appendChild(count);
+      h.appendChild(el('span', 'd-band-why', meta.why));
+      section.appendChild(h);
+      var wall = el('div', 'd-wall');
+      band.stalls.forEach(function (stall) {
+        var pid = 'd-st-' + (stalls++), first = stall.items[0];
+        var box = el('section', 'd-stall');
+        box.setAttribute('aria-labelledby', [pid + '-i', pid + '-p'].concat(first.branch ? [pid + '-b'] : []).join(' '));
+        box.appendChild(dcPlate(first, 'h3', pid));
+        var signs = el('ul', 'd-signs');
+        stall.items.forEach(function (d) {
+          var li = el('li');
+          li.appendChild(dcIsOpen(d) ? dcOpenSign(d, n++, frozen) : dcDecidedSign(d, n++, frozen));
+          signs.appendChild(li);
+        });
+        box.appendChild(signs);
+        wall.appendChild(box);
+      });
+      section.appendChild(wall);
+      host.appendChild(section);
+    });
+    if (visible) dcSweepOnce(host, frozen);
+  }
+  // The page's one orchestrated motion: meters fill from empty once, on the first wall the operator sees.
+  function dcSweepOnce(host, frozen) {
+    if (dcSwept) return;
+    dcSwept = true;
+    if (frozen) return;
+    if (typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    host.classList.add('d-sweeping');
+  }
+  function dcNothing(vm) {
+    var all = dcSegmentList(vm).length, n = dcFilterCount(vm.filters);
+    var box = el('section', 'empty');
+    box.setAttribute('aria-labelledby', 'd-none-h');
+    var h = el('h3', null, n ? 'Nothing matches' : 'Nothing here');
+    h.id = 'd-none-h';
+    box.appendChild(h);
+    if (!n) {
+      box.appendChild(el('p', null, 'Nothing in ' + dcSegmentName(vm.segment) + ' right now.'));
+      return box;
+    }
+    var why = vm.filters.halted && vm.segment === 'decided'
+      ? 'A decided item no longer holds any agent.'
+      : 'Nothing in ' + dcSegmentName(vm.segment) + ' matches these filters.';
+    box.appendChild(el('p', null, why + ' ' + dcPlural(all, 'decision is', 'decisions are') + ' hidden by the filters.'));
+    var act = el('p', 'd-none-act');
+    var clear = el('button', 'btn', 'Show all ' + all);
+    clear.type = 'button';
+    clear.addEventListener('click', function () { DecisionsViewModel.clearFilters(); });
+    act.appendChild(clear);
+    box.appendChild(act);
+    return box;
+  }
+  function dcMeter(fill, i) {
+    var m = el('span', 'd-meter');
+    m.setAttribute('aria-hidden', 'true');
+    m.setAttribute('style', '--fill:' + fill.toFixed(3) + ';--i:' + i);
+    m.appendChild(el('i'));
+    return m;
+  }
+  function dcFill(d) { return Math.max(0.03, Math.min(1, d.ageMin / DECISION_HORIZON_MIN)); }
+  function dcKindBadge(d, id) {
+    var b = el('span', 'badge neutral d-kind', String(d.kind));
+    if (id) b.id = id;
+    b.setAttribute('title', dcKindTitle(d.kind));
+    if (d.detected) b.appendChild(el('span', 'd-det', '· ' + d.detected));
+    return b;
+  }
+  function dcRephraseBadge() {
+    var b = el('span', 'badge warn');
+    var pip = el('span', 'pip');
+    pip.setAttribute('aria-hidden', 'true');
+    b.appendChild(pip);
+    dcText(b, 'Rephrase requested');
+    return b;
+  }
+  // DD:750-752: an agent is "waiting on this" only while its run still holds the step that asked.
+  function dcLiveness(d) {
+    var r = dcObject(d.raised_by);
+    if (r.running && r.holding && d.blocking === true) return { key: 'waiting', label: 'waiting on this' };
+    if (r.running) return { key: 'online', label: 'online' };
+    return { key: 'offline', label: 'offline' };
+  }
+  function dcLivenessNodes(parent, d) {
+    var live = dcLiveness(d);
+    var who = el('span', 'online' + (live.key === 'offline' ? ' off' : ''));
+    var pip = el('span', 'pip');
+    pip.setAttribute('aria-hidden', 'true');
+    who.appendChild(pip);
+    dcText(who, String(dcObject(d.raised_by).agent || 'an agent'));
+    parent.appendChild(who);
+    parent.appendChild(el('span', 'd-live-l', live.label));
+  }
+  function dcHaltLine(d) {
+    if (d.blocking !== true) return '';
+    return String(dcObject(d.raised_by).agent || 'An agent') + (d.kind === 'GATE' ? ' is parked at a gate' : ' is halted on this');
+  }
+  function dcWhy(reason) {
+    return {
+      halt: 'an agent is halted on it',
+      scan: 'nothing is halted on it',
+      rephrase: 'it is waiting on the supervisor to rephrase it'
+    }[reason];
+  }
+  function dcVerb(reason) { return { halt: 'halted', scan: 'open', rephrase: 'rephrasing' }[reason]; }
+  function dcSignLink(d, cls) {
+    var a = el('a', 'sign d-sign ' + cls);
+    a.setAttribute('href', '#decisions/' + encodeURIComponent(d.id));
+    a.setAttribute('data-id', d.id);
+    a.addEventListener('click', function (e) { e.preventDefault(); DecisionsViewModel.open(d.id); });
+    return a;
+  }
+  function dcOpenSign(d, i, frozen) {
+    var r = dcReason(d), id = 'd-' + d.id, hl = dcHaltLine(d), sup = DecisionsViewModel.supervisor;
+    var a = dcSignLink(d, 'd-m-' + r + (frozen ? ' d-frozen' : ''));
+    a.setAttribute('aria-labelledby', id + '-n ' + id + '-m');
+    a.setAttribute('aria-describedby', id + '-k ' + (hl ? id + '-h ' : '') + id + '-q ' + id + '-b');
+    a.appendChild(dcMeter(dcFill(d), i));
+    var badges = el('span', 'badges');
+    badges.appendChild(dcKindBadge(d, id + '-k'));
+    if (d.status === 'rephrasing') badges.appendChild(dcRephraseBadge());
+    badges.appendChild(el('span', 'd-id', d.id));
+    a.appendChild(badges);
+    if (hl) { var line = el('span', 'gate-line', hl); line.id = id + '-h'; a.appendChild(line); }
+    var name = el('span', 'name', d.title); name.id = id + '-n'; a.appendChild(name);
+    var q = el('span', 'input d-q', d.question); q.id = id + '-q'; a.appendChild(q);
+    var by = el('span', 'd-by'); by.id = id + '-b'; dcLivenessNodes(by, d); a.appendChild(by);
+    var stale = !frozen ? '' : sup.lastSweepMin === null ? ', with no sweep yet' : ' as of the last sweep, ' + dcSpoken(sup.lastSweepMin) + ' ago';
+    var said = 'Waiting ' + dcSpoken(d.ageMin) + stale + '; ' + dcWhy(r) + '.';
+    a.appendChild(dcSignFoot(dcVerb(r) + ' ' + dcAge(d.ageMin) + (frozen ? ' · frozen' : ''), said, id + '-m', 'Answer ›'));
+    return a;
+  }
+  function dcSignFoot(label, said, saidId, go) {
+    var foot = el('span', 'step d-mlabel');
+    foot.appendChild(el('span', 'd-mtext', label));
+    var sr = el('span', 'sr-only', said);
+    sr.id = saidId;
+    foot.appendChild(sr);
+    var more = dcHidden(go);
+    more.className = 'd-go';
+    foot.appendChild(more);
+    return foot;
+  }
+  // DD:261 rule 5: with the raiser's run no longer current, an empty target means nothing can receive
+  // the answer now, or that it cannot be told yet, which delivery refuses all the same. A review answer
+  // goes to its thread whatever the run, and a decision found by scan never had a run. A failure or a
+  // withdrawal on record says what happened instead, so callers skip those.
+  function dcRuleFiveNote(d) {
+    var dest = dcObject(d.destination);
+    if (dcObject(d.raised_by).run_current !== false || dest.target !== '' || dest.method === 'review') return '';
+    return (d.detected === 'scan' ? '' : 'the run that asked has ended and ') + 'nothing is waiting for this answer';
+  }
+  // D19: an outcome is claimed only with the reference that proves it; a withdrawn decision claims none.
+  function dcOutcome(d) {
+    var v = dcObject(d.delivery), method = v.method || dcObject(d.destination).method, ref = v.ref ? String(v.ref) : '';
+    if (d.status === 'withdrawn') return { main: 'Withdrawn', ref: '', said: 'Withdrawn.' };
+    if (d.status === 'failed') { var why = v.note || 'delivery failed'; return { main: 'Failed', note: why, said: 'Failed: ' + why + '.' }; }
+    if (d.status === 'written' && ref) return { main: 'Written', ref: ref, said: 'Written, commit ' + ref + '.' };
+    if (d.status === 'delivered' && ref) return { main: 'Delivered', ref: ref, said: 'Delivered, mail ' + ref + '.' };
+    if (d.status === 'posted' && ref) return { main: 'Posted', ref: ref, said: 'Posted on the review thread.' };
+    if (d.status === 'acknowledged' && ref) {
+      var chat = dcObject(d.answer).via === 'chat';
+      var agent = v.target || dcObject(d.raised_by).agent || 'the agent';
+      return { main: (chat ? 'Answered in supervisor chat · ' : '') + 'Acknowledged', said: 'Acknowledged by ' + agent + '.' };
+    }
+    var tail = v.note || (d.status === 'answered' && dcRuleFiveNote(d)) ||
+      (method === 'doc' || method === 'gate' ? 'no commit seen yet' : method === 'review' ? 'no reply seen yet' : 'no mail id seen yet');
+    return { pending: true, main: 'Pending', ref: tail, said: 'Pending: ' + tail + '.' };
+  }
+  function dcStamp(parent, d) {
+    var oc = dcOutcome(d);
+    var s = el('span', 'd-stamp' + (oc.pending ? ' d-pending' : ''), oc.main);
+    if (oc.ref) { dcText(s, ' '); s.appendChild(el('span', 'd-stamp-ref', oc.ref)); }
+    parent.appendChild(s);
+    if (oc.note) parent.appendChild(el('span', 'd-stamp-note', oc.note));
+  }
+  function dcWhereTo(d) {
+    if (d.status === 'answered' && dcRuleFiveNote(d)) return '';
+    var v = dcObject(d.delivery), dest = dcObject(d.destination);
+    var method = v.method || dest.method, target = v.target || dest.file || dest.target || '';
+    if (!target) return '';
+    if (method === 'mail') return 'mailed to ' + target;
+    if (method === 'review') return 'on PR #' + target + '’s review thread';
+    return 'into ' + target;
+  }
+  // A recorded answer reads as the approved prototype shows it (DD:68 C-5): the chosen option's label,
+  // then the note. A key no option lists is the recorded fact, so it is shown as it is.
+  function dcRecordedAnswer(d) {
+    var a = dcObject(d.answer), note = String(a.text || '');
+    var opt = dcOptions(d).filter(function (o) { return o.key === a.choice; })[0];
+    var choice = opt ? String(opt.label) : String(a.choice || '');
+    if (!choice) return note;
+    return choice + (note ? ' (' + note + ')' : '');
+  }
+  function dcDecidedSign(d, i, frozen) {
+    var r = dcReason(d), id = 'd-' + d.id, a = d.answer ? dcObject(d.answer) : null, oc = dcOutcome(d);
+    var look = d.status === 'withdrawn' ? 'd-m-quiet' : 'd-m-' + r;
+    var link = dcSignLink(d, look + (frozen ? ' d-frozen' : ''));
+    link.setAttribute('aria-labelledby', id + '-n ' + id + '-m');
+    link.setAttribute('aria-describedby', id + '-q' + (a ? ' ' + id + '-a' : ''));
+    link.appendChild(dcMeter(1, i));
+    var badges = el('span', 'badges');
+    badges.appendChild(dcKindBadge(d));
+    badges.appendChild(el('span', 'd-id', d.id));
+    link.appendChild(badges);
+    var name = el('span', 'name', d.title); name.id = id + '-n'; link.appendChild(name);
+    var q = el('span', 'input d-q', d.question); q.id = id + '-q'; link.appendChild(q);
+    if (a) {
+      var ans = el('span', 'd-ans');
+      ans.id = id + '-a';
+      ans.appendChild(el('span', 'd-ans-k', 'Answer'));
+      dcText(ans, dcRecordedAnswer(d));
+      var to = dcWhereTo(d);
+      if (to) ans.appendChild(el('span', 'd-ans-to', to));
+      link.appendChild(ans);
+    }
+    dcStamp(link, d);
+    var when = a ? dcAgo(a.at) : '';
+    var label = a ? 'answered ' + (when || 'at an unknown time') + ' · ' + dcVia(a.via) : 'withdrawn';
+    var said = (a ? 'Answered ' + (when || 'at an unknown time') + ' via ' + dcVia(a.via) + '. ' : '') + oc.said;
+    link.appendChild(dcSignFoot(label, said, id + '-m', 'View ›'));
+    return link;
+  }
+  // Every chip names itself the way the stall's label reads ("Issue 812", "PR #830", "Branch af/x"),
+  // so the stall is labelled by its chips. No ledger record carries a URL: links are built from repo.
+  function dcPlate(d, tag, id) {
+    var repo = DecisionsViewModel.list && DecisionsViewModel.list.repo ? String(DecisionsViewModel.list.repo) : '';
+    var plate = el(tag, 'd-plate');
+    if (id) plate.id = id;
+    function chip(cls, href, key) {
+      var c = el(href ? 'a' : 'span', 'd-loc ' + cls);
+      if (id) c.id = id + '-' + key;
+      if (href) { c.setAttribute('href', href); c.setAttribute('target', '_blank'); c.setAttribute('rel', 'noopener'); }
+      return c;
+    }
+    var row1 = el('span', 'd-plate-r');
+    if (d.issue) {
+      var issue = chip('d-loc-issue', repo ? 'https://github.com/' + repo + '/issues/' + d.issue.num : '', 'i');
+      issue.appendChild(el('span', 'sr-only', 'Issue '));
+      issue.appendChild(dcHidden('#'));
+      dcText(issue, String(d.issue.num));
+      row1.appendChild(issue);
+      if (d.issue.title) {
+        var t = el('span', 'd-plate-t', d.issue.title);
+        t.setAttribute('title', d.issue.title);
+        row1.appendChild(t);
+      }
+    } else {
+      var none = chip('d-loc-none', '', 'i');
+      none.textContent = 'No issue';
+      row1.appendChild(none);
+    }
+    var row2 = el('span', 'd-plate-r');
+    if (d.pr) {
+      var pr = chip('d-loc-pr', repo ? 'https://github.com/' + repo + '/pull/' + d.pr.num : '', 'p');
+      pr.textContent = 'PR #' + d.pr.num;
+      row2.appendChild(pr);
+    } else {
+      var nopr = chip('d-loc-nopr', '', 'p');
+      nopr.textContent = 'No PR';
+      nopr.setAttribute('title', 'This branch has no pull request yet, so nobody can review it');
+      row2.appendChild(nopr);
+    }
+    if (d.branch) {
+      var path = String(d.branch).split('/').map(encodeURIComponent).join('/');
+      var br = chip('d-loc-branch', repo ? 'https://github.com/' + repo + '/tree/' + path : '', 'b');
+      br.setAttribute('title', d.branch);
+      br.appendChild(el('span', 'sr-only', 'Branch '));
+      dcText(br, String(d.branch));
+      row2.appendChild(br);
+    }
+    plate.appendChild(row1);
+    plate.appendChild(row2);
+    return plate;
+  }
+
+  // ---- the counter dialog ----
+  function dcFind(id) {
+    var list = DecisionsViewModel.list;
+    if (!list) return null;
+    return list.open.concat(list.decided).filter(function (d) { return d.id === id; })[0] || null;
+  }
+  function dcOptions(d) { return Array.isArray(d.options) ? d.options : []; }
+  function dcQueued() {
+    var sup = DecisionsViewModel.supervisor;
+    return !!(sup && !sup.running);
+  }
+  function dcFieldValue(id) {
+    var box = byId(id);
+    return box ? String(box.value || '') : '';
+  }
+  function dcFocus(id) {
+    var n = byId(id);
+    if (n && typeof n.focus === 'function') n.focus();
+  }
+  function dcLaunchSentence(caller) {
+    return caller.session
+      ? 'This console was started inside agent session ' + caller.session + ' and cannot record your answer. Restart it from an operator shell.'
+      : 'This console was started inside an agent session and cannot record your answer. Restart it from an operator shell.';
+  }
+  function dcAgentCaller() {
+    var caller = DecisionsViewModel.list ? dcObject(DecisionsViewModel.list.caller) : {};
+    return caller.authority === 'agent' ? caller : null;
+  }
+  function dcMethodSentence(d) {
+    var dest = dcObject(d.destination), file = dest.file || dest.target || '';
+    var nothing = d.status === 'failed' || d.status === 'withdrawn' ? '' : dcRuleFiveNote(d);
+    var branch = d.branch ? ' on ' + d.branch : '';
+    if (nothing) return cap(nothing) + '.';
+    if (dest.method === 'mail') {
+      var target = dest.target || dcObject(d.raised_by).agent;
+      if (!target) return 'The supervisor delivers it.';
+      var live = dcLiveness(d);
+      return 'Will be mailed to ' + target + ', which is ' +
+        (live.key === 'offline' ? 'offline' : 'online') + (live.key === 'waiting' ? ' and waiting on this answer' : '') + '.';
+    }
+    if (dest.method === 'doc' && file) return 'The supervisor will write it into ' + file + (dest.section ? ' › ' + dest.section : '') + branch + '.';
+    if (dest.method === 'gate' && dest.target) return 'Written into ' + file + branch + ' by the supervisor';
+    if (dest.method === 'review' && dest.target) return 'The supervisor will reply on PR #' + dest.target + '’s review thread.';
+    return 'The supervisor delivers it.';
+  }
+  // D18: a console that af reads as an agent can record nothing, so that is said before anything else.
+  function dcDestination(d) {
+    var caller = dcAgentCaller();
+    if (caller) return dcLaunchSentence(caller);
+    var method = dcMethodSentence(d), sup = DecisionsViewModel.supervisor || {}, r = dcObject(d.raised_by);
+    if (!sup.running) return 'The supervisor isn’t running, so your answer waits in its mailbox. Once it starts: ' + method;
+    if (sup.recovery === 'halted') return 'The supervisor’s recovery breaker is latched, so your answer waits in its mailbox. Once it is reset: ' + method;
+    if (r.running && r.run_current && !r.holding && dcObject(d.destination).method === 'mail') {
+      return r.agent + ' continued past the step that asked; your answer reaches it as mail';
+    }
+    return method;
+  }
+  function dcStepWords(method) {
+    if (method === 'doc' || method === 'gate') return { moving: 'Writing', landed: 'Written', ack: false, proof: 'only once a commit is seen', ref: 'commit ' };
+    if (method === 'review') return { moving: 'Posting', landed: 'Posted', ack: false, proof: 'only once a reply is seen', ref: '' };
+    return { moving: 'Delivering', landed: 'Delivered', ack: true, proof: 'only once a mail id is seen', ref: 'mail ' };
+  }
+  function dcAckWait(d) {
+    var r = dcObject(d.raised_by), live = dcLiveness(d);
+    if (live.key === 'offline') return r.agent + ' is offline; it reads it on its next start';
+    return 'waiting for ' + r.agent + ' to read it';
+  }
+  // D20: no step after Answered is lit unless a read carries the reference that proves it.
+  function dcLifecycle(d) {
+    var vm = DecisionViewModel, v = d.delivery ? dcObject(d.delivery) : null, a = d.answer ? dcObject(d.answer) : null;
+    var words = dcStepWords((v && v.method) || dcObject(d.destination).method);
+    var answered = !!a || (vm.mode === 'sent' && vm.decision === d);
+    var steps = [{ key: 'raised', label: 'Raised', state: 'done', meta: dcAgo(d.raised_at) }];
+    if (d.rephrase && !answered) {
+      steps.push({ key: 'reph', label: 'Rephrase requested', state: 'done', meta: dcAgo(d.rephrase.at) });
+      steps.push({ key: 'rephd', label: 'Rephrased', state: d.status === 'rephrasing' ? 'pending' : 'done', meta: d.status === 'rephrasing' ? 'waiting on the supervisor' : '' });
+    }
+    if (answered || d.status !== 'withdrawn') {
+      steps.push({ key: 'answered', label: 'Answered', state: answered ? 'done' : 'todo', meta: a ? [dcAgo(a.at), dcVia(a.via)].filter(Boolean).join(' · ') : answered ? 'just now · web' : '' });
+    }
+    if (d.status === 'withdrawn') {
+      steps.push({ key: 'landed', label: words.landed, state: 'skip', meta: 'withdrawn' });
+      return steps;
+    }
+    var moving = { key: 'moving', label: words.moving, state: 'todo', meta: '' };
+    var landed = { key: 'landed', label: words.landed, state: 'todo', meta: '' };
+    var ack = words.ack ? { key: 'ack', label: 'Acknowledged', state: 'todo', meta: '' } : null;
+    var ref = v && v.ref ? String(v.ref) : '';
+    if (answered) {
+      if (v && v.state === 'failed') {
+        moving.state = 'pending';
+        moving.meta = v.note || 'delivery failed';
+      } else if (v && DECISION_LANDED.indexOf(v.state) >= 0 && ref) {
+        moving.state = 'done';
+        moving.meta = dcAgo(v.at);
+        landed.state = 'done';
+        landed.meta = words.ref + ref;
+        if (ack) {
+          ack.state = v.state === 'acknowledged' ? 'done' : 'pending';
+          ack.meta = v.state === 'acknowledged' ? dcAgo(v.at) : dcAckWait(d);
+        }
+      } else if (dcQueued()) {
+        moving.state = 'pending';
+        moving.meta = 'queued in the supervisor’s mailbox';
+        landed.state = 'unknown';
+        landed.meta = 'not until the supervisor runs';
+      } else {
+        moving.state = 'pending';
+        moving.meta = (v && v.note) || (d.status === 'answered' && dcRuleFiveNote(d)) || 'not yet confirmed';
+        landed.meta = words.proof;
+      }
+    }
+    steps.push(moving, landed);
+    if (ack) steps.push(ack);
+    return steps;
+  }
+  function dcIsDecided(d) { return !dcIsOpen(d); }
+  function dcOpenDialog(d) {
+    var vm = DecisionViewModel;
+    vm.decision = d;
+    vm.mode = dcIsDecided(d) ? 'readonly' : 'answer';
+    vm.choice = null;
+    vm.note = '';
+    vm.error = null;
+    vm.rephrase = { asked: '', guidance: '' };
+    vm.reloadOnRead = false;
+    dcRenderDialog();
+    var dlg = byId('dc');
+    if (!dlg) return;
+    if (!dlg.open) {
+      if (typeof dlg.showModal === 'function') dlg.showModal(); else dlg.setAttribute('open', '');
+    }
+    dcHostToast(dlg);
+    dcFocus('dc-title');
+  }
+  // An open modal makes <body> inert, so the shell's toast moves into the dialog while it is open.
+  function dcHostToast(dlg) {
+    var t = byId('toast');
+    if (t && t.parentNode !== dlg) dlg.appendChild(t);
+  }
+  function dcDialogClosed() {
+    var t = byId('toast'), dlg = byId('dc');
+    if (t && dlg && t.parentNode === dlg) document.body.appendChild(t);
+    var vm = DecisionViewModel;
+    vm.decision = null;
+    vm.mode = 'answer';
+    vm.choice = null;
+    vm.note = '';
+    vm.error = null;
+    vm.destination = '';
+    vm.rephrase = { asked: '', guidance: '' };
+    vm.lifecycle = [];
+    vm.reloadOnRead = false;
+    // The typed fields go with the dialog; left in place they would hold back every build reload.
+    dcClear(byId('dc-body'));
+    dcClear(byId('dc-foot'));
+    if (AppViewModel.currentRoute.indexOf('decisions/') === 0) AppViewModel.navigate('decisions');
+  }
+  function dcResolvePending() {
+    var vm = DecisionViewModel, Ds = DecisionsViewModel, id = vm.pendingId;
+    if (!id) return;
+    // The read that resolves a deep link can land after the operator has gone elsewhere; it must not pull them back.
+    if (AppViewModel.currentRoute !== 'decisions/' + id) { vm.pendingId = ''; return; }
+    if (!Ds.list || Ds.ledgerState === 'loading' || Ds.ledgerState === 'unreadable') return;
+    vm.pendingId = '';
+    var d = dcFind(id);
+    if (!d) {
+      AppViewModel.navigate('decisions');
+      toast('There is no decision ' + id + '.');
+      return;
+    }
+    dcOpenDialog(d);
+  }
+  function dcSyncDialog() {
+    dcResolvePending();
+    var vm = DecisionViewModel, dlg = byId('dc');
+    if (!vm.decision || !dlg || !dlg.open) return;
+    var fresh = dcFind(vm.decision.id);
+    if (!fresh) return;
+    if (vm.reloadOnRead) {
+      vm.reloadOnRead = false;
+      vm.decision = fresh;
+      vm.mode = dcIsDecided(fresh) ? 'readonly' : 'answer';
+      dcRenderDialog();
+      return;
+    }
+    if (vm.mode === 'sent' || vm.mode === 'readonly') {
+      vm.decision = fresh;
+      vm.lifecycle = dcLifecycle(fresh);
+      dcRenderSteps();
+      if (vm.mode === 'sent') {
+        vm.destination = dcDestination(fresh);
+        dcRenderMeta(fresh, 'pending', false);
+        var sent = dcSetDestText(byId('dc-body'), vm.destination);
+        if (sent) sent.classList.toggle('d-queued', dcQueued());
+      }
+      return;
+    }
+    // The operator may be typing, so the lines are rewritten in place rather than the body rebuilt.
+    vm.destination = dcDestination(fresh);
+    var line = dcSetDestText(byId('dc-answer'), vm.destination);
+    if (line) line.classList.toggle('d-queued', dcQueued());
+    dcSetDestText(byId('dc-reph'), dcRephraseDest(fresh));
+  }
+  function dcSetDestText(area, text) {
+    var line = area ? area.querySelector('.d-dest') : null;
+    if (line && line.lastChild) line.lastChild.textContent = text;
+    return line;
+  }
+  function dcAwaitingDelivery() {
+    var vm = DecisionViewModel, d = vm.decision, dlg = byId('dc');
+    if (!d || !dlg || dlg.open !== true || d.status === 'withdrawn') return false;
+    if (d.delivery && d.delivery.ref) return false;
+    return vm.mode === 'sent' || d.status === 'answered' || d.status === 'failed';
+  }
+  function dcRefuse(message, focusId) {
+    DecisionViewModel.error = message;
+    dcShowError();
+    dcFocus(focusId);
+    return Promise.resolve();
+  }
+  // Discrepancy 17: a 409 while af reads this console as an agent is the launch-context refusal,
+  // whatever English the verb used, so the page says its own sentence instead of relaying the verb's.
+  function dcWriteFailed(env) {
+    var vm = DecisionViewModel, message = env && env.message ? String(env.message) : 'The console could not send this.';
+    if (env && env._status === 409) {
+      var caller = dcAgentCaller();
+      vm.error = caller ? dcLaunchSentence(caller) : message;
+      if (vm.mode === 'rephrase') vm.mode = 'answer';
+      vm.reloadOnRead = true;
+      dcShowError();
+      toast(vm.error);
+      DecisionsViewModel.load(false);
+      return;
+    }
+    vm.error = message;
+    dcShowError();
+  }
+  function dcShowError() {
+    var vm = DecisionViewModel;
+    var box = byId(vm.mode === 'rephrase' ? 'dc-reph-err' : 'dc-err');
+    if (!box) return;
+    box.textContent = vm.error || '';
+    box.hidden = !vm.error;
+  }
+  function dcRenderDialog() {
+    var vm = DecisionViewModel, d = vm.decision, dlg = byId('dc');
+    if (!d || !dlg) return;
+    var Ds = DecisionsViewModel, open = vm.mode !== 'readonly', frozen = open && Ds.ledgerState === 'offline' && vm.mode !== 'sent';
+    var r = vm.mode === 'sent' ? 'pending' : dcReason(d);
+    vm.destination = open ? dcDestination(d) : dcWentTo(d);
+    vm.lifecycle = dcLifecycle(d);
+    dlg.className = 'd-counter d-m-' + (r === 'fail' ? 'fail' : r) + (frozen ? ' d-frozen' : '');
+    var meter = byId('dc-meter');
+    if (meter) meter.setAttribute('style', '--fill:' + (open && vm.mode !== 'sent' ? dcFill(d) : 1).toFixed(3));
+    var badges = byId('dc-badges');
+    if (badges) {
+      dcClear(badges);
+      badges.appendChild(dcKindBadge(d));
+      if (d.status === 'rephrasing') badges.appendChild(dcRephraseBadge());
+      badges.appendChild(el('span', 'd-id', d.id));
+    }
+    var title = byId('dc-title');
+    if (title) title.textContent = d.title;
+    dcRenderMeta(d, r, frozen);
+    var body = byId('dc-body');
+    if (body) {
+      dcClear(body);
+      body.appendChild(dcPlate(d, 'p', ''));
+      var q = el('p', 'd-dq', d.question);
+      q.id = 'dc-q';
+      body.appendChild(q);
+      if (vm.mode === 'readonly') dcReadonlyBody(body, d);
+      else if (vm.mode === 'sent') dcSentBody(body, d);
+      else dcOpenBody(body, d);
+    }
+    dcRenderSteps();
+    dcRenderFoot();
+    dcShowError();
+  }
+  function dcRenderMeta(d, r, frozen) {
+    var vm = DecisionViewModel, meta = byId('dc-meta');
+    if (!meta) return;
+    dcClear(meta);
+    if (vm.mode === 'readonly') {
+      var stamp = el('p');
+      dcStamp(stamp, d);
+      meta.appendChild(stamp);
+      if (d.answer) {
+        var when = el('p', 'd-dmeter');
+        when.appendChild(el('span', 'd-mtext', 'answered ' + (dcAgo(d.answer.at) || 'at an unknown time')));
+        dcText(when, 'via ' + dcVia(d.answer.via));
+        meta.appendChild(when);
+      }
+      return;
+    }
+    if (vm.mode === 'sent') {
+      var queued = dcQueued();
+      meta.appendChild(el('p', 'd-sentline' + (queued ? ' d-queued' : ''), queued ? 'Queued · the supervisor isn’t running' : 'Answer sent · ' + vm.destination));
+      return;
+    }
+    var hl = dcHaltLine(d);
+    if (hl) meta.appendChild(el('p', 'gate-line', hl));
+    var m = el('p', 'd-dmeter');
+    m.appendChild(el('span', 'd-mtext', dcVerb(r) + ' ' + dcAge(d.ageMin) + (frozen ? ' · frozen' : '')));
+    m.appendChild(dcHidden('meter full at 8h'));
+    m.appendChild(el('span', 'sr-only', 'Waiting ' + dcSpoken(d.ageMin) + '; ' + dcWhy(r) + '.'));
+    meta.appendChild(m);
+    var by = el('p', 'd-by');
+    dcLivenessNodes(by, d);
+    meta.appendChild(by);
+  }
+  function dcProvenance(d) {
+    var s = dcObject(d.source), p = el('p', 'd-prov'), parts = [];
+    if (d.detected === 'scan') parts.push(['Found by scan']);
+    else parts.push(['Raised by ', el('b', null, String(dcObject(d.raised_by).agent || 'an agent'))]);
+    if (s.label) parts.push([String(s.label) + (s.subject ? ' “' + s.subject + '”' : '')]);
+    if (s.file) parts.push([el('b', null, String(s.file)), s.section ? ' § ' + s.section : '']);
+    parts.push([dcAge(d.ageMin) + ' ago']);
+    parts.forEach(function (part, i) {
+      if (i) dcText(p, ' · ');
+      part.forEach(function (x) { if (typeof x === 'string') { if (x) dcText(p, x); } else p.appendChild(x); });
+    });
+    return p;
+  }
+  function dcFold(summary, open) {
+    var f = el('details', 'd-fold');
+    if (open) f.setAttribute('open', '');
+    var s = el('summary');
+    if (typeof summary === 'string') s.textContent = summary; else s.appendChild(summary);
+    f.appendChild(s);
+    return f;
+  }
+  function dcContextFold(d) {
+    var s = dcObject(d.source), head = el('span');
+    if (s.label === 'mail') head.textContent = 'Context · the mail as sent';
+    else if (s.label === 'gate') head.textContent = 'Context · the gate';
+    else if (s.label === 'review') head.textContent = 'Context · the review thread';
+    else if (s.file) { dcText(head, 'Context · '); head.appendChild(el('span', 'd-src', String(s.file))); }
+    else head.textContent = 'Context';
+    var f = dcFold(head, true);
+    f.appendChild(el('pre', null, String(d.excerpt || '')));
+    return f;
+  }
+  function dcHistoryFold(d) {
+    var thread = Array.isArray(d.thread) ? d.thread : [];
+    var original = d.original ? dcObject(d.original) : null;
+    var f = dcFold('History · ' + (thread.length + (original ? 1 : 0)), false);
+    var ol = el('ol', 'd-hist');
+    if (original) {
+      var o = el('li');
+      o.appendChild(el('span', 'd-h-who', 'original'));
+      o.appendChild(el('p', null, [original.title, original.question].filter(Boolean).join(' · ')));
+      ol.appendChild(o);
+    }
+    thread.forEach(function (t) {
+      var li = el('li');
+      li.appendChild(el('span', 'd-h-who', String(t.who || '')));
+      li.appendChild(el('span', 'd-h-at', dcAgo(t.at)));
+      li.appendChild(el('p', null, String(t.text || '')));
+      ol.appendChild(li);
+    });
+    f.appendChild(ol);
+    return f;
+  }
+  function dcRephraseAsked(d) {
+    var r = dcObject(d.rephrase), box = el('div', 'd-rq');
+    box.appendChild(el('p', 'd-rq-h', 'Rephrase requested' + (dcAgo(r.at) ? ' · ' + dcAgo(r.at) : '')));
+    var asked = el('p');
+    asked.appendChild(el('span', 'd-rq-k', 'You asked'));
+    dcText(asked, String(r.asked || ''));
+    box.appendChild(asked);
+    if (r.guidance) {
+      var g = el('p');
+      g.appendChild(el('span', 'd-rq-k', 'Your guidance'));
+      dcText(g, String(r.guidance));
+      box.appendChild(g);
+    }
+    box.appendChild(el('p', 'd-rq-s', 'Sent to the supervisor. The question comes back here restated, with the original kept.'));
+    return box;
+  }
+  function dcDestLine(key, text, cls) {
+    var p = el('p', 'd-dest' + (cls ? ' ' + cls : ''));
+    p.appendChild(el('span', 'd-dest-k', key));
+    p.appendChild(el('span', null, text));
+    return p;
+  }
+  function dcErrBox() {
+    var err = el('p', 'validation');
+    err.id = 'dc-err';
+    err.setAttribute('role', 'alert');
+    err.hidden = true;
+    return err;
+  }
+  function dcOpenBody(body, d) {
+    var vm = DecisionViewModel;
+    body.appendChild(dcProvenance(d));
+    if (d.rephrase && d.status === 'rephrasing') body.appendChild(dcRephraseAsked(d));
+    body.appendChild(dcContextFold(d));
+    var area = el('section', 'd-answer');
+    area.id = 'dc-answer';
+    area.setAttribute('aria-label', 'Your answer');
+    area.hidden = vm.mode === 'rephrase';
+    var opts = dcOptions(d);
+    if (opts.length) area.appendChild(dcOptionGroup(opts));
+    area.appendChild(dcNoteRow(opts.length > 0));
+    area.appendChild(dcDestLine('Where it goes', vm.destination, dcQueued() ? 'd-queued' : ''));
+    area.appendChild(dcErrBox());
+    body.appendChild(area);
+    body.appendChild(dcRephraseArea(d));
+    body.appendChild(dcLifeSection('What happens to your answer'));
+    body.appendChild(dcHistoryFold(d));
+  }
+  function dcOptionGroup(opts) {
+    var vm = DecisionViewModel;
+    var group = el('fieldset', 'd-opts');
+    group.setAttribute('aria-labelledby', 'dc-opts-h');
+    var legend = el('legend', 'd-h3', 'Pick an answer');
+    legend.id = 'dc-opts-h';
+    group.appendChild(legend);
+    var grid = el('div', 'd-opt-grid');
+    opts.forEach(function (o, i) {
+      var key = String(o.key), label = el('label', 'd-opt');
+      var radio = el('input');
+      radio.type = 'radio';
+      radio.setAttribute('name', 'dc-choice');
+      radio.value = key;
+      radio.checked = vm.choice === key;
+      radio.setAttribute('aria-labelledby', 'dc-o' + i);
+      radio.setAttribute('aria-describedby', 'dc-oi' + i);
+      radio.addEventListener('change', function () { if (radio.checked) DecisionViewModel.choose(key); });
+      label.appendChild(radio);
+      var mark = dcHidden(key.length <= 2 ? key : String(i + 1));
+      mark.className = 'd-opt-k';
+      label.appendChild(mark);
+      var name = el('span', 'd-opt-l', String(o.label || key));
+      name.id = 'dc-o' + i;
+      var implication = el('span', 'd-opt-i', String(o.implication || ''));
+      implication.id = 'dc-oi' + i;
+      label.appendChild(name);
+      label.appendChild(implication);
+      grid.appendChild(label);
+    });
+    group.appendChild(grid);
+    return group;
+  }
+  // gap 25: free text is the answer only when the decision offers no options; otherwise it is a note.
+  function dcNoteRow(hasOptions) {
+    var row = el('div', 'formrow');
+    var label = el('label', 'lbl', hasOptions ? 'Note ' : 'Your answer ');
+    label.setAttribute('for', 'dc-note');
+    label.appendChild(el('span', hasOptions ? 'opt' : 'req', hasOptions ? 'optional · sent with your answer' : 'required'));
+    var box = el('textarea', 'field w');
+    box.id = 'dc-note';
+    box.setAttribute('rows', '3');
+    box.setAttribute('aria-required', String(!hasOptions));
+    box.setAttribute('placeholder', hasOptions ? 'Why this one, or anything the agent should know' : 'Answer in your own words. This one has no options to pick from.');
+    box.value = DecisionViewModel.note;
+    box.addEventListener('input', function () { DecisionViewModel.note = box.value; });
+    row.appendChild(label);
+    row.appendChild(box);
+    return row;
+  }
+  function dcRephraseArea(d) {
+    var vm = DecisionViewModel;
+    var area = el('section', 'd-reph');
+    area.id = 'dc-reph';
+    area.setAttribute('aria-labelledby', 'dc-reph-h');
+    area.hidden = vm.mode !== 'rephrase';
+    var h = el('h3', 'd-h3', 'Rephrase this');
+    h.id = 'dc-reph-h';
+    area.appendChild(h);
+    area.appendChild(el('p', 'd-reph-lede', 'Say what is unclear. The supervisor gets the question restated and brings it back here with the original kept underneath. Nothing is answered, and the decision stays open.'));
+    area.appendChild(dcConfuseRow());
+    area.appendChild(dcGuideRow());
+    area.appendChild(dcDestLine('Where it goes', dcRephraseDest(d), 'd-to-sup'));
+    var err = el('p', 'validation');
+    err.id = 'dc-reph-err';
+    err.setAttribute('role', 'alert');
+    err.hidden = true;
+    area.appendChild(err);
+    return area;
+  }
+  function dcRephraseDest(d) {
+    return dcQueued()
+      ? 'To the supervisor’s mailbox. It isn’t running, so the request waits there.'
+      : 'To the supervisor. ' + String(dcObject(d.raised_by).agent || 'The agent') + ' is not answered and keeps waiting.';
+  }
+  function dcConfuseRow() {
+    var row = el('div', 'formrow');
+    var label = el('label', 'lbl', 'What’s confusing? ');
+    label.setAttribute('for', 'dc-confuse');
+    label.appendChild(el('span', 'req', 'required'));
+    var box = el('textarea', 'field w');
+    box.id = 'dc-confuse';
+    box.setAttribute('rows', '3');
+    box.setAttribute('aria-required', 'true');
+    box.setAttribute('placeholder', 'What would you need to know to answer?');
+    box.value = DecisionViewModel.rephrase.asked;
+    row.appendChild(label);
+    row.appendChild(box);
+    return row;
+  }
+  function dcGuideRow() {
+    var row = el('div', 'formrow');
+    var label = el('label', 'lbl', 'Guidance for the rephrase ');
+    label.setAttribute('for', 'dc-guide');
+    label.appendChild(el('span', 'opt', 'optional'));
+    var box = el('textarea', 'field w');
+    box.id = 'dc-guide';
+    box.setAttribute('rows', '2');
+    box.setAttribute('placeholder', 'e.g. Put the options side by side, with what each one costs');
+    box.value = DecisionViewModel.rephrase.guidance;
+    row.appendChild(label);
+    row.appendChild(box);
+    return row;
+  }
+  function dcLifeSection(heading) {
+    var life = el('section', 'd-life');
+    life.setAttribute('aria-labelledby', 'dc-life-h');
+    var h = el('h3', 'd-h3', heading);
+    h.id = 'dc-life-h';
+    h.setAttribute('tabindex', '-1');
+    life.appendChild(h);
+    var steps = el('ol', 'd-steps');
+    steps.id = 'dc-steps';
+    life.appendChild(steps);
+    return life;
+  }
+  function dcAnswerText(d) {
+    var vm = DecisionViewModel, a = d.answer ? dcObject(d.answer) : null;
+    if (a) return dcRecordedAnswer(d);
+    var opt = dcOptions(d).filter(function (o) { return o.key === vm.choice; })[0];
+    var note = vm.note.trim();
+    if (!opt) return note;
+    return String(opt.label) + (note ? ' (' + note + ')' : '');
+  }
+  function dcSentBody(body, d) {
+    var answered = el('div', 'd-answered');
+    answered.appendChild(el('p', 'd-h3', 'Your answer'));
+    answered.appendChild(el('p', 'd-answered-t', dcAnswerText(d)));
+    answered.appendChild(el('p', 'd-prov', 'Answered here, on the web · just now'));
+    body.appendChild(answered);
+    body.appendChild(dcDestLine('Where it goes', DecisionViewModel.destination, dcQueued() ? 'd-queued' : ''));
+    body.appendChild(dcErrBox());
+    body.appendChild(dcLifeSection('What happens to your answer'));
+    body.appendChild(dcHistoryFold(d));
+  }
+  function dcWentTo(d) {
+    if (d.status === 'withdrawn') return 'Nothing goes out: the decision was withdrawn.';
+    var to = dcWhereTo(d);
+    return (to ? 'Answer ' + to + '. ' : '') + dcOutcome(d).said;
+  }
+  function dcReadonlyBody(body, d) {
+    var a = d.answer ? dcObject(d.answer) : null, oc = dcOutcome(d);
+    if (a) {
+      var answered = el('div', 'd-answered');
+      answered.appendChild(el('p', 'd-h3', 'The answer'));
+      answered.appendChild(el('p', 'd-answered-t', dcRecordedAnswer(d)));
+      answered.appendChild(el('p', 'd-prov', (a.via === 'web' ? 'Answered here, on the web' : 'Answered via ' + dcVia(a.via)) +
+        (dcAgo(a.at) ? ' · ' + dcAgo(a.at) : '')));
+      body.appendChild(answered);
+    }
+    body.appendChild(dcDestLine(oc.pending || d.status === 'failed' ? 'Where it goes' : 'Where it went', DecisionViewModel.destination, ''));
+    body.appendChild(dcErrBox());
+    body.appendChild(dcLifeSection('What happened'));
+    body.appendChild(el('p', 'd-ro', 'This decision is closed and kept as a record. To reopen it, ask the supervisor.'));
+    body.appendChild(dcHistoryFold(d));
+  }
+  function dcRenderSteps() {
+    var said = { done: 'done', pending: 'pending, not yet confirmed', todo: 'not yet', unknown: 'unknown', skip: 'not needed' };
+    var host = byId('dc-steps');
+    if (!host) return;
+    dcClear(host);
+    DecisionViewModel.lifecycle.forEach(function (s) {
+      var li = el('li', 'd-step d-s-' + s.state);
+      li.appendChild(el('span', 'd-step-l', s.label));
+      if (s.meta) li.appendChild(el('span', 'd-step-m', s.meta));
+      li.appendChild(el('span', 'sr-only', ', ' + said[s.state]));
+      host.appendChild(li);
+    });
+  }
+  function dcRenderFoot() {
+    var vm = DecisionViewModel, foot = byId('dc-foot');
+    if (!foot) return;
+    dcClear(foot);
+    if (vm.mode === 'answer') {
+      var reph = el('button', 'btn', 'Rephrase this');
+      reph.type = 'button';
+      reph.id = 'dc-reph-open';
+      reph.addEventListener('click', function () { DecisionViewModel.openRephrase(); });
+      var send = el('button', 'btn primary', 'Send to supervisor');
+      send.type = 'button';
+      send.id = 'dc-send';
+      send.addEventListener('click', function () { DecisionViewModel.send(); });
+      foot.appendChild(reph);
+      foot.appendChild(el('span', 'd-grow'));
+      foot.appendChild(send);
+      return;
+    }
+    if (vm.mode === 'rephrase') {
+      var cancel = el('button', 'btn', 'Cancel');
+      cancel.type = 'button';
+      cancel.id = 'dc-reph-cancel';
+      cancel.addEventListener('click', function () { DecisionViewModel.cancelRephrase(); });
+      var ask = el('button', 'btn primary', 'Send rephrase request');
+      ask.type = 'button';
+      ask.id = 'dc-reph-send';
+      ask.addEventListener('click', function () { DecisionViewModel.sendRephrase(); });
+      foot.appendChild(cancel);
+      foot.appendChild(el('span', 'd-grow'));
+      foot.appendChild(ask);
+      return;
+    }
+    foot.appendChild(el('span', 'd-grow'));
+    var done = el('button', 'btn primary', 'Back to the wall');
+    done.type = 'button';
+    done.id = 'dc-done';
+    done.addEventListener('click', function () { DecisionViewModel.close(); });
+    foot.appendChild(done);
+  }
+  function dcMeasureTopbar() {
+    var bar = document.querySelector('.topbar'), view = byId('view-decisions');
+    if (!bar || !view || !view.style || typeof view.style.setProperty !== 'function' || typeof bar.getBoundingClientRect !== 'function') return;
+    var h = Math.ceil(bar.getBoundingClientRect().height);
+    if (h > 0) view.style.setProperty('--topbar-h', h + 'px');
+  }
+  function dcWire() {
+    document.querySelectorAll('#view-decisions [data-seg]').forEach(function (b) {
+      b.addEventListener('click', function () { DecisionsViewModel.setSegment(b.getAttribute('data-seg')); });
+    });
+    document.querySelectorAll('#view-decisions [data-src]').forEach(function (b) {
+      b.addEventListener('click', function () { DecisionsViewModel.toggleSource(b.getAttribute('data-src')); });
+    });
+    document.querySelectorAll('#view-decisions [data-loc]').forEach(function (b) {
+      b.addEventListener('click', function () { DecisionsViewModel.setLocation(b.getAttribute('data-loc')); });
+    });
+    var halted = byId('d-halted'); if (halted) halted.addEventListener('click', function () { DecisionsViewModel.toggleHalted(); });
+    var clear = byId('d-clear-all'); if (clear) clear.addEventListener('click', function () { DecisionsViewModel.clearFilters(); });
+    var retry = byId('d-retry'); if (retry) retry.addEventListener('click', function () { DecisionsViewModel.load(false); });
+    var see = byId('d-see-decided'); if (see) see.addEventListener('click', function () { DecisionsViewModel.setSegment('decided'); });
+    var review = byId('d-review-decided');
+    if (review) review.addEventListener('click', function (e) { e.preventDefault(); DecisionsViewModel.setSegment('decided'); });
+    var bands = byId('d-bands');
+    // The meters start staggered, so the sweep is over only when the last one finishes.
+    if (bands) bands.addEventListener('animationend', function (e) {
+      if (e.animationName !== 'd-sweep') return;
+      var meters = bands.querySelectorAll('.d-meter > i');
+      if (e.target === meters[meters.length - 1]) bands.classList.remove('d-sweeping');
+    });
+    var x = byId('dc-x'); if (x) x.addEventListener('click', function () { DecisionViewModel.close(); });
+    var form = byId('dc-form'); if (form) form.addEventListener('submit', function (e) { e.preventDefault(); });
+    var dlg = byId('dc'); if (dlg) dlg.addEventListener('close', function () { dcDialogClosed(); });
+  }
+
+  // =========================================================================
   // AppViewModel — shell / nav / staleness.
   // =========================================================================
   var AppViewModel = {
@@ -3000,6 +4551,15 @@
         this.currentRoute = route;
         syncNav('floor');
         AgentDetailViewModel.activate(route.slice(6));
+        return;
+      }
+      if (route.indexOf('decisions/') === 0) {
+        this.currentRoute = route;
+        syncNav('decisions');
+        showDecisions();
+        dcRender(false);
+        DecisionViewModel.activate(route.slice('decisions/'.length));
+        DecisionsViewModel.load(false);
         return;
       }
       // #534: the formulas family lives in the transplanted prototype behind #formulaFrame.
@@ -3045,6 +4605,7 @@
       // #580: below syncNav(route) deliberately. Above it the highlight would never move; below
       // goHome() the branch would still run, but after the route had been reset to Floor.
       if (route === 'telemetry') { TelemetryViewModel.activate(); return; }
+      if (route === 'decisions') { showDecisions(); dcRender(false); DecisionsViewModel.load(false); return; }
       if (route === 'floor') { showFloor(); return; }
       this.goHome();                                                // unknown route → home, silently
     },
@@ -3357,6 +4918,7 @@
       a.addEventListener('click', function (e) { e.preventDefault(); AppViewModel.navigate(a.getAttribute('data-route')); });
     });
     byId('brand-home').addEventListener('click', function () { AppViewModel.goHome(); });
+    dcWire();
   }
 
   // ---- boot ----
@@ -3365,6 +4927,9 @@
     syncNav(AppViewModel.currentRoute);                            // JS owns the initial highlight (not the frozen HTML attr)
     // The first refresh is no operator request either, and the page's build was minted moments ago.
     FloorViewModel.refresh(true);
+    // The nav count is the Decisions tab's only presence on other views, so the ledger is read at boot.
+    dcRestoreView();
+    DecisionsViewModel.load(true);
     // A build reload lands the operator on the route they asked for; the key is consumed so a later
     // manual reload starts at the Floor as before.
     var route = '';
@@ -3380,6 +4945,9 @@
       // Poll the open agent-detail view too (poll-ONLY-while-open) — keyed on the
       // parameterized "agent/" route so the snapshot refreshes every 5s exactly while it is visible.
       if (AppViewModel.currentRoute.indexOf('agent/') === 0) { AgentDetailViewModel.refresh(true); }
+      // The nav count every sixth tick, and every tick while the open dialog waits on a delivery proof.
+      dcTicks++;
+      if (dcTicks % 6 === 0 || dcAwaitingDelivery()) { DecisionsViewModel.load(true); }
     }, 5000);
     setInterval(tickStale, 1000);                                  // honest staleness clock
     window.setTimeout(function () { document.body.classList.remove('boot'); }, 1400);
@@ -3389,9 +4957,9 @@
   else boot();
 
   // expose for verification / debugging (the logical view-model contract)
-  window.setAuthToken = setAuthToken; // #502 T10: operator/console pastes the startup token here
+  window.setAuthToken = setAuthToken;
   // window.API stays exposed for verification and for shell-level consumers; the transplanted
-  // formula editor (#534) talks to the write tier through its own live-store module instead.
+  // formula editor (#534) talks to the server through its own live-store module instead.
   window.API = API;
   window.AppViewModel = AppViewModel;
   window.PowerBarViewModel = PowerBarViewModel;
@@ -3403,4 +4971,6 @@
   window.PrototypesViewModel = PrototypesViewModel;
   window.AgentDetailViewModel = AgentDetailViewModel;
   window.TelemetryViewModel = TelemetryViewModel;
+  window.DecisionsViewModel = DecisionsViewModel;
+  window.DecisionViewModel = DecisionViewModel;
 })();

@@ -21,10 +21,10 @@ for the measurement, model, and token-economics subsystems, plugin repositories 
 - **Formula TOML files** — for formula-driven workflows, place `.formula.toml` files in `.agentfactory/store/formulas/` (local to the project) or `~/.agentfactory/store/formulas/` (global)
 
 ## Setup container and install agentfactory alongside repo (the easy way)
-1. IFF you haven't setup AgentFactory, run: `./quickdocker.sh <github-repo-path>`
+1. IFF you haven't setup AgentFactory, run: `./quickdocker.sh <github-repo-path>` (the container is named `af_<owner>_<repo>`; add `--name <name>` to create another container for the same repo, named `af_<name>` (or `<name>` itself if it already starts with `af_`), and pass the same `--name` with `--web` or `--shell` to reach it later)
 1a. IFF you haven't setup AgentFactory, when the above completes, run: `claude` and make sure to authenticate.
-1b. The install prints the web console's loopback URL `http://127.0.0.1:<HOSTPORT>/` (and opens your browser on macOS) before dropping you into the shell. To re-open the console later, run `./quickdocker.sh <github-repo-path> --web`. See [`web/README.md`](web/README.md) for the web-console runbook.
-2. IFF you have AgentFactory setup, run: `docker exec -it -u dev "af_ghusername_repo" bash`, then: `./quickstart.sh`
+1b. The install prints the web console's loopback URL `http://127.0.0.1:<HOSTPORT>/` (and opens your browser on macOS) before dropping you into the shell. To re-open the console later, run `./quickdocker.sh <github-repo-path> --web` (add `--name <name>` for a container you named). See [`web/README.md`](web/README.md) for the web-console runbook.
+2. IFF you have AgentFactory setup, run: `docker exec -it -u dev "af_ghusername_repo" bash` (`af_<name>` if you created it with `--name <name>`), then: `./quickstart.sh`
 2a. To redeploy agents after that initial setup (regenerate every specialist template and re-bootstrap the factory), run `af install --agents` from your project root (e.g. `~/af/myproject`), then `af up`. Details under [Batch regeneration with `af install --agents`](#batch-regeneration-with-af-install---agents) below.
 3. (optionally) enable the quality gate: `af quality on` (the `fidelity` gate is on by default and only fires when an agent is running a formula to keep it honest)
 
@@ -70,30 +70,25 @@ AGENTS.md
 .claude/
 ```
 
-### 4. Start and attach to the manager
+### 4. Start the factory and attach to the manager
 
 ```bash
-af up manager           # Launch manager in a tmux session
-af attach manager       # Attach to it
+af up                   # Start the agents in .agentfactory/startup.json (the manager and the supervisor) and the watchdog
+af attach manager       # Attach to the manager
 ```
 
 `af up` creates a worktree owned by that agent. Children dispatched from that
 agent via `af sling --agent` inherit the same worktree — the parent and its
 children all share a single tree.
 
-### 5. Start a supervisor
+### 5. The supervisor keeps your decisions
 
-```bash
-af up supervisor        # Launch supervisor in a tmux session
-```
-
-The supervisor picks up mail and begins autonomous work. No need to attach — it runs independently.
+The supervisor is not a worker. It collects every question an agent needs you to answer into one decision ledger and delivers your answers back. There is no need to attach to it unless you want to ask it what needs you (see [Decisions](#decisions)).
 
 ### 6. Give the manager work
 
 From the manager's Claude session, just talk to it. The manager can:
 - Read and modify any file in the project (the role template injects the factory root as an absolute path)
-- Send tasks to the supervisor: `af mail send supervisor -s "Fix auth bug" -m "..."`
 - Broadcast to all agents: `af mail send @all -s "Status" -m "..."`
 - Check for replies: `af mail inbox`
 - Sling agents to do work: `af sling --agent rapid-implement "<my-github-issue-link>"`
@@ -107,7 +102,7 @@ cd ~/src/myproject
 af install --init
 af install manager
 af install supervisor
-af up manager
+af up
 af attach manager
 ```
 
@@ -146,7 +141,7 @@ from a host shell. The other four are hooks, not commands to run by hand. Claude
 `af turn evidence` and `af turn interventions` from the Stop hooks to build the evidence the judge
 grades; `af dispatch-admit` before every `Task` launch, one of the hooks that may refuse — it returns a
 `deny` telling the agent to launch sub-agents one at a time when the shared backend pool would be
-oversubscribed; and `af subagent-observe` after every `Task` or `Agent` completion, where it mails a
+oversubscribed, and otherwise, while token economics is on, may set an `Agent` launch from a step `models.json` opts in to the Haiku-class model; and `af subagent-observe` after every `Task` or `Agent` completion, where it mails a
 `TOKENOMICS_DISPATCH` reminder only when the `af dispatch-admit` gate has recorded a refusal. What each
 mechanism is permitted to do to a run is written down in [Token economics](USING_TOKENOMICS.md#token-economics).
 
@@ -372,7 +367,7 @@ Edit `.agentfactory/agents.json` at the project root:
 {
   "agents": {
     "manager":    { "type": "interactive", "description": "Human-supervised agent" },
-    "supervisor": { "type": "autonomous",  "description": "Independent task executor" },
+    "supervisor": { "type": "autonomous",  "description": "Decision facilitator" },
     "researcher": { "type": "autonomous",  "description": "Research and analysis agent" }
   }
 }
@@ -384,7 +379,7 @@ Add mail groups in `.agentfactory/messaging.json`:
 {
   "groups": {
     "all": ["manager", "supervisor", "researcher"],
-    "workers": ["supervisor", "researcher"]
+    "workers": ["researcher"]
   }
 }
 ```
@@ -398,7 +393,7 @@ Then: `af install researcher && af up researcher`
 | `SessionStart` | Session opens | Three independent entries, in the order the settings declare them: `af prime --hook` (session header, worktree block, startup directive, current formula step, checkpoint, and the economics/advisory blocks; no identity, because the harness already loaded the agent's `CLAUDE.md`), `af mail check --inject` (mail not yet delivered to this session), and `af memory check --inject` (the agent's top notes from its learnings vault). Each entry is budgeted separately because the harness replaces any single hook string over roughly 10,000 characters with a short preview, and matching hooks run in parallel, so no entry may depend on another having run. |
 | `PreCompact` | Context compaction | `af compact-handoff` (interactive agents: `af compact-handoff --interactive`) — checkpoint and recycle the session. The fresh session gets its identity from `CLAUDE.md`, which the harness loads the way it does for any session, and the recycle prompt's `af prime` restores the current formula step. |
 | `UserPromptSubmit` | Each prompt | `af mail check --inject` — deliver mail not yet delivered to this session |
-| `PreToolUse` | Before a tool call | `af containment-check` (every `Bash`, `Write` and `Edit` call) tells the agent when a command reaches outside its worktree; while remote-only delivery is on (`af remoteonly on`), it also refuses a Bash command that would open a new pull request and tells the agent to push its branch instead. `af remoteonly guard` refuses an MCP tool that creates a pull request (`mcp__…__create_pull_request`) while remote-only delivery is on. `af dispatch-admit` (every `Task` or `Agent` launch) refuses a sub-agent launch that would oversubscribe the shared backend pool. |
+| `PreToolUse` | Before a tool call | `af containment-check` (every `Bash`, `Write` and `Edit` call) tells the agent when a command reaches outside its worktree; while remote-only delivery is on (`af remoteonly on`), it also refuses a Bash command that would open a new pull request and tells the agent to push its branch instead. `af remoteonly guard` refuses an MCP tool that creates a pull request (`mcp__…__create_pull_request`) while remote-only delivery is on. `af dispatch-admit` (every `Task` or `Agent` launch) refuses a sub-agent launch that would oversubscribe the shared backend pool; while token economics is on, it also sets an `Agent` launch from a step `models.json` opts in to the Haiku-class model and never refuses one for that reason ([Sub-agent model routing](USING_TOKENOMICS.md#sub-agent-model-routing)). |
 | `PermissionRequest`, `Elicitation` | An MCP permission prompt or elicitation (autonomous agents only) | `af plugin guard-event permission\|elicitation` — with an integration pin present, denies the prompt (an autonomous agent has nobody to answer it) and mails `INTEGRATION_GUARD_DENIED <integration>:` once; without a pin it passes the event through. See [USING_PLUGINS.md](USING_PLUGINS.md#integrations-af-integrationtoml). |
 | `Stop` | Each response | `quality-gate.sh` — haiku grades against 7 generic principles, mails verdict on failure. **Off by default** — `af quality on` (or `echo on > "$(af root)/.agentfactory/.quality-gate"`) to enable. |
 | `Stop` | Each response | `fidelity-gate.sh` — haiku grades against the *current formula step's* title + description and mails a `STEP_FIDELITY` verdict on failure. Fires only while a formula is active (`.runtime/hooked_formula`). **On by default** — `af fidelity off` to disable (an operator action, refused inside an af-managed agent session); `af fidelity off --agent <name>` records a per-agent override that `af fidelity status` lists. See [Fidelity gate not running](#fidelity-gate-not-running). |
@@ -498,7 +493,7 @@ The agent doesn't need to know the full workflow. It runs `af prime` to get its 
 
 ```bash
 # 1. Instantiate the formula (creates step beads with DAG deps)
-af sling --formula investigate --var issue=ag-xyz --agent supervisor
+af sling --formula investigate --var issue=ag-xyz --agent researcher
 
 # 2. Cycle to a clean session (prevents pre-sling context from contaminating step execution)
 af handoff
@@ -608,7 +603,7 @@ sling cannot distinguish "abandoned" from "actively running," so it always error
 Pass `--reset` to clean the stale runtime state and proceed:
 
 ```bash
-af sling --formula my-workflow --var issue=bd-42 --agent supervisor --reset
+af sling --formula my-workflow --var issue=bd-42 --agent researcher --reset
 ```
 
 `--reset` removes:
@@ -694,14 +689,14 @@ Sling never prompts for confirmation (y/N). When it cannot proceed, it errors.
 
 ## Generating Specialist Agents from Formulas
 
-A generic supervisor can execute any formula, but it has a problem: when Claude's context fills up and compresses, the session recycles and comes back holding the supervisor identity the harness reloads from `CLAUDE.md` — which knows nothing about the formula. The agent forgets its sling command, step structure, gate protocol, and behavioral discipline. It stalls.
+A generic autonomous agent can execute any formula, but it has a problem: when Claude's context fills up and compresses, the session recycles and comes back holding the generic identity the harness reloads from `CLAUDE.md` — which knows nothing about the formula. The agent forgets its sling command, step structure, gate protocol, and behavioral discipline. It stalls.
 
 `af formula agent-gen` solves this by creating a **specialist agent** — one whose identity IS the formula. The agent's role template contains the full operational playbook (sling command, step structure, gate protocol, behavioral discipline) plus standard agent capabilities (mail, startup, constraints). That template is rendered into the agent's own `CLAUDE.md`, which the harness reloads after every compression, so the agent never forgets what it is or how to work.
 
 ### When to create a specialist
 
 - **Do create one** when a formula will be executed repeatedly, has complex behavioral discipline, or runs long enough to hit context compression.
-- **Don't bother** for one-off formulas or short workflows that complete in a single context window. A generic supervisor works fine for those — `af prime` automatically injects formula context.
+- **Don't bother** for one-off formulas or short workflows that complete in a single context window. A generic autonomous agent works fine for those — `af prime` automatically injects formula context.
 
 ### How it works
 
@@ -729,7 +724,7 @@ Step 1 does four things:
 - Writes `.agentfactory/agents/investigate/.claude/settings.json` — hooks for formula-step context, mail delivery, memory delivery, and quality gate
 - Registers the agent in `.agentfactory/agents.json` with its formula name
 
-Step 2 compiles the template into the `af` binary. The identity render reads templates from the binary, not from disk, so skipping this step makes the next re-render fall back to `supervisor.md.tmpl`.
+Step 2 compiles the template into the `af` binary. The identity render reads templates from the binary, not from disk, so skipping this step makes the next re-render fall back to `autonomous.md.tmpl`.
 
 Step 3 starts the agent with its specialist `CLAUDE.md`; the SessionStart hook adds the current formula step on top of it.
 
@@ -797,7 +792,7 @@ cp .agentfactory/store/formulas/my-agent.formula.toml ~/projects/agentfactory/in
 af up my-agent
 ```
 
-Step 2 writes the template directly to the AF source tree (`--af-src`) and rebuilds the binary (`--build`). The agent functions immediately via its workspace CLAUDE.md even before the rebuild completes — `--build` ensures the next identity re-render uses the specialist template instead of falling back to `supervisor.md.tmpl`.
+Step 2 writes the template directly to the AF source tree (`--af-src`) and rebuilds the binary (`--build`). The agent functions immediately via its workspace CLAUDE.md even before the rebuild completes — `--build` ensures the next identity re-render uses the specialist template instead of falling back to `autonomous.md.tmpl`.
 
 Step 3 is the reverse flow: promoting the formula TOML to ship with agentfactory. The template is already in the AF source tree from step 2 thanks to `--af-src`.
 
@@ -829,9 +824,20 @@ af up
 
 **Not transactional.** A mid-run failure can leave agents down and the factory half-regenerated, so check the exit code and the end state. To confirm a redeploy end-to-end, run `af up`, dispatch work with `af sling`, and confirm an agent produces a PR using its current identity.
 
+## Decisions
+
+When an agent needs you to choose, the question lands in one place: the supervisor's decision ledger.
+
+- Open the **Decisions page** in the web console to see every open question, with its options, and answer or ask for a rephrase there.
+- Or run `af attach supervisor` and ask "what needs me?". Answer in that chat; the supervisor quotes the question and the option you chose, records it, and delivers it to the agent or document that asked.
+- The supervisor never takes formula work. Do not sling a formula onto it; dispatch work to another agent.
+- Upgrading an existing factory: add `"supervisor"` to the `agents` list in `.agentfactory/startup.json`, set the supervisor's `description` in `.agentfactory/agents.json` to `Decision facilitator: keeps the operator's decision ledger and delivers the operator's answers; takes no formula work`, then run `af down --all` and `af up`. A running watchdog keeps its old code until it is restarted.
+
 ## Important: One Factory Per Repo
 
 Each repository is its own independent factory. Agents in `~/src/myproject/.agentfactory/agents/manager/` cannot mail agents in `~/src/mysecondproject/.agentfactory/agents/supervisor/` — they have separate mail stores. If you have 5 repos, you run `af install --init` in each one.
+
+You can run more than one factory for the same repository (`./quickdocker.sh <github-repo-path> --name <name>`). They share its issues, branches and pull requests, so list the repository in `repos` of only one factory's `.agentfactory/dispatch.json`.
 
 ## Feature Guides
 

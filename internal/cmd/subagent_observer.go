@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stempeck/agentfactory/internal/config"
+	"github.com/stempeck/agentfactory/internal/cost"
 	"github.com/stempeck/agentfactory/internal/issuestore"
 	"github.com/stempeck/agentfactory/internal/mail"
 	"github.com/stempeck/agentfactory/internal/telemetry"
@@ -46,7 +48,8 @@ When the tokenomics dispatch mechanism is on and the af dispatch-admit gate has 
 within the last fan-out latch window, it delivers one urgent self-addressed TOKENOMICS_DISPATCH bead
 restating the figures that refusal recorded, counselling that further sub-agents be launched one at
 a time, and records the firing as an intervention. A session the gate never refused hears nothing
-from it. It never blocks and always exits 0 (ADR-007).`,
+from it. When the af dispatch-admit sub-agent route rewrote the launch, it also records the model the
+launch resolved to, whatever the switches say now. It never blocks and always exits 0 (ADR-007).`,
 	RunE: runSubagentObserveCmd,
 }
 
@@ -67,9 +70,14 @@ const fanOutLatchTTL = 15 * time.Minute
 // subagentObservePayload is the subset of the PostToolUse hook JSON this command reads. There is no
 // tool_input here and there must not be: the tool this observes is Task, whose input is the whole
 // prompt an operator or agent wrote, and this feature's arithmetic never reads content (AC-2).
+// The two route members stay raw because a decode error here silences the refusal relay too: a host
+// that changes either one's type must cost the route confirmation, never the relay. tool_response is
+// the sub-agent's whole answer, so only its resolvedModel is ever read, and only for a routed launch.
 type subagentObservePayload struct {
-	ToolName string `json:"tool_name"`
-	Cwd      string `json:"cwd"`
+	ToolName     string          `json:"tool_name"`
+	Cwd          string          `json:"cwd"`
+	ToolUseID    json.RawMessage `json:"tool_use_id"`
+	ToolResponse json.RawMessage `json:"tool_response"`
 }
 
 func runSubagentObserveCmd(cmd *cobra.Command, _ []string) error {
@@ -116,6 +124,7 @@ func runSubagentObserveCore(ctx context.Context, out io.Writer, p subagentObserv
 	if err != nil || agent == "" {
 		return nil
 	}
+	confirmSubagentRoute(ctx, factoryRoot, agent, p)
 	startupCfg, err := config.LoadStartupConfig(factoryRoot)
 	if err != nil {
 		return nil
@@ -199,6 +208,58 @@ func runSubagentObserveCore(ctx context.Context, out io.Writer, p subagentObserv
 		attachStepOccupancy(ev, reading, factoryRoot, now)
 	})
 	return nil
+}
+
+// confirmSubagentRoute writes the sub-agent route's second record, the one that answers whether the
+// host acted on the rewrite: dispatch/observe joined to the route_model record on tool_use_id, carrying
+// the model the launch resolved to. It keys on the breadcrumb alone and runs before every config read
+// in the core, so neither a startup.json that will not load nor a dispatch mechanism or route turned
+// off after the rewrite can leave a changed launch unconfirmed. It is un-gated for the route_model
+// record's reason: the pair is the evidence of an act, not a measurement.
+func confirmSubagentRoute(ctx context.Context, factoryRoot, agent string, p subagentObservePayload) {
+	var toolUseID string
+	if json.Unmarshal(p.ToolUseID, &toolUseID) != nil || !validRouteToolUseID(toolUseID) {
+		return
+	}
+	agentDir := sessionAgentDir(p.Cwd, factoryRoot, agent)
+	path := filepath.Join(subagentRouteBreadcrumbDir(agentDir), toolUseID+".json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var crumb subagentRouteBreadcrumb
+	known := json.Unmarshal(data, &crumb) == nil && crumb.StepLabel != ""
+	// A breadcrumb naming no step can never confirm, so it goes now rather than at the sweep. The
+	// remove is also the claim: two completions of one launch race here, and only the one whose
+	// remove succeeded records.
+	if os.Remove(path) != nil || !known {
+		return
+	}
+	// A tool_response that is not an object, or a resolvedModel the cost reader would store as
+	// unrecognised, still confirms that PostToolUse arrived; the record then reads unconfirmed.
+	var resp struct {
+		ResolvedModel string `json:"resolvedModel"`
+	}
+	resolved := ""
+	if json.Unmarshal(p.ToolResponse, &resp) == nil && cost.ValidModelID(resp.ResolvedModel) {
+		resolved = resp.ResolvedModel
+	}
+
+	ctx = withVerbTelemetry(ctx, verbTelemetry{verb: "subagent-observe", agent: agent, start: time.Now()})
+	instanceID := readHookedFormulaID(agentDir)
+	stepID, _, _ := strings.Cut(readStepPrimed(agentDir), ":")
+	writeInterventionRecord(ctx, factoryRoot, agentDir, agent, instanceID, func(ev *telemetry.StepEvent) {
+		// The store-free name: instanceFormulaName can wait on the issue store, and this runs on
+		// every routed launch's completion, not once per fan-out episode.
+		ev.Formula = hookedFormulaName(agentDir)
+		ev.StepID = stepID
+		ev.Mechanism = string(tokenomics.MechanismDispatch)
+		ev.Action = telemetry.ActionObserve
+		ev.Objective = telemetry.ObjectiveEfficiency
+		ev.StepLabel = crumb.StepLabel
+		ev.ToolUseID = toolUseID
+		ev.ResolvedModel = resolved
+	})
 }
 
 // instanceFormulaName resolves the label the rest of the record surface files interventions under,

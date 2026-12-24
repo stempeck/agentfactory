@@ -29,10 +29,11 @@ import (
 var forbiddenShell = regexp.MustCompile(`sh -c|Command(Context)?\((ctx, )?"(sh|bash)"`)
 
 // mutatingVerbs are the af verbs that change factory state, `up` included now that the console
-// starts a single agent. Every one of them belongs to the injectable Runner seam
-// (ExecRunner / RunStream) — with exactly one sanctioned exception, genjob (see
-// isExemptFromMutateLint), which must self-spawn a detached child the Runner cannot host.
-var mutatingVerbs = map[string]bool{"up": true, "down": true, "sling": true, "mail": true, "install": true}
+// starts a single agent and `decision` now that it records the operator's answers (#822). Every one
+// of them belongs to the injectable Runner seam (ExecRunner / RunStream) — with exactly one
+// sanctioned exception, genjob (see isExemptFromMutateLint), which must self-spawn a detached child
+// the Runner cannot host.
+var mutatingVerbs = map[string]bool{"up": true, "down": true, "sling": true, "mail": true, "install": true, "decision": true}
 
 // forbiddenTmuxInput flags any tmux INPUT/interaction primitive. Matched in QUOTED-argv context so
 // prose and identifiers ("attachment", "// attach …", sendKeys) never false-positive; the READ
@@ -550,5 +551,17 @@ func TestLint_MutatingExec_NoFalsePositiveOnNonAfProgram(t *testing.T) {
 	body := "package planted\n\nimport \"os/exec\"\n\nvar bin = " + `"sleep"` + "\n\nfunc harmless() {\n\t_ = " + `exec.Command(` + "bin, " + `"30"` + ")\n\t_ = " + `exec.Command("true")` + "\n}\n"
 	if hasMutateOffense(t, plantGo(t, body)) {
 		t.Error("kindMutate false-positive on a non-`af` program — the detector must resolve the program name, not merely notice a variable")
+	}
+}
+
+// TestLint_MutatingExec_FlagsDecisionVerb — #822: `af decision answer|rephrase` records the operator's
+// answer, so a live spawn of it from any web file is a factory mutation outside the Runner seam. The
+// fixture is assembled from fragments so this file's raw bytes never carry the contiguous shape.
+func TestLint_MutatingExec_FlagsDecisionVerb(t *testing.T) {
+	for _, sub := range []string{"answer", "rephrase"} {
+		decls := "func f(id string) { _ = " + `exec.Command(` + `"af", "decision", "` + sub + `", id) }`
+		if !detectsMutate(t, goSrc("exec", decls)) {
+			t.Errorf("hasMutatingAfExec failed to flag a live af decision %s spawn", sub)
+		}
 	}
 }

@@ -186,6 +186,8 @@ all of it at once, because the key results must achieve the whole Objective. Wri
 as the outcome this issue delivers: the smallest step toward column 2 that removes the cause
 in column 3, within what the user asked for. The rest of column 2 is left to later issues.
 Perfect is the enemy of good: a purpose is reached by increments, and each issue is one.
+Column 4 names who observes it met and what they see; any phrase about how it comes about
+is a mechanism: remove it.
 
 Column 3 is load-bearing. If it is "no," the reported problem sits *below* its cause, and
 column 4 must remove the cause, not only the symptom.
@@ -228,6 +230,8 @@ with the reported problem. One with no row was not considered:
   removes.
 - [ ] Column 4 is one step toward column 2, not column 2 restated: quote what of column 2
   it leaves to later issues.
+- [ ] Column 4's observer and what they see are quoted, and no phrase of column 4 says how
+  the outcome comes about.
 - [ ] The elevation test is answered in writing: the boundary whose change would delete
   the concern, or why there is none.
 - [ ] Every finding beyond the report has a row in the sort, with its reasoning shown, and
@@ -347,13 +351,15 @@ writing "none" only after reading every section of the body.
    it, remove it — editorial scope decisions masquerading as user requirements bias
    every downstream reader.
 
-2. **Prescribed mechanisms** — Does the body name a specific function, flag, file
+2. **Prescribed mechanisms** — Does the title or body name a specific function, flag, file
    path, command substitution, variable, or implementation approach as "the correct"
    / "the right" / "the equivalent" / "the substitute" / the suggested replacement?
    Quote each. Remove every one — naming the mechanism is prescription, including
    when offered as an example. Then quote every sentence that presupposes how the fix
    works ("when X is refused", "the redirect") and rewrite it in terms of the outcome or
    today's system, and confirm each suggestion in the body is labelled as the user's idea.
+   A cause stated as a missing mechanism ("nothing tells X", "there is no Y") presupposes
+   the fix: state the outcome that is missing instead.
 
 3. **Mechanical transforms** — Does any list or table in the body imply the
    implementer must transform each enumerated item identically to satisfy an
@@ -444,11 +450,12 @@ writing "none" only after reading every section of the body.
    - **Ground truth**, for each key result: name who reads its "Measured against" source,
      and why the change cannot alter that source. A source the changed code produces
      afresh is not ground truth; rewrite it to what the consumer reads after the change.
-   - **Design neutrality**, for each key result: name two materially different designs that
-     would each deliver the Objective, one unlike any suggestion in the frame worksheet.
-     Can both meet it? It must be "yes"; a "no" means it measures a design, so rewrite it
-     to that design's intended outcome, unless a quoted decision requires it. A necessity
-     reason that depends on a design is circular and does not count.
+   - **Observation match**, for each key result: quote what it observes and the Objective's
+     observation (Phase 3 column 4). It passes only if it measures that observation or a
+     part of it. If it measures something earlier in the chain (an input the system is
+     given, a file, a component, a message), it measures a design: rewrite it as the
+     observation. A necessity reason that rests on how the fix might work is circular and
+     does not count.
    - **Measurability**, for each key result: who measures it, where, over which finite set,
      and does measuring twice give the same answer? It must be "yes"; an open-ended
      population, two runs compared, or a place that does not exist for whoever measures
@@ -457,11 +464,11 @@ writing "none" only after reading every section of the body.
 
 Any "yes" on 1-4 requires removing the offending content; a FAIL on 6 requires widening
 the frame (or the user's quoted answer to the sort's question); a FAIL on 7, a "yes" to any necessity or
-one-requirement question, a "no" to sufficiency, design neutrality or measurability, or a
+one-requirement question, a "no" to sufficiency, observation match or measurability, or a
 ground truth the change can alter requires rewriting the key results. Re-read the revised
 draft and re-run the checklist until 1-4 return "none", 5 is covered, 6 passes, and 7
 prints `KR FORM: PASS` with every necessity and one-requirement answer "no", the
-sufficiency, design-neutrality and measurability answers "yes", and every ground truth
+sufficiency, observation-match and measurability answers "yes", and every ground truth
 one the change cannot alter.
 
 ### Phase 6: Post
@@ -505,7 +512,7 @@ The anti-patterns below name the ones that happen before the draft exists.
 | A key result that removing a surface would satisfy | "Every surface shows the right figure" is met by deleting surfaces; the consumer loses what it read | Write it so it holds only while the consumer still reads the outcome there |
 | Deferring a deeper root the investigation found to a "follow-up" | Closes a narrow issue green while the real defect is documented-but-unfixed — documenting a hole is not filling it | It belongs to this issue (Phase 3's sort); only the user's quoted answer to the sort's question leaves it out |
 | Asking the user to widen-or-defer a finding the Objective does not depend on, or a scope they already set | Each question re-opens a settled decision and proposes scope creep | Phase 3's sort: a "yes" row gets no key result and no question, and Phase 1's recorded decisions stand |
-| A key result that measures the user's suggestion | The implementer builds the suggestion whether or not it is the best way; the design question the user left open is closed | Record it under Suggestions (Phase 1); every key result passes design neutrality (Phase 5) |
+| A key result that measures the user's suggestion | The implementer builds the suggestion whether or not it is the best way; the design question the user left open is closed | Record it under Suggestions (Phase 1); every key result passes observation match (Phase 5) |
 | A key result no one can measure where the work is built | It can never be shown met, so "done" becomes a judgment call | Record Build and measurement (Phase 1); every key result passes measurability (Phase 5) |
 | A key result measured against a recomputation by the code being changed | It confirms only the new code; stored results from before the change, which readers still see, go unchecked | Measure against what the consumer reads after the change, or a source the change cannot alter |
 | A key result that counts a negation ("… that are not excluded: 0", "… differs: 0") | Readers have to decode a double negative to learn what must hold | "Count of [what must stop happening]: 0" or "Percentage of [population] that [state that must hold]: 100%" |

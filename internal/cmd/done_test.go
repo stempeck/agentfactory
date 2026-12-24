@@ -2381,3 +2381,70 @@ func TestDeclinedBoundaryDoesNotBumpCap(t *testing.T) {
 			"actuator early for step %s", got, step.ID)
 	}
 }
+
+// seedLabelledStepAhead seeds a formula whose first step carries the opted-in label a prime would have
+// written to .runtime/step_label, followed by a second step so closing the first does not complete the
+// formula and its runtime-cleanup path cannot mask what the close itself leaves behind.
+func seedLabelledStepAhead(t *testing.T, workDir string) (instanceID, firstStepID string) {
+	t.Helper()
+	mem := memstore.New()
+	instance, err := mem.Create(t.Context(), issuestore.CreateParams{
+		Title: "Formula: step-label", Type: issuestore.TypeEpic, Labels: []string{"formula-instance"},
+	})
+	if err != nil {
+		t.Fatalf("seed instance: %v", err)
+	}
+	first, err := mem.Create(t.Context(), issuestore.CreateParams{
+		Title: "Step: opted in", Parent: instance.ID, Type: issuestore.TypeTask,
+		Labels: []string{"formula-step", stepIDLabelPrefix + "verify-claims"}, Assignee: "AF_ACTOR",
+	})
+	if err != nil {
+		t.Fatalf("seed first step: %v", err)
+	}
+	next, err := mem.Create(t.Context(), issuestore.CreateParams{
+		Title: "Step: next", Parent: instance.ID, Type: issuestore.TypeTask,
+		Labels: []string{"formula-step"}, Assignee: "AF_ACTOR",
+	})
+	if err != nil {
+		t.Fatalf("seed next step: %v", err)
+	}
+	if err := mem.DepAdd(t.Context(), next.ID, first.ID); err != nil {
+		t.Fatalf("dep: %v", err)
+	}
+
+	origNewIssueStore := newIssueStore
+	newIssueStore = func(_, _ string) (issuestore.Store, error) { return mem, nil }
+	t.Cleanup(func() { newIssueStore = origNewIssueStore })
+
+	writeRuntimeFile(t, workDir, "hooked_formula", instance.ID)
+	writeStepLabel(workDir, "verify-claims")
+	return instance.ID, first.ID
+}
+
+func TestDone_ClearsStepLabelOfClosedStep(t *testing.T) {
+	dir := setupTestFactoryForDone(t, "manager")
+	workDir := filepath.Join(dir, ".agentfactory", "agents", "manager")
+	_, stepID := seedLabelledStepAhead(t, workDir)
+	writeRuntimeFile(t, workDir, "step_primed", stepID)
+
+	if err := runDoneCore(t.Context(), workDir, false, ""); err != nil {
+		t.Fatalf("runDoneCore: %v", err)
+	}
+	if got := readStepLabel(workDir); got != "" {
+		t.Errorf("step_label after af done closed the labelled step = %q, want it cleared until the next prime", got)
+	}
+}
+
+func TestDone_RejectedCloseKeepsStepLabel(t *testing.T) {
+	dir := setupTestFactoryForDone(t, "manager")
+	workDir := filepath.Join(dir, ".agentfactory", "agents", "manager")
+	seedLabelledStepAhead(t, workDir)
+	writeRuntimeFile(t, workDir, "step_primed", "some-other-step")
+
+	if err := runDoneCore(t.Context(), workDir, false, ""); err == nil {
+		t.Fatal("runDoneCore closed a step that was not primed")
+	}
+	if got := readStepLabel(workDir); got != "verify-claims" {
+		t.Errorf("step_label after a rejected af done = %q, want %q: the step is still open and must keep routing", got, "verify-claims")
+	}
+}

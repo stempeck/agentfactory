@@ -357,6 +357,13 @@ func recordEnforcement(ctx context.Context, factoryRoot, workDir, agent, instanc
 // telemetry gate is consulted before reaching here.
 func writeInterventionRecord(ctx context.Context, factoryRoot, workDir, agent, instanceID string,
 	mutate func(*telemetry.StepEvent)) {
+	warnTelemetryRecordFailure(writeInterventionRecordErr(ctx, factoryRoot, workDir, agent, instanceID, mutate))
+}
+
+// writeInterventionRecordErr is writeInterventionRecord returning the store's error, for a site that
+// records an act BEFORE taking it and must not take it when the record did not land.
+func writeInterventionRecordErr(ctx context.Context, factoryRoot, workDir, agent, instanceID string,
+	mutate func(*telemetry.StepEvent)) error {
 	ev := telemetryRecordFor(ctx, factoryRoot, workDir, agent, instanceID, "")
 	ev.Event = telemetry.EventIntervention
 	// #678 K1. Every mechanism that fires today triggers on window pressure, which is the capacity
@@ -369,7 +376,7 @@ func writeInterventionRecord(ctx context.Context, factoryRoot, workDir, agent, i
 	if mutate != nil {
 		mutate(&ev)
 	}
-	appendTelemetryRecord(factoryRoot, ev)
+	return appendTelemetryRecordErr(factoryRoot, ev)
 }
 
 // resolvedPolicy is the two-place umbrella conjunction, spelled once. The umbrella has one input in

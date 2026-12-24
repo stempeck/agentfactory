@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -233,8 +234,8 @@ var telemetryUsageMetricLabels = []string{
 	"terminal_type",
 	"af_worktree_id",
 	"af_model_profile",
-	// Claude Code exports DELTA series, and each export interval is its own series. Within the
-	// instant query's lookback one run therefore answers with twins that differ only here.
+	// OpenObserve before v1.2.0 returns it, and there one run can answer with twins that differ only
+	// here. v1.2.0 does not return it.
 	"start_time",
 }
 
@@ -727,7 +728,7 @@ func queryMetrics(ctx context.Context, cfg config.TelemetryConfig, agent, instan
 	var silent []string
 	for _, metric := range telemetryUsageMetrics {
 		q := url.Values{}
-		q.Set("query", metric+selector)
+		q.Set("query", promQLMetricQuery(metric, selector))
 		// Evaluated at a stated instant rather than at "whenever the request arrives", so the
 		// at_us the payload reports is the instant the backend actually used. PromQL takes this in
 		// seconds.
@@ -909,6 +910,17 @@ func promQLSelector(agent, instance string) string {
 		return ""
 	}
 	return "{" + strings.Join(parts, ",") + "}"
+}
+
+// promQLMetricQuery sums a metric's series by the row key: the label allowlist plus agent and run.
+//
+// session_id is withheld from rows, so without the sum two sessions of one run — every af handoff,
+// while the old session's last sample is still inside the lookback — answer as series that differ
+// only in value once the backend returns no start_time. The grouping is the allowlist itself
+// because a sum keeps only the labels it groups by: an entry left out would vanish from every row.
+func promQLMetricQuery(metric, selector string) string {
+	rowKey := slices.Concat(telemetryUsageMetricLabels, []string{"af_agent", "af_formula_instance"})
+	return "sum by (" + strings.Join(rowKey, ",") + ") (" + metric + selector + ")"
 }
 
 // usageURL joins onto the configured base rather than rebuilding it.

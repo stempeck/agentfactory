@@ -999,7 +999,7 @@ Event-driven throughout. Do NOT poll, sleep, nudge, or keepalive.
 
 8. **On wake, check for BOTH DONE signals and af down whoever has reported:**
    The sub-agents send these explicit signals to this orchestrator's own inbox
-   ($AF_ACTOR) — note that their WORK_DONE mails go to the supervisor, not here.
+   ($AF_ACTOR).
    ```bash
    ADONE=$(af mail inbox --json 2>/dev/null | jq -r '.[] | select(.subject | test("RAPIDSOL: ANALYST DONE")) | .id' | head -1)
    DDONE=$(af mail inbox --json 2>/dev/null | jq -r '.[] | select(.subject | test("RAPIDSOL: DESIGNER DONE")) | .id' | head -1)

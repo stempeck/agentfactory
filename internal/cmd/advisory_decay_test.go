@@ -670,6 +670,30 @@ func (rec auditRecord) classKeys() []string {
 	return out
 }
 
+// registerEntriesNothingPins dates the audit the day after the latest recheck_by because the audit
+// reports an entry whose package@version nothing pins only once that entry has expired.
+func registerEntriesNothingPins(t *testing.T, r auditRunner, tree string, db auditDB, reg []advisoryException) []advisoryException {
+	t.Helper()
+	latest := ""
+	for _, e := range reg {
+		if e.RecheckBy > latest {
+			latest = e.RecheckBy
+		}
+	}
+	d, err := time.Parse("2006-01-02", latest)
+	if err != nil {
+		t.Fatalf("the latest recheck_by %q is not a date: %v", latest, err)
+	}
+	_, rec := r.recorded(t, tree, db, d.AddDate(0, 0, 1).Format("2006-01-02"), 1)
+	var out []advisoryException
+	for _, e := range reg {
+		if !rec.find(t, "expired", e.Package+"@"+e.Version).Pinned {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
 func acknowledged(e advisoryException, fix string) advisoryException {
 	e.FixAvailable = &fix
 	return e
@@ -762,8 +786,9 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 		// (#772): a lock that falls back to any of them fails offline.
 		// db.osv replaces the whole table: add later heals' rows to this call.
 		// … and for the release below each of #797's ADR-030 selections (httpx2 2.12.0, simpleeval 1.0.5)
-		// and #819's (semver 3.1.3), for Go stdlib 1.27.4 (#830), for the orjson 3.13.0 the register
-		// holds (#836), and for the release below each of #835's (mako 1.4.2, protobuf 5.29.6).
+		// and #819's (semver 3.1.3), for Go stdlib 1.27.4 (#830), for the orjson 3.13.0 the gateway lock
+		// carried until litellm 1.114.0 stopped requiring it (#836, #849), and for the release below each
+		// of #835's (mako 1.4.2, protobuf 5.29.6).
 		// … and for filelock 4.2.9 (#834); 4.4.1, the release below its ADR-030 selection 4.4.2; and 4.3.0, the selection if
 		// only the audit's own sources counted. 4.4.1's row carries one and 4.3.0's row all three of the tox-dev/filelock
 		// repository advisories OSV did not yet serve on 2026-12-13 (GHSA-wr33-425q-xc9r and GHSA-57mj-2m8m-5rrq through
@@ -807,8 +832,24 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 		db.vulnFixed("GO-2026-7049", "Go", "stdlib", "1.27.5", "CVE-2026-97053")
 		db.vulnFixed("GO-2026-7051", "Go", "stdlib", "1.27.5", "CVE-2026-97044")
 		db.vulnFixed("GO-2026-7052", "Go", "stdlib", "1.27.5", "CVE-2026-97047")
+		// #849: the 22 advisories that moved litellm to 1.114.0, each with its two published ranges.
+		var fixedIn1114 []map[string]any
+		for _, id := range []string{
+			"GHSA-32cr-5g4j-jxgv", "GHSA-3j2q-w3f4-h3qp", "GHSA-3r6x-69x7-386g", "GHSA-4433-x472-8jp4", "GHSA-4gmp-6c2c-jx7g",
+			"GHSA-4m97-2326-7ghj", "GHSA-4qv7-pqh5-76j2", "GHSA-64mg-x7c3-hgj7", "GHSA-66f6-xwjj-2w44", "GHSA-88j6-m55w-9whj",
+			"GHSA-9g9p-q4rr-2ch5", "GHSA-c66c-rh2j-r8qc", "GHSA-cj9v-83wf-546w", "GHSA-f67f-9557-458c", "GHSA-grcm-25j3-jhgf",
+			"GHSA-hhhc-pw35-9c3m", "GHSA-hpwv-qgxp-c4rw", "GHSA-j6xq-gq5v-jr64", "GHSA-jf5m-38r6-hv7v", "GHSA-jq5f-ffpw-xj7v",
+			"GHSA-qrcj-4j5h-p4h3", "GHSA-xxg4-3v2c-w2vc",
+		} {
+			fixedIn1114 = append(fixedIn1114, ghAdvisory(id, "", ghVuln{"< 1.108.32", patched("1.108.32")}, ghVuln{">= 1.109.0, < 1.114.0", patched("1.114.0")}))
+		}
+		// #854: the four advisories that moved litellm to 1.114.1, each with its four published ranges.
+		for _, id := range []string{"GHSA-6g5v-v6mm-qqfv", "GHSA-9wxp-g93x-vmcv", "GHSA-p8hg-wgxh-3m7x", "GHSA-w3rf-r5cc-8jcg"} {
+			fixedIn1114 = append(fixedIn1114, ghAdvisory(id, "", ghVuln{"< 1.108.33", patched("1.108.33")}, ghVuln{">= 1.109.0, < 1.112.9", patched("1.112.9")},
+				ghVuln{">= 1.113.0, < 1.113.7", patched("1.113.7")}, ghVuln{">= 1.114.0, < 1.114.1", patched("1.114.1")}))
+		}
 		db.ghPages("BerriAI/litellm",
-			[]map[string]any{
+			append([]map[string]any{
 				ghAdvisory("GHSA-3cv6-jpf6-8222", "", ghVuln{"<1.94.0", patched("1.96.2, 1.95.1, 1.94.3, 1.93.2, 1.92.2")}),
 				ghAdvisory("GHSA-g5ff-637f-6q2m", "", ghVuln{"<1.95.0", patched("1.95.0")}),
 				ghAdvisory("GHSA-w4c7-34wj-hqm8", "", ghVuln{"<1.103.10", patched("1.103.10, 1.104.8, 1.105.6, 1.106.5")}),
@@ -823,7 +864,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 				ghAdvisory("GHSA-p377-4hwj-f3fh", "", ghVuln{">= 1.83.0, < 1.104.0", patched("1.104.0")}),
 				ghAdvisory("GHSA-fjxr-j47c-4x2x", "", ghVuln{">= 1.40.4, <= 1.108.0", patched("1.108.0")}),
 				ghAdvisory("GHSA-2364-6whj-g7vx", "", ghVuln{">= 1.83.6, <= 1.108.0", patched("1.108.0")}),
-			},
+			}, fixedIn1114...),
 			[]map[string]any{ghAdvisory("GHSA-7hp6-4w63-5g45", "CVE-2026-114612",
 				ghVuln{">= 1.91.0, < 1.100.4", patched("1.100.4")}, ghVuln{">= 1.103.0, <1.103.1", patched("1.103.1")})})
 		db.ghPages("openobserve/openobserve",
@@ -831,9 +872,25 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 				ghAdvisory("GHSA-rw8w-37p9-mrrp", "CVE-2024-41809", ghVuln{">= v0.5.2", patched("v0.5.2")}),
 				ghAdvisory("GHSA-3jpx-57gj-w458", "CVE-2025-64744", ghVuln{"All (before fix)", patched("TBD (maintainers will fill once fixed)")}),
 				ghAdvisory("GHSA-8979-pq6g-68rh", "", ghVuln{"<= 1.1.2", patched("1.2.0")}),
+				// The fifteen advisories of #852: an openobserve pin that falls back below 1.2.0 fails offline.
+				ghAdvisory("GHSA-4pxj-j4h7-jv5f", "", ghVuln{">= 1.0.0, < 1.2.0", patched("1.2.0")}),
+				ghAdvisory("GHSA-q8rg-xrfx-4m3c", "", ghVuln{"< 1.2.0", patched("1.2.0")}),
+				ghAdvisory("GHSA-8j39-9c83-3cv8", "", ghVuln{"< 1.2.0", patched("1.2.0")}),
+				ghAdvisory("GHSA-8qv7-q4xq-vx8j", "", ghVuln{"< 1.2.0", patched("1.2.0")}),
+				ghAdvisory("GHSA-4fhf-x4w9-j2c9", "", ghVuln{"< 1.2.0", patched("1.2.0")}),
+				ghAdvisory("GHSA-5qp2-gc55-q2cc", "", ghVuln{"< 1.2.0", patched("1.2.0")}),
+				ghAdvisory("GHSA-cf6h-jprf-43h3", "", ghVuln{"< 1.2.0", patched("1.2.0")}),
+				ghAdvisory("GHSA-m36m-h8xv-pvfw", "", ghVuln{"< 1.2.0", patched("1.2.0")}),
+				ghAdvisory("GHSA-rfwh-rhf9-rpjf", "", ghVuln{"< 1.2.0", patched("1.2.0")}),
+				ghAdvisory("GHSA-xcc5-99fh-7m2r", "", ghVuln{"< 1.2.0", patched("1.2.0")}),
+				ghAdvisory("GHSA-pr7v-cp6q-f8p2", "", ghVuln{">= 0.14.5, < 1.2.0", patched("1.2.0")}),
+				ghAdvisory("GHSA-wm3q-pwx9-m4rj", "", ghVuln{"< 1.2.0", patched("1.2.0")}),
+				ghAdvisory("GHSA-w566-g8gq-53q4", "", ghVuln{"< 1.2.0", patched("1.2.0")}),
+				ghAdvisory("GHSA-q827-jj48-vm5c", "", ghVuln{"< 1.2.0", patched("1.2.0")}),
+				ghAdvisory("GHSA-5qv5-7j2m-35w6", "", ghVuln{"< 1.2.0", patched("1.2.0")}),
 			},
 			[]map[string]any{neverMatching("GHSA-base-oo00-0002")})
-		// The seven cli/cli advisories of #806: a gh pin that falls back below v2.106.0 fails offline.
+		// The cli/cli advisories of #806 and #848: a gh pin that falls back below v2.108.0 fails offline.
 		db.ghPages("cli/cli", []map[string]any{
 			ghAdvisory("GHSA-5v78-vjjq-j2fj", "", ghVuln{"<= v2.105.0", patched("v2.106.0")}),
 			ghAdvisory("GHSA-mrhx-xw2w-4289", "", ghVuln{">= v2.10.0", patched("v2.106.0")}),
@@ -842,13 +899,15 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 			ghAdvisory("GHSA-45h6-2fh4-pr93", "", ghVuln{"<= v2.105.0", patched("v2.106.0")}),
 			ghAdvisory("GHSA-4946-22jg-pg7m", "", ghVuln{">= v2.97.0, <= v2.105.0", patched("v2.106.0")}),
 			ghAdvisory("GHSA-q2rq-2r2v-2jm5", "", ghVuln{">= v2.90.0, <= v2.105.0", patched("v2.106.0")}),
+			ghAdvisory("GHSA-jxhj-jfw3-9f2v", "", ghVuln{"<= v2.107.0", patched("v2.108.0")}),
 		})
 
 		before := listDir(t, filepath.Join(root, "py")) + listDir(t, filepath.Join(root, ".github"))
 		// Not r.recorded: a missing record must not stop the subtests below, which pin the shipped register.
 		recPath := filepath.Join(t.TempDir(), "record.json")
 		pycachePrefix := t.TempDir()
-		if res := r.run(shipped, db, earliest, "ADVISORY_AUDIT_RECORD="+recPath, "PYTHONPYCACHEPREFIX="+pycachePrefix); res.exit != 0 {
+		res := r.run(shipped, db, earliest, "ADVISORY_AUDIT_RECORD="+recPath, "PYTHONPYCACHEPREFIX="+pycachePrefix)
+		if res.exit != 0 {
 			t.Errorf("exit = %d, want 0\n%s%s", res.exit, res.stdout, res.stderr)
 		}
 		if _, err := os.Stat(recPath); err != nil {
@@ -950,6 +1009,47 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 			return tree
 		}
 
+		t.Run("every register entry excuses a version the shipped tree pins", func(t *testing.T) {
+			for _, e := range registerEntriesNothingPins(t, r, shipped, db, register) {
+				t.Errorf("register entry %s excuses %s@%s, which nothing the shipped tree audits pins: remove it", e.ID, e.Package, e.Version)
+			}
+		})
+
+		t.Run("the pin guard keeps entries for pinned versions and flags an orphan", func(t *testing.T) {
+			d := register[0]
+			gw := readInstallLocks(t)[installLocks[1]]
+			for _, name := range []string{"litellm", "litellm-proxy"} {
+				if _, ok := gw[name]; !ok {
+					t.Fatalf("%s pins no %s, a package of the two-pin fixture", installLocks[1], name)
+				}
+			}
+			reg := append(append([]advisoryException(nil), register...),
+				// A pinned release whose advisory the offline db does not serve.
+				auditException("GHSA-jxhj-jfw3-9f2v", nil, auditPin{"cli", quickstartPin(t, "GH_VERSION")}, d.Reviewed, d.RecheckBy),
+				// One advisory against two pins: ids and aliases are unique across the register, so the
+				// second pin's entry is keyed by the alias, a name the audit never prints.
+				auditException("GHSA-twin-0000-0001", nil, auditPin{"litellm", gw["litellm"].version}, d.Reviewed, d.RecheckBy),
+				auditException("CVE-2026-999999", nil, auditPin{"litellm-proxy", gw["litellm-proxy"].version}, d.Reviewed, d.RecheckBy),
+				auditException("PYSEC-2026-4403", []string{"CVE-2026-111182", "GHSA-8w9h-qcf8-jg86"}, auditPin{"orjson", "3.13.0"}, d.Reviewed, d.RecheckBy),
+				// A pinned package at a version nothing pins.
+				auditException("GHSA-oldv-0000-0001", nil, auditPin{"openobserve", "v0.0.1"}, d.Reviewed, d.RecheckBy),
+			)
+			raw, err := json.Marshal(reg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if errs := validateAdvisoryExceptions(raw); len(errs) != 0 {
+				t.Fatalf("the fixture register is not schema-valid: %v", errs)
+			}
+			var got []string
+			for _, e := range registerEntriesNothingPins(t, r, shippedTreeWith(t, reg), db, reg) {
+				got = append(got, e.ID)
+			}
+			if want := []string{"PYSEC-2026-4403", "GHSA-oldv-0000-0001"}; !reflect.DeepEqual(got, want) {
+				t.Errorf("the guard flags %v, want exactly %v", got, want)
+			}
+		})
+
 		t.Run("the register is load-bearing", func(t *testing.T) {
 			var without []advisoryException
 			for _, e := range register {
@@ -971,79 +1071,72 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 			wantAuditExit(t, r.run(shippedTreeWith(t, moved), db, earliest), false, "UNEXCUSED GHSA-rw8w-37p9-mrrp", "excused   GHSA-3jpx-57gj-w458")
 		})
 
-		// #805: the pin holds against GHSA-8979 by an exception that must acknowledge the published 1.2.0.
-		t.Run("the GHSA-8979 hold acknowledges its published fix at the pinned openobserve", func(t *testing.T) {
+		// #852 moved the pin past every advisory a version comparison can place, so an openobserve entry
+		// left at the old pin, or one the pin no longer needs, excuses nothing.
+		t.Run("each openobserve entry is keyed at the pin and load-bearing", func(t *testing.T) {
 			pin := quickstartPin(t, "OPENOBSERVE_VERSION")
-			held := -1
+			held := 0
 			for i, e := range register {
-				if e.ID == "GHSA-8979-pq6g-68rh" && e.Package == "openobserve" && e.Version == pin && e.FixAvailable != nil {
-					held = i
-				}
-			}
-			if held < 0 {
-				t.Fatalf("%s has no GHSA-8979-pq6g-68rh entry for openobserve@%s with fix_available", advisoryRegisterPath, pin)
-			}
-			unacknowledged := append([]advisoryException(nil), register...)
-			unacknowledged[held].FixAvailable = nil
-			wantAuditExit(t, r.run(shippedTreeWith(t, unacknowledged), db, earliest), false,
-				"ERROR: register entry GHSA-8979-pq6g-68rh excuses openobserve@"+pin+" although 1.2.0 is published")
-			without := append(append([]advisoryException(nil), register[:held]...), register[held+1:]...)
-			wantAuditExit(t, r.run(shippedTreeWith(t, without), db, earliest), false,
-				"UNEXCUSED GHSA-8979-pq6g-68rh", "excused   GHSA-rw8w-37p9-mrrp", "excused   GHSA-3jpx-57gj-w458")
-		})
-
-		// #836: orjson 3.13.0 holds on four entries, one per advisory OSV reports against it; none of
-		// them acknowledges a fix, because none is published.
-		t.Run("each orjson entry is load-bearing", func(t *testing.T) {
-			const orjsonPin = "3.13.0"
-			if p := readInstallLocks(t)[installLocks[1]]["orjson"]; p.version != orjsonPin {
-				t.Fatalf("%s pins orjson==%s; the OSV fixture models orjson==%s", installLocks[1], p.version, orjsonPin)
-			}
-			unpublishedFix := func(e advisoryException) string {
-				if e.FixAvailable == nil {
-					return ""
-				}
-				return fmt.Sprintf("%s acknowledges fix %q, but OSV publishes no fix for it", e.ID, *e.FixAvailable)
-			}
-			ids := []string{"PYSEC-2026-4403", "PYSEC-2026-4404", "PYSEC-2026-4405", "PYSEC-2026-4406"}
-			for _, id := range ids {
-				held := -1
-				for i, e := range register {
-					if e.ID == id && e.Package == "orjson" && e.Version == orjsonPin {
-						held = i
-					}
-				}
-				if held < 0 {
-					t.Errorf("%s has no %s entry for orjson@%s", advisoryRegisterPath, id, orjsonPin)
+				if e.Package != "openobserve" {
 					continue
 				}
-				if v := unpublishedFix(register[held]); v != "" {
-					t.Error(v)
+				if e.Version != pin {
+					t.Errorf("%s keeps %s for openobserve@%s, but quickstart.sh pins %s", advisoryRegisterPath, e.ID, e.Version, pin)
+					continue
 				}
-				fixed := "3.13.1"
-				withFix := register[held]
-				withFix.FixAvailable = &fixed
-				if unpublishedFix(withFix) == "" {
-					t.Errorf("%s with fix_available %q is not flagged", id, fixed)
-				}
-				want := []string{"UNEXCUSED " + id}
-				for _, other := range ids {
-					if other != id {
-						want = append(want, "excused   "+other)
-					}
-				}
-				without := append(append([]advisoryException(nil), register[:held]...), register[held+1:]...)
-				wantAuditExit(t, r.run(shippedTreeWith(t, without), db, earliest), false, want...)
+				held++
+				without := append(append([]advisoryException(nil), register[:i]...), register[i+1:]...)
+				wantAuditExit(t, r.run(shippedTreeWith(t, without), db, earliest), false, "UNEXCUSED "+e.ID)
 			}
+			if held == 0 {
+				t.Errorf("%s has no openobserve@%s entry, but GHSA-rw8w and GHSA-3jpx cannot be placed at any version", advisoryRegisterPath, pin)
+			}
+		})
+
+		t.Run("an openobserve pin back on v1.1.2 fails offline", func(t *testing.T) {
+			pin := quickstartPin(t, "OPENOBSERVE_VERSION")
+			if pin == "v1.1.2" {
+				t.Fatal("quickstart.sh pins openobserve v1.1.2, which GHSA-8979-pq6g-68rh and the fifteen advisories of #852 affect")
+			}
+			tree := shippedTreeWith(t, register)
+			qs := filepath.Join(filepath.Dir(filepath.Dir(tree)), "quickstart.sh")
+			raw, err := os.ReadFile(qs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			back := strings.Replace(string(raw), `OPENOBSERVE_VERSION="`+pin+`"`, `OPENOBSERVE_VERSION="v1.1.2"`, 1)
+			if back == string(raw) {
+				t.Fatalf("the copied quickstart.sh has no OPENOBSERVE_VERSION=%q line", pin)
+			}
+			if err := os.WriteFile(qs, []byte(back), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			wantAuditExit(t, r.run(tree, db, earliest), false,
+				"UNEXCUSED GHSA-8979-pq6g-68rh", "UNEXCUSED GHSA-4pxj-j4h7-jv5f", "UNEXCUSED GHSA-8qv7-q4xq-vx8j")
+		})
+
+		t.Run("a gateway lock that re-acquires orjson 3.13.0 fails", func(t *testing.T) {
+			tree := shippedTreeWith(t, register)
+			lock := filepath.Join(filepath.Dir(filepath.Dir(tree)), filepath.FromSlash(installLocks[1]))
+			raw, err := os.ReadFile(lock)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(lock, append(raw, []byte("orjson==3.13.0 \\\n    --hash=sha256:"+strings.Repeat("0", 64)+"\n")...), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			wantAuditExit(t, r.run(tree, db, earliest), false, "UNEXCUSED PYSEC-2026-4403", "UNEXCUSED PYSEC-2026-4404", "UNEXCUSED PYSEC-2026-4405", "UNEXCUSED PYSEC-2026-4406")
 		})
 
 		// #797 KR-3: the release below each ADR-030 selection carries the advisory that selected it.
 		t.Run("the release below each ADR-030 selection fails the audit", func(t *testing.T) {
 			// Another pin's requirement selected these, not an advisory, so the release below them carries none to prove.
-			requirementDriven := []string{"idna", "httpcore2", "mcp", "sqlalchemy"}
+			requirementDriven := []string{"idna", "httpcore2", "mcp", "sqlalchemy", "a2a-sdk"}
 			var rows []string
 			for _, c := range []struct{ name, selected, below, advisory string }{
-				{"litellm", "1.112.2", "1.112.1", "UNEXCUSED GHSA-mr5r-2ffj-28wp"},
+				{"litellm", "1.114.1", "1.114.0", "UNEXCUSED GHSA-6g5v-v6mm-qqfv"},
+				{"litellm", "1.114.1", "1.113.6", "UNEXCUSED GHSA-6g5v-v6mm-qqfv"},
+				{"litellm", "1.114.1", "1.108.32", "UNEXCUSED GHSA-w5h5-479w-p5hx"},
 				{"httpx2", "2.12.0", "2.11.0", "UNEXCUSED GHSA-8xx6-hgc6-gc2m"},
 				{"simpleeval", "1.0.5", "1.0.4", "UNEXCUSED GHSA-44vg-5wv2-h2hg"},
 				{"semver", "3.1.3", "3.1.2", "UNEXCUSED GHSA-3qgw-g8j9-rcg4"},

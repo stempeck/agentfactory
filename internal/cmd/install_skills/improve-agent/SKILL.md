@@ -1,6 +1,6 @@
 ---
 name: improve-agent
-description: Improve an agent's formula TOML based on post-execution learnings. Use after a formula run required manual intervention, produced incorrect artifacts, or left cleanup work for the operator. Classifies the failure type, scans for sibling vulnerabilities, selects the appropriate fix pattern, and surgically inserts corrective steps into the formula.
+description: Improve an agent's formula TOML based on post-execution learnings. Use after a formula run required manual intervention, produced incorrect artifacts, missed something its own domain work should have caught, or left cleanup work for the operator. Classifies the failure type, scans for sibling vulnerabilities, selects the appropriate fix pattern, and surgically inserts corrective steps that hold in any repository the formula runs in.
 ---
 
 # Improve Agent Formula
@@ -12,6 +12,27 @@ Surgical improvement of a formula TOML based on observed execution failures or r
 `/improve-agent <formula-path>` or `/improve-agent <agent-name>`
 
 If agent-name given, resolve to `$AF_ROOT/.agentfactory/store/formulas/<agent-name>.formula.toml`.
+
+## The Portability Rule
+
+A formula runs in every factory, against whatever repository that factory serves; this session saw
+one repository. Every edit must hold, and cost nothing, in a repository with another language, other
+services, other tests and other documents. Phases 1, 5, 7 and 9 enforce it.
+
+- **Encode the move, not the instance.** The run's evidence is specific: a file, a test, a service's
+  env var, a document's wording. The edit states the move that evidence taught (what to check, when,
+  and how a pass differs from a fail) and how the agent finds the specific values in ITS repository
+  at run time: a placeholder the formula already resolves (such as `<TEST_CMD>`), or "the
+  repository's own <kind of thing>".
+- **Name only what every factory shares**: the agent's own runtime (af verbs, the session's
+  environment and tools, the formula's artifact paths and placeholders) and public formats every
+  repository meets (git, the PR host's API). Anything else from this run's repository (an
+  identifier, test name, script, one language's file pattern, env var, endpoint, or a document's
+  title or wording) is evidence, never edit text. When the repository under work is the factory's
+  own source, its code speaks platform names too: a launch recipe for the code under work describes
+  that code, not the agent's runtime, so it is evidence as well.
+- **An example names a kind of thing, never this repository's instance of it.** A sentence that pays
+  off only in this repository is dead weight every other repository pays for in tokens on every run.
 
 ## Phase 1: Gather Evidence
 
@@ -29,7 +50,10 @@ EXPECTED: <what should have happened>
 ACTUAL: <what happened instead>
 MANUAL FIX: <what the operator had to do>
 AFFECTED PATHS: <specific files/directories>
+MOVE: <the check or action that prevents this gap in ANY repository, using no name from this one>
 ```
+
+Every line above MOVE is this run's evidence. Only MOVE becomes formula text.
 
 ## Phase 1.5: Context Review
 
@@ -197,6 +221,7 @@ Before designing any fix, categorize the gap. State which type:
 | **Wrong output location** | Artifacts written to wrong path (relative vs absolute, variable resolution) | `## Wrong Output Location` |
 | **Signal/ordering failure** | Agent didn't send required signal, steps ran out of order, race condition | `## Signal Ordering` |
 | **Enforcement gap** | Step instructions exist but agent can bypass without consequence | `## Enforcement Gap` |
+| **Judgment gap** | The agent's domain work (a review, design or implementation) missed something its repository held: a finding, a risk, a governing record | `## Judgment Gap` |
 | **Authoring-artifact waste** | Step re-reads, re-copies or re-derives something the run already produced; a high `rows[].cost` (tokens and dollars, its `subagent` part included) for little new output | `## Authoring-Artifact Waste` |
 
 State: "This is a **<category>** failure because <one sentence>."
@@ -220,8 +245,11 @@ If siblings are found, the fix in Phase 5 should address ALL instances, not just
 Using the pattern from PATTERNS.md:
 
 1. Adapt the pattern template to the specific gap
-2. Replace placeholder paths/variables with actual formula variables
+2. Replace placeholder paths/variables with the formula's own variables, never with values from this
+   run's repository
 3. If siblings were found in Phase 4, design a fix that covers all affected steps
+4. Write the fix as Phase 1's MOVE under [The Portability Rule](#the-portability-rule): every value
+   from this run's repository is replaced by how the agent finds it in its own
 
 ### Validation Gate (MANDATORY)
 
@@ -247,7 +275,7 @@ If any base-branch file would be destroyed, STOP and redesign.
 
 ```toml
 N. **<Title describing what this action prevents>:**
-    <One sentence explaining WHY this exists — what went wrong without it.>
+    <One sentence explaining WHY this exists — the failure it prevents, in terms any repository has.>
     ```bash
     <commands>
     ```
@@ -264,7 +292,14 @@ Walk through the fix as if executing it. Produce this checklist — all must pas
 [ ] IDEMPOTENT: Running twice produces the same result
 [ ] UNSKIPPABLE: Executing agent cannot misinterpret or skip this action
 [ ] SEMANTICS PRESERVED: step-id set, gate set, artifact paths and verbatim-capture directives unchanged
+[ ] PORTABLE: every inserted or modified action holds in a repository unlike this one
 ```
+
+For the PORTABLE check, write one line per inserted or modified action for each of two repositories
+unlike this one: (a) another language, no running service, no design records or ADRs; (b) a web
+service with its own ADRs and another test runner. Each line reads `APPLIES: <what the agent does
+there>` or `NO-OP: <the explicit none the step accepts>`. An action that is wrong, unreachable or
+dead weight in either one fails.
 
 The SEMANTICS PRESERVED check is the one an efficiency fix is most likely to fail, because deleting
 a gate or a capture directive is the cheapest way to make a step generate fewer tokens. Check it
@@ -295,9 +330,16 @@ Apply accepted changes. Do NOT commit — leave as local modification for user t
 
 ## Phase 9: Repository-Neutral Sweep (MANDATORY)
 
-Run this after every apply, over the WHOLE formula, not only the lines this session wrote. A formula
-runs in any repository, where a PR or issue number from the one this session worked in names a
-different item or none. This is the one edit allowed outside the steps Phase 6 touched.
+Run this after every apply, over the WHOLE formula, not only the lines this session wrote: earlier
+sessions leaked too, and each sweep pays down what it finds. It is [The Portability
+Rule](#the-portability-rule) checked mechanically, and the one edit allowed outside the steps Phase 6
+touched. Run it from a checkout of the repository this session worked in. Never change a step id,
+gate, artifact path or capture directive to clear a hit; name such a hit in the output instead.
+
+### 9a: PR and issue numbers
+
+A PR or issue number from the repository this session worked in names a different item, or none,
+anywhere else.
 
 ```bash
 grep -nEi '#[0-9]|(^|[^[:alpha:]])(PRs?|pull requests?|issues?)[ #]+[0-9]|/(pull|issues)/[0-9]' <formula-path>
@@ -314,11 +356,42 @@ Classify every hit:
   `owner/repo#42`), ordinal labels (`Reviewer #1`, `Why #2`), and template variables (`{{issue}}`).
 
 The grep finds only a number with a marker in front of it, so read each sentence you edit for further
-bare numbers it lists and remove them too. Never change a step id, gate, artifact path or capture
-directive to remove a number; name such a hit in the output instead. Re-run the grep: every remaining
-hit must be in the leave-it class.
+bare numbers it lists and remove them too. Re-run the grep: every remaining hit must be in the
+leave-it class.
 
-**Output**: "Repository-neutral sweep: N references removed", or "Repository-neutral sweep: clean".
+### 9b: This repository's vocabulary
+
+Deleting a citation does not delete the fit. A document's wording pasted into a grep regex, a
+service's env vars in a launch recipe, and a list of this repository's flaky tests all pass 9a with
+no number in sight. This lists every term and quoted phrase in the formula that this repository's
+own files contain and no other formula in the store uses:
+
+```bash
+F=<formula-path>; O=$(find "$(dirname "$F")" -maxdepth 1 -name '*.formula.toml' ! -samefile "$F")
+X=(':!*.formula.toml' ':!.agentfactory' ':!.claude' ':!.designs' ':!todos')
+{ grep -oE '\b([A-Z][A-Z0-9]*_[A-Z0-9_]+|[a-z]+[A-Z][A-Za-z0-9]*|[A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*|[A-Za-z0-9_-]+\.[a-z]{1,4}|[a-z0-9]+(_[a-z0-9]+)+)\b' "$F"
+  grep -oE '\b[a-z][a-z0-9-]{4,}\b' "$F" | grep -xF -f <(git ls-files -- "${X[@]}" | tr '/' '\n' | sed 's/\.[^.]*$//' | sort -u)
+} | sort -u | while read -r t; do
+  grep -qF -- "$t" $O /dev/null || ! git grep -qF -- "$t" -- "${X[@]}" || echo "TERM   $t"; done
+grep -oE "'[^']*[a-z] [a-z][^']*'|\"[^\"]*[a-z] [a-z][^\"]*\"" "$F" | tr -d "'\"" | tr '|' '\n' | grep ' ' | sort -u |
+  while read -r p; do grep -qiF -- "$p" $O /dev/null || ! git grep -qiF -- "$p" -- '*.md' "${X[@]}" || echo "PHRASE $p"; done
+```
+
+Classify every line it prints:
+
+- **Fitted, so generalize it**: this repository's test, script, file, directory, env var, endpoint,
+  one language's file pattern, or a document's wording. Rewrite the sentence as its move, with the
+  value found at run time; delete the sentence when no move survives without the term.
+- **Shared, so leave it**: the agent's own runtime (af verbs, the session's environment and tools,
+  the formula's artifacts), a public format (git, the PR host's API fields), or a common word that
+  happens to name a file here.
+
+A term another formula also uses is skipped as shared, so a fit that earlier sessions spread to a
+sibling formula stays invisible here; Phase 7's PORTABLE lines are what catch it. Re-run the script:
+every remaining line must be in the leave-it class.
+
+**Output**: "Repository-neutral sweep: N references removed, M fitted terms generalized", or
+"Repository-neutral sweep: clean".
 
 ## Anti-Patterns
 
@@ -332,3 +405,4 @@ hit must be in the leave-it class.
 | Fixing the symptom without understanding the flow | Agents commit during intermediate steps — later steps can't undo earlier pushes | Accept earlier commits happened; add corrective action after all agent work |
 | Skipping validation simulation | Fix may break when target paths are empty or base branch evolves | Phase 7 checklist is mandatory, not advisory |
 | Writing a fix without checking if agent can skip it | Agent may never execute the new action if it's advisory-only | Escape path check in Phase 7 catches this |
+| Encoding this run's repository into the fix (its test names, its document's wording as a regex, its service's env vars) | Every other repository pays the tokens for a check that cannot fire or fires wrong; stripping the citation later hides the fit instead of removing it | Encode the move (The Portability Rule); Phase 7 PORTABLE and Phase 9b catch what slips |

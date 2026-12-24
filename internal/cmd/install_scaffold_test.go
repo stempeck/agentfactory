@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -73,23 +74,24 @@ func TestInstallScaffold_WatchdogAgentsAreSeededAgents(t *testing.T) {
 	}
 }
 
-// TestInstallScaffold_StartupAgentsDefaultManagerOnly pins T1/T3 (PR #410): a fresh
-// `af install --init` + `af up` must auto-start ONLY the interactive manager, NOT the
-// autonomous supervisor. Issue #408 intended ONLY the watchdog_agents widening; the
-// scaffold's startup.json `agents` default must stay manager-only (commit 472f64a set
-// it deliberately).
+// TestInstallScaffold_StartupAgentsManagerAndSupervisor: a bare `af up` starts the manager and the
+// supervisor. OD-6 (#822) reverses PR #410's manager-only default, because the supervisor is now the
+// decision facilitator the Decisions page and the chat door depend on, not a worker that picks up tasks.
+// The supervisor still stays out of watchdog_agents: it is never nudged or recovered as a worker.
 //
 // The watchdog roster is tracked data that changes whenever an agent is added, so only
 // the invariant is pinned here, never the list.
-func TestInstallScaffold_StartupAgentsDefaultManagerOnly(t *testing.T) {
+func TestInstallScaffold_StartupAgentsManagerAndSupervisor(t *testing.T) {
 	var startup config.StartupConfig
 	if err := json.Unmarshal(seededFromThisClone(t, "startup.json"), &startup); err != nil {
 		t.Fatalf("unmarshal seeded startup.json: %v", err)
 	}
 
-	// T1/T3: default startup scope is manager-only.
-	if !reflect.DeepEqual(startup.Agents, []string{"manager"}) {
-		t.Errorf("scaffold startup.json agents = %v, want [manager] (T1/T3: no unapproved supervisor auto-start)", startup.Agents)
+	if !reflect.DeepEqual(startup.Agents, []string{"manager", "supervisor"}) {
+		t.Errorf("scaffold startup.json agents = %v, want the manager and the supervisor (OD-6)", startup.Agents)
+	}
+	if slices.Contains(startup.WatchdogAgents, "supervisor") {
+		t.Errorf("scaffold watchdog_agents = %v names the supervisor; the facilitator is not watched as a worker", startup.WatchdogAgents)
 	}
 	// Regression guard: the #408 watchdog fix must be PRESERVED, not reverted — every
 	// watchdog_agents name must still resolve against agents.json

@@ -146,6 +146,10 @@ const tokenomicsInterventionTailLines = 5
 // answer.
 const tokenomicsProvenanceTailLines = 5
 
+// tokenomicsLaunchLedgerLines caps the human launch ledger only. --json carries every decision in the
+// window, because the cap exists to keep a terminal readable, not to decide which facts exist.
+const tokenomicsLaunchLedgerLines = 50
+
 // tokenomicsContractPointer names the behavior contract, in the shape af watchdog --help uses for
 // USING_RECOVERY.md (watchdog.go:83-84). The contract lives in its own companion guide,
 // USING_TOKENOMICS.md. The constant stays single because a pointer and its destination spelled as
@@ -353,6 +357,16 @@ type tokenomicsLiveness struct {
 	counters            []tokenomicsCounterJSON
 	countersUnavailable string
 	measurement         tokenomicsMeasurementJSON
+
+	// The sub-agent route (#843): the steps models.json opts in, what it decided since the last on,
+	// and what each opted-in agent's profile would let it do now. The ledger is the per-launch truth;
+	// the profile block is the forecast.
+	routeSteps               []tokenomicsRouteStepJSON
+	routeStepsUnavailable    string
+	routeStepsDropped        []string
+	launches                 tokenomicsLaunchesJSON
+	routeProfiles            []tokenomicsRouteProfileJSON
+	routeProfilesUnavailable string
 }
 
 func gatherTokenomicsLiveness(factoryRoot string) tokenomicsLiveness {
@@ -368,8 +382,11 @@ func gatherTokenomicsLiveness(factoryRoot string) tokenomicsLiveness {
 	// the tail and again for each formula whose digest is stale, and nothing invokes this on a hot
 	// path: not the hooks, not the statusline, not the console.
 	l.coverage, l.coverageUnavailable = readTokenomicsCoverage(factoryRoot)
+	var window tokenomicsLaunchWindow
+	l.provenance, window = readTokenomicsToggleLog(factoryRoot)
 	var firings map[string]tokenomicsFirings
-	l.interventions, l.interventionsUnavailable, firings = readTokenomicsInterventionTail(factoryRoot)
+	l.interventions, l.interventionsUnavailable, firings, l.launches = readTokenomicsInterventionTail(factoryRoot, window)
+	l.routeSteps, l.routeStepsUnavailable, l.routeStepsDropped, l.routeProfiles, l.routeProfilesUnavailable = readTokenomicsRoute(factoryRoot)
 	l.measurement = readTokenomicsMeasurement()
 
 	// Every reason is collected, never just the first. An operator told only about telemetry
@@ -386,6 +403,11 @@ func gatherTokenomicsLiveness(factoryRoot string) tokenomicsLiveness {
 		l.inert = append(l.inert, "inert because the session statusline is off, so no live occupancy "+
 			"reading reaches a decision (af statusline on)")
 	}
+	// Whatever the route switch says: the dispatch gate runs in the hooks' af as well, so a status
+	// from another build is describing code that no launch runs.
+	if reason := tokenomicsHookAfReason(); reason != "" {
+		l.inert = append(l.inert, reason)
+	}
 
 	cfg := config.TokenomicsConfig{}
 	startup, err := config.LoadStartupConfig(factoryRoot)
@@ -397,7 +419,6 @@ func gatherTokenomicsLiveness(factoryRoot string) tokenomicsLiveness {
 		// has just said it cannot read.
 		l.policyUnavailable = "startup.json could not be read, so no policy resolves: " + err.Error()
 		l.window = resolveTokenomicsWindow(factoryRoot)
-		l.provenance = readTokenomicsProvenanceTail(factoryRoot)
 		// The dark floor is learned_min_runs x 3 and the policy that carries it did not resolve, so
 		// the counters can report what fired but never whether the silence is a dark actuator.
 		l.counters, l.countersUnavailable = tokenomicsCounters(firings, l.coverage, 0), l.policyUnavailable
@@ -422,8 +443,11 @@ func gatherTokenomicsLiveness(factoryRoot string) tokenomicsLiveness {
 	}
 	// The general form of the same lie. Six per-mechanism enums set to off leave an umbrella that
 	// is on with nothing underneath it that can ever fire, and no reason above would notice. The
-	// umbrellaOn guard keeps this from restating a cause already named.
-	if umbrellaOn && !tokenomicsAnyMechanismOn(l.policy) {
+	// umbrellaOn guard keeps this from restating a cause already named. The route is something
+	// underneath only while models.json opts a step in: the switch alone resolves on by default and
+	// would call a factory live in which nothing can fire.
+	routeCanFire := l.policy.SubagentRouteOn && len(l.routeSteps) > 0
+	if umbrellaOn && !tokenomicsAnyMechanismOn(l.policy) && !routeCanFire {
 		l.inert = append(l.inert, "inert because every mechanism in startup.json's tokenomics block "+
 			"resolved off, so the umbrella is on with nothing underneath it")
 	}
@@ -438,28 +462,82 @@ func gatherTokenomicsLiveness(factoryRoot string) tokenomicsLiveness {
 	l.dispatchPool, l.poolDeclared = resolveTokenomicsDispatchPool(factoryRoot)
 	l.childFloor, l.childFloorDeclared = resolveTokenomicsChildFloor(factoryRoot)
 	l.parallelDisabled = resolveTokenomicsParallelDisabled(factoryRoot)
-	l.provenance = readTokenomicsProvenanceTail(factoryRoot)
 	return l
 }
 
-// readTokenomicsProvenanceTail returns the last few audit-log lines, oldest first. An absent or
-// unreadable log yields an empty slice rather than an error: a factory whose toggle has never been
-// moved has nothing to answer with, and that is not a failure of the status surface.
-func readTokenomicsProvenanceTail(factoryRoot string) []string {
+// tokenomicsHookAfReason is one inert reason per outcome of the check af remoteonly status makes,
+// because each sends an operator to a different fix.
+func tokenomicsHookAfReason() string {
+	hookAf, err := remoteonlyHookAfCheck()
+	switch {
+	case err != nil:
+		return fmt.Sprintf("inert because it cannot be told whether the af that agent hooks run, %s, is this "+
+			"build (%v), and the dispatch gate and the sub-agent route run in that af", hookAf.path, err)
+	case !hookAf.found:
+		return "inert because no af was found on the hook's PATH, so neither the dispatch gate nor the " +
+			"sub-agent route runs at a sub-agent launch"
+	case !hookAf.same:
+		return fmt.Sprintf("inert because the af that agent hooks run, %s, is not this build, so the dispatch "+
+			"gate and the sub-agent route run code this status does not describe", hookAf.path)
+	}
+	return ""
+}
+
+// tokenomicsLaunchWindow is the start of the last on-interval in the toggle log. found is false when
+// no parsable on exists, and the ledger then lists every retained record.
+type tokenomicsLaunchWindow struct {
+	found bool
+	since time.Time
+	raw   string
+	actor string
+}
+
+// readTokenomicsToggleLog reads the audit log once for both of its readers: the last few lines,
+// oldest first, and the launch ledger's window. An absent or unreadable log yields an empty tail and
+// no window rather than an error: a factory whose toggle has never been moved has nothing to answer
+// with, and that is not a failure of the status surface.
+//
+// The window is the START of the last on-interval, paired in file order: any caller may append a
+// second on, and letting it move the window would hide what the route did before it. The timestamp
+// is parsed rather than compared as text because the log is written in seconds and records in
+// milliseconds, and "…T07:00:12.345Z" sorts before "…T07:00:12Z".
+func readTokenomicsToggleLog(factoryRoot string) ([]string, tokenomicsLaunchWindow) {
 	tail := []string{}
 	data, err := os.ReadFile(tokenomicsGateLogFile(factoryRoot))
 	if err != nil {
-		return tail
+		return tail, tokenomicsLaunchWindow{}
 	}
+	var open, last *tokenomicsLaunchWindow
 	for _, line := range strings.Split(string(data), "\n") {
-		if strings.TrimSpace(line) != "" {
-			tail = append(tail, line)
+		if strings.TrimSpace(line) == "" {
+			continue
 		}
+		tail = append(tail, line)
+		f := strings.Fields(line)
+		if len(f) != 4 {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339, f[0])
+		if err != nil {
+			continue
+		}
+		switch {
+		case f[3] == "on" && open == nil:
+			open = &tokenomicsLaunchWindow{found: true, since: at, raw: f[0], actor: f[1]}
+		case f[3] == "off" && open != nil:
+			last, open = open, nil
+		}
+	}
+	if open != nil {
+		last = open
 	}
 	if len(tail) > tokenomicsProvenanceTailLines {
 		tail = tail[len(tail)-tokenomicsProvenanceTailLines:]
 	}
-	return tail
+	if last == nil {
+		return tail, tokenomicsLaunchWindow{}
+	}
+	return tail, *last
 }
 
 // readTokenomicsCoverage counts what the factory has learned, over the digest DIRECTORY rather
@@ -532,13 +610,19 @@ func readTokenomicsCoverage(factoryRoot string) (int, string) {
 // counters are two questions about one set of records, and a factory whose two status blocks
 // disagreed because they read the log at different moments would be worse than one that printed
 // neither.
-func readTokenomicsInterventionTail(factoryRoot string) ([]string, string, map[string]tokenomicsFirings) {
+//
+// The fourth return is the sub-agent launch ledger (#843 K8), gathered in the same walk for the same
+// reason.
+func readTokenomicsInterventionTail(factoryRoot string, window tokenomicsLaunchWindow) ([]string, string,
+	map[string]tokenomicsFirings, tokenomicsLaunchesJSON) {
 	events := []string{}
 	firings := map[string]tokenomicsFirings{}
+	ledger := tokenomicsLedger{window: window, confirmations: map[tokenomicsLaunchKey]string{}}
 
 	agents, err := telemetryReportAgents(factoryRoot, "")
 	if err != nil {
-		return events, tokenomicsInterventionsUnavailable, firings
+		return events, tokenomicsInterventionsUnavailable, firings,
+			ledger.launches("no record was read, because the agent roster could not be: " + err.Error())
 	}
 	dir := config.TelemetryDir(factoryRoot)
 	for _, agent := range agents {
@@ -551,6 +635,7 @@ func readTokenomicsInterventionTail(factoryRoot string) ([]string, string, map[s
 				continue
 			}
 			firings[r.Mechanism] = firings[r.Mechanism].observing(r.Action, r.Objective)
+			ledger.observing(agent, r)
 			line := fmt.Sprintf("%s %s %s: %s", r.TS, agent, r.Mechanism, r.Action)
 			if r.StepID != "" {
 				line += fmt.Sprintf(" [step %s]", r.StepID)
@@ -558,8 +643,9 @@ func readTokenomicsInterventionTail(factoryRoot string) ([]string, string, map[s
 			events = append(events, line)
 		}
 	}
+	launches := ledger.launches(tokenomicsLaunchesNone)
 	if len(events) == 0 {
-		return events, tokenomicsInterventionsUnavailable, firings
+		return events, tokenomicsInterventionsUnavailable, firings, launches
 	}
 
 	// Sorted before truncation, because the roster walk visits one agent's whole log before the
@@ -569,7 +655,227 @@ func readTokenomicsInterventionTail(factoryRoot string) ([]string, string, map[s
 	if len(events) > tokenomicsInterventionTailLines {
 		events = events[len(events)-tokenomicsInterventionTailLines:]
 	}
-	return events, "", firings
+	return events, "", firings, launches
+}
+
+// --- the sub-agent launch ledger (#843 K8) ------------------------------------------------
+
+const tokenomicsLaunchesNone = "no sub-agent launch was routed, withheld or refused in the window"
+
+type tokenomicsLaunchKey struct{ agent, toolUseID string }
+
+type tokenomicsLaunchEntry struct {
+	at    time.Time
+	agent string
+	r     telemetry.StepEvent
+}
+
+// tokenomicsLedger folds intervention records into launch decisions. A route row is recognised by
+// its route fields, never by action=observe alone: the gate's fail-open, the efficiency relaunch
+// bound, a withheld route and a confirmation all write observe, and only two of them are launch
+// decisions.
+type tokenomicsLedger struct {
+	window        tokenomicsLaunchWindow
+	entries       []tokenomicsLaunchEntry
+	confirmations map[tokenomicsLaunchKey]string
+}
+
+func (lg *tokenomicsLedger) observing(agent string, r telemetry.StepEvent) {
+	if r.Mechanism != string(tokenomics.MechanismDispatch) {
+		return
+	}
+	switch {
+	case r.Action == telemetry.ActionObserve && r.RouteWithheld == "" && r.ToolUseID != "":
+		// A confirmation is joined to its launch rather than listed: it is the second half of one
+		// decision, and its window is the launch's, so a launch confirmed after an off still reads.
+		lg.confirmations[tokenomicsLaunchKey{agent, r.ToolUseID}] = r.ResolvedModel
+		return
+	case r.Action == telemetry.ActionRouteModel, r.Action == telemetry.ActionRefuse,
+		r.Action == telemetry.ActionObserve && r.RouteWithheld != "":
+	default:
+		return
+	}
+	at, err := time.Parse(time.RFC3339, r.TS)
+	if err != nil || (lg.window.found && at.Before(lg.window.since)) {
+		return
+	}
+	lg.entries = append(lg.entries, tokenomicsLaunchEntry{at: at, agent: agent, r: r})
+}
+
+// launches sorts by parsed time, then agent, then tool_use_id; the stable sort keeps any remaining
+// tie in walk order so two runs over one log print one ledger.
+func (lg *tokenomicsLedger) launches(emptyBecause string) tokenomicsLaunchesJSON {
+	sort.SliceStable(lg.entries, func(i, j int) bool {
+		a, b := lg.entries[i], lg.entries[j]
+		if !a.at.Equal(b.at) {
+			return a.at.Before(b.at)
+		}
+		if a.agent != b.agent {
+			return a.agent < b.agent
+		}
+		return a.r.ToolUseID < b.r.ToolUseID
+	})
+	out := tokenomicsLaunchesJSON{
+		Since:      lg.window.raw,
+		SinceActor: lg.window.actor,
+		Events:     []tokenomicsLaunchEventJSON{},
+	}
+	for _, e := range lg.entries {
+		r := e.r
+		ev := tokenomicsLaunchEventJSON{
+			TS: r.TS, Agent: e.agent, Mechanism: r.Mechanism, Action: r.Action,
+			StepLabel: r.StepLabel, ToolUseID: r.ToolUseID,
+			RouteFromModel: r.RouteFromModel, RouteToModel: r.RouteToModel,
+			RouteWithheld: r.RouteWithheld, ResolvedModel: r.ResolvedModel,
+			InstanceID: r.InstanceID, StepID: r.StepID,
+		}
+		switch r.Action {
+		case telemetry.ActionRouteModel:
+			if r.ToolUseID != "" {
+				ev.ResolvedModel = lg.confirmations[tokenomicsLaunchKey{e.agent, r.ToolUseID}]
+			}
+		case telemetry.ActionRefuse:
+			// The sequential cap is a semaphore, not token arithmetic, so its refusal carries the
+			// pool and no summed occupancy.
+			ev.SequentialOnly = r.PoolTokens != nil && r.SummedTokens == nil
+		case telemetry.ActionObserve:
+			out.Withheld = out.Withheld.counting(r.RouteWithheld)
+		}
+		out.Events = append(out.Events, ev)
+	}
+	if len(out.Events) == 0 {
+		out.UnavailableBecause = emptyBecause
+	}
+	return out
+}
+
+func (w tokenomicsWithheldJSON) counting(reason string) tokenomicsWithheldJSON {
+	switch reason {
+	case routeWithheldForceEnv:
+		w.ForceEnv++
+	case routeWithheldCoverageUnserved:
+		w.CoverageUnserved++
+	case routeWithheldCoverageUnknown:
+		w.CoverageUnknown++
+	case routeWithheldNotExamined:
+		w.NotExamined++
+	}
+	return w
+}
+
+func (w tokenomicsWithheldJSON) total() int {
+	return w.ForceEnv + w.CoverageUnserved + w.CoverageUnknown + w.NotExamined
+}
+
+// --- the sub-agent route's steps and profile block (#843) --------------------------------
+
+const tokenomicsRouteStepsNone = "models.json opts no agent step in (haiku_subagent_steps), so no launch is routed"
+
+// readTokenomicsRoute reads the steps models.json opts in, and reports each profile an opted-in agent
+// is assigned as models.json configures it now, through the same class-state function the decision
+// uses so the two cannot disagree. A session launched before an edit still carries its own keys,
+// which is why the ledger, not the profile block, is the per-launch truth.
+//
+// The roster resolves without the per-launch override marker, as the statusline's live profiles do:
+// the profile block forecasts what an agent's configuration routes, not what one running session was
+// given.
+func readTokenomicsRoute(factoryRoot string) (steps []tokenomicsRouteStepJSON, stepsUnavailable string,
+	stepsDropped []string, profiles []tokenomicsRouteProfileJSON, profilesUnavailable string) {
+	steps, profiles = []tokenomicsRouteStepJSON{}, []tokenomicsRouteProfileJSON{}
+	models, err := config.LoadModelsConfig(factoryRoot)
+	if err != nil || models == nil {
+		why := fmt.Sprintf("models.json could not be read, so no opted-in step is known: %v", err)
+		return steps, why, nil, profiles, why
+	}
+	stepsDropped = models.HaikuSubagentStepsDropped()
+	if len(models.HaikuSubagentSteps) == 0 {
+		return steps, tokenomicsRouteStepsNone, stepsDropped, profiles, tokenomicsRouteStepsNone
+	}
+	agents, err := config.LoadAgentConfig(config.AgentsConfigPath(factoryRoot))
+	if err != nil {
+		agents = &config.AgentConfig{}
+		profilesUnavailable = "agents.json could not be read, so no profile is known to be assigned: " + err.Error()
+	}
+	seen := map[string]bool{}
+	for _, agent := range sortedMapKeys(models.HaikuSubagentSteps) {
+		for _, step := range models.HaikuSubagentSteps[agent] {
+			steps = append(steps, tokenomicsRouteStepJSON{Agent: agent, Formula: agents.Agents[agent].Formula, Step: step})
+		}
+		if profilesUnavailable != "" {
+			continue
+		}
+		name, env, ok, err := config.ResolveModelEnv(models, agent, "", "", agents.Agents[agent].Model)
+		if err != nil || !ok || seen[name] {
+			continue
+		}
+		if _, isProfile := models.Models[name]; !isProfile {
+			continue
+		}
+		seen[name] = true
+		exports := make(map[string]string, len(env))
+		for _, e := range env {
+			exports[e.Key] = e.Value
+		}
+		var cov coverageVerdict
+		if exports[baseURLKey] != "" {
+			cov = coverageClassVerdict(factoryRoot, name, routeTargetModel, exports[haikuModelKey])
+		}
+		state, withheld := subagentRouteClassState(exports, cov)
+		profiles = append(profiles, tokenomicsRouteProfile(name, exports[haikuModelKey], cov.CheckedAt, state, withheld))
+	}
+	sort.Slice(profiles, func(i, j int) bool { return profiles[i].Profile < profiles[j].Profile })
+	if profilesUnavailable == "" && len(profiles) == 0 {
+		profilesUnavailable = "no opted-in agent is assigned a models.json profile, so each launches on its own environment"
+	}
+	return steps, "", stepsDropped, profiles, profilesUnavailable
+}
+
+func tokenomicsRouteProfile(name, classModel, checkedAt string, state routeClassState, withheld string) tokenomicsRouteProfileJSON {
+	p := tokenomicsRouteProfileJSON{Profile: name, ClassModel: classModel, CheckedAt: checkedAt}
+	check := fmt.Sprintf("run `af config models check %s`", name)
+	switch {
+	case state == routeClassLive:
+		p.State = "live"
+	case state == routeClassInert:
+		p.State = "inert_same_model"
+		p.Remedy = "point ANTHROPIC_DEFAULT_HAIKU_MODEL on this profile at a model distinct from ANTHROPIC_MODEL"
+	case withheld == routeWithheldForceEnv:
+		p.State = "inert_force_env"
+		p.Remedy = "remove that key from this profile in models.json if launches from opted-in steps should route"
+	case withheld == routeWithheldCoverageUnserved:
+		p.State = "inert_unserved"
+		p.Remedy = "serve that model at the endpoint, then " + check
+	case classModel == "":
+		p.State = "inert_coverage_unknown"
+		p.Remedy = "declare ANTHROPIC_DEFAULT_HAIKU_MODEL on this endpoint profile, then " + check
+	default:
+		p.State = "inert_coverage_unknown"
+		p.Remedy = check
+	}
+	return p
+}
+
+// tokenomicsRouteProfileLine is the human reading of one profile's state, with its remedy.
+func tokenomicsRouteProfileLine(p tokenomicsRouteProfileJSON) string {
+	var why string
+	switch p.State {
+	case "live":
+		return fmt.Sprintf("%s: live — launches from opted-in steps ask the host for its Haiku-class model", p.Profile)
+	case "inert_same_model":
+		why = "this profile's Haiku class is its main model, so a routed launch would run on the same model"
+	case "inert_force_env":
+		why = "this profile exports one of the host's sub-agent model keys, on which the route withholds: " +
+			config.SubagentRouteForceEnvVars[0] + " makes the host drop a rewritten model, and the others are withheld as a precaution"
+	case "inert_unserved":
+		why = fmt.Sprintf("the last coverage check (%s) found its Haiku class %s not served", p.CheckedAt, p.ClassModel)
+	case "inert_coverage_unknown":
+		if p.ClassModel == "" {
+			why = "this endpoint profile names no Haiku-class model, so what a routed launch would reach is unknown"
+		} else {
+			why = fmt.Sprintf("no current coverage verdict says the endpoint serves its Haiku class %s", p.ClassModel)
+		}
+	}
+	return fmt.Sprintf("%s: inert — %s; %s", p.Profile, why, p.Remedy)
 }
 
 // --- the efficiency counters (#678 K9) ----------------------------------------------------
@@ -578,13 +884,14 @@ func readTokenomicsInterventionTail(factoryRoot string) ([]string, string, map[s
 //
 // The split IS the design's "declined-by-reason": no intervention record carries a free-text
 // reason — deliberately, the schema says so — so the reason a mechanism did not act is the action
-// it took instead, and that vocabulary is closed at five.
+// it took instead, and that vocabulary is closed at six.
 type tokenomicsFirings struct {
 	advise       int
 	handoff      int
 	reduceEffort int
 	refuse       int
 	observe      int
+	routeModel   int
 
 	forEfficiency int
 	forCapacity   int
@@ -604,10 +911,13 @@ func (f tokenomicsFirings) observing(action, objective string) tokenomicsFirings
 		f.refuse++
 	case telemetry.ActionObserve:
 		f.observe++
+	case telemetry.ActionRouteModel:
+		f.routeModel++
 	}
-	// The objective split counts firings only. An observe record is the gate saying it could not
-	// judge, and attributing that to an objective would credit efficiency with a decision nobody
-	// made — which is the direction #678's own experiment must never be biased in.
+	// The objective split counts firings only. An observe record is a site that reached its
+	// decision and changed nothing — the gate failing open, the relaunch bound, a withheld route, or
+	// a route's confirmation — and attributing that to an objective would credit efficiency with a
+	// decision nobody made, which is the direction #678's own experiment must never be biased in.
 	if f.acted(action) {
 		switch objective {
 		case telemetry.ObjectiveEfficiency:
@@ -619,17 +929,18 @@ func (f tokenomicsFirings) observing(action, objective string) tokenomicsFirings
 	return f
 }
 
-// acted separates the four actions that CHANGED what happened from the one that did not.
-// ActionObserve is the armed gate admitting a launch it could not judge: nothing was done to the
-// session, so counting it as a firing would report a broken gate as a working one — the precise
-// inversion of what the observe record was added to make legible.
+// acted separates the five actions that CHANGED what happened from the one that did not.
+// ActionObserve is an armed site that changed nothing: counting it as a firing would report a
+// broken gate as a working one — the precise inversion of what the observe record was added to
+// make legible. A routed launch did change something, so the route is never reported as dark.
 func (f tokenomicsFirings) acted(action string) bool {
 	return action == telemetry.ActionAdvise || action == telemetry.ActionHandoff ||
-		action == telemetry.ActionReduceEffort || action == telemetry.ActionRefuse
+		action == telemetry.ActionReduceEffort || action == telemetry.ActionRefuse ||
+		action == telemetry.ActionRouteModel
 }
 
 func (f tokenomicsFirings) fired() int {
-	return f.advise + f.handoff + f.reduceEffort + f.refuse
+	return f.advise + f.handoff + f.reduceEffort + f.refuse + f.routeModel
 }
 
 // tokenomicsDarkFloorMultiple is Gap 12's threshold: a mechanism is only called dark once the
@@ -661,6 +972,7 @@ func tokenomicsCounters(firings map[string]tokenomicsFirings, eligible, minRuns 
 			ReduceEffort:       f.reduceEffort,
 			Refuse:             f.refuse,
 			Observe:            f.observe,
+			RouteModel:         f.routeModel,
 		}
 		// minRuns 0 means no policy resolved, so there is no floor to compare against and the
 		// verdict is withheld rather than guessed at a default nobody configured.
@@ -907,10 +1219,15 @@ func printTokenomicsStatus(factoryRoot string) error {
 		if l.countersUnavailable != "" {
 			eligible = "unknown"
 		}
+		// Only dispatch can route, so the leg on the other five rows would be a column of zeros.
+		routeLeg := ""
+		if c.Mechanism == string(tokenomics.MechanismDispatch) {
+			routeLeg = fmt.Sprintf(" route_model=%d", c.RouteModel)
+		}
 		fmt.Printf("  %s: eligible=%s fired=%d (efficiency=%d capacity=%d) "+
-			"advise=%d handoff=%d reduce_effort=%d refuse=%d observe=%d%s\n",
+			"advise=%d handoff=%d reduce_effort=%d refuse=%d observe=%d%s%s\n",
 			c.Mechanism, eligible, c.Fired, c.FiredForEfficiency, c.FiredForCapacity,
-			c.Advise, c.Handoff, c.ReduceEffort, c.Refuse, c.Observe, tokenomicsDarkSuffix(c.Dark))
+			c.Advise, c.Handoff, c.ReduceEffort, c.Refuse, c.Observe, routeLeg, tokenomicsDarkSuffix(c.Dark))
 	}
 
 	if l.interventionsUnavailable != "" {
@@ -921,6 +1238,8 @@ func printTokenomicsStatus(factoryRoot string) error {
 			fmt.Printf("  %s\n", line)
 		}
 	}
+
+	printTokenomicsRoute(l)
 
 	if len(l.inert) == 0 {
 		fmt.Println("self-test: live — every gate this surface depends on is on")
@@ -946,6 +1265,148 @@ func printTokenomicsStatus(factoryRoot string) error {
 
 	fmt.Printf("contract: %s\n", tokenomicsContractPointer)
 	return nil
+}
+
+// printTokenomicsRoute renders the sub-agent route: the switch, the steps models.json opts in, every
+// launch decision since the last on, and what each opted-in agent's profile would let it do now.
+func printTokenomicsRoute(l tokenomicsLiveness) {
+	fmt.Println(tokenomicsRouteSwitchLine(l))
+	if l.routeStepsUnavailable != "" {
+		fmt.Printf("sub-agent model routing eligible steps: none (%s)\n", l.routeStepsUnavailable)
+	} else {
+		fmt.Printf("sub-agent model routing eligible steps (models.json haiku_subagent_steps): %d\n", len(l.routeSteps))
+		for _, st := range l.routeSteps {
+			fmt.Printf("  %s\n", tokenomicsRouteStepLine(st))
+		}
+	}
+	for _, s := range l.routeStepsDropped {
+		fmt.Printf("  warning: models.json: %s\n", s)
+	}
+
+	ledger := l.launches
+	var routed, refused int
+	for _, e := range ledger.Events {
+		switch e.Action {
+		case telemetry.ActionRouteModel:
+			routed++
+		case telemetry.ActionRefuse:
+			refused++
+		}
+	}
+	header := "launch decisions (all retained records; the toggle log names no on)"
+	if ledger.Since != "" {
+		header = fmt.Sprintf("launch decisions since %s (last on, by %s)", ledger.Since, ledger.SinceActor)
+	}
+	fmt.Printf("%s: %d routed, %d withheld, %d refused\n", header, routed, ledger.Withheld.total(), refused)
+	shown := ledger.Events
+	if len(shown) > tokenomicsLaunchLedgerLines {
+		shown = shown[len(shown)-tokenomicsLaunchLedgerLines:]
+	}
+	for _, e := range shown {
+		fmt.Printf("  %s\n", tokenomicsLaunchLine(e))
+	}
+	if earlier := len(ledger.Events) - len(shown); earlier > 0 {
+		noun := "decisions"
+		if earlier == 1 {
+			noun = "decision"
+		}
+		fmt.Printf("  … %d earlier launch %s not shown; af tokenomics status --json lists all %d\n",
+			earlier, noun, len(ledger.Events))
+	}
+	if w := ledger.Withheld; w.total() > 0 {
+		var parts []string
+		for _, c := range []struct {
+			reason string
+			n      int
+		}{
+			{routeWithheldForceEnv, w.ForceEnv},
+			{routeWithheldCoverageUnserved, w.CoverageUnserved},
+			{routeWithheldCoverageUnknown, w.CoverageUnknown},
+			{routeWithheldNotExamined, w.NotExamined},
+		} {
+			if c.n > 0 {
+				parts = append(parts, fmt.Sprintf("%s=%d", c.reason, c.n))
+			}
+		}
+		fmt.Printf("  withheld: %s\n", strings.Join(parts, " "))
+	}
+
+	if l.routeProfilesUnavailable != "" {
+		fmt.Printf("sub-agent model routing by profile: none (%s)\n", l.routeProfilesUnavailable)
+		return
+	}
+	fmt.Println("sub-agent model routing by profile (as models.json configures them now):")
+	for _, p := range l.routeProfiles {
+		fmt.Printf("  %s\n", tokenomicsRouteProfileLine(p))
+	}
+}
+
+// tokenomicsRouteSwitchLine states the switch, and that it is on by default: a factory already
+// running with the umbrella on starts routing the moment models.json opts a step in.
+func tokenomicsRouteSwitchLine(l tokenomicsLiveness) string {
+	const prefix = "sub-agent model routing: "
+	switch {
+	case l.policyUnavailable != "":
+		return prefix + "unknown (startup.json could not be read, so tokenomics.subagent_route did not resolve)"
+	case !l.policy.SubagentRouteOn && (!l.enabled || l.umbrella == "off"):
+		return prefix + "off (the tokenomics umbrella is off)"
+	case !l.policy.SubagentRouteOn:
+		return prefix + "off (tokenomics.subagent_route)"
+	case len(l.routeSteps) == 0:
+		return prefix + "on (tokenomics.subagent_route) — no agent step is opted in, so no launch is routed"
+	}
+	return fmt.Sprintf(prefix+"on (tokenomics.subagent_route) — on unless set off; sub-agent launches from "+
+		"the %d eligible step(s) ask for the Haiku-class model", len(l.routeSteps))
+}
+
+func tokenomicsRouteStepLine(st tokenomicsRouteStepJSON) string {
+	formula := st.Formula
+	if formula == "" {
+		formula = "none in agents.json"
+	}
+	return fmt.Sprintf("%s step %s (formula %s)", st.Agent, st.Step, formula)
+}
+
+// tokenomicsLaunchLine is one launch decision. A routed launch shows one of three readings of its
+// confirmation: the resolved id, that id marked as the session's own model (the host did not act on
+// the rewrite), or unconfirmed.
+func tokenomicsLaunchLine(e tokenomicsLaunchEventJSON) string {
+	line := fmt.Sprintf("%s %s %s: %s", e.TS, e.Agent, e.Mechanism, e.Action)
+	switch e.Action {
+	case telemetry.ActionRouteModel:
+		from := e.RouteFromModel
+		if from == "" {
+			from = "unknown"
+		}
+		line += fmt.Sprintf(" step=%s %s -> %s", e.StepLabel, from, routeTargetModel)
+		switch {
+		case e.ResolvedModel == "":
+			line += " unconfirmed"
+		case e.ResolvedModel == e.RouteFromModel:
+			line += fmt.Sprintf(" resolved=%s (the session's own model: the host did not act on the rewrite)", e.ResolvedModel)
+		default:
+			line += " resolved=" + e.ResolvedModel
+		}
+	case telemetry.ActionRefuse:
+		if e.SequentialOnly {
+			line += " (sequential-only)"
+		}
+	case telemetry.ActionObserve:
+		if e.StepLabel != "" {
+			line += " step=" + e.StepLabel
+		}
+		line += " withheld=" + e.RouteWithheld
+		if e.RouteToModel != "" {
+			line += fmt.Sprintf(" (%s)", e.RouteToModel)
+		}
+	}
+	if e.ToolUseID != "" {
+		line += " launch=" + e.ToolUseID
+	}
+	if e.StepID != "" {
+		line += fmt.Sprintf(" [step %s]", e.StepID)
+	}
+	return line
 }
 
 func tokenomicsDisplay(v string) string {
@@ -1035,7 +1496,15 @@ type tokenomicsStatusJSON struct {
 	// answering it only in a terminal would make the console's account of the same factory
 	// strictly poorer.
 	Provenance []string `json:"provenance"`
-	Contract   string   `json:"contract"`
+	// RouteEligibleSteps is what models.json opts into the sub-agent route, Launches is the route's
+	// ledger and RouteProfiles its per-profile forecast (#843). All are always present, on every exit
+	// path, for the reason no field here is omitempty.
+	RouteEligibleSteps                   []tokenomicsRouteStepJSON    `json:"route_eligible_steps"`
+	RouteEligibleStepsUnavailableBecause string                       `json:"route_eligible_steps_unavailable_because"`
+	Launches                             tokenomicsLaunchesJSON       `json:"launches"`
+	RouteProfiles                        []tokenomicsRouteProfileJSON `json:"route_profiles"`
+	RouteProfilesUnavailableBecause      string                       `json:"route_profiles_unavailable_because"`
+	Contract                             string                       `json:"contract"`
 }
 
 type tokenomicsPolicyJSON struct {
@@ -1045,9 +1514,12 @@ type tokenomicsPolicyJSON struct {
 	// member of that vocabulary answers "does this step fit its window?", and efficiency answers
 	// "is this step generating more than its work needs?". A consumer walking the mechanism list
 	// to render a capacity posture must not pick it up.
-	Efficiency         tokenomicsEfficiencyJSON `json:"efficiency"`
-	AdmissionMarginPct int                      `json:"admission_margin_pct"`
-	LearnedMinRuns     int                      `json:"learned_min_runs"`
+	Efficiency tokenomicsEfficiencyJSON `json:"efficiency"`
+	// SubagentRoute is the ninth switch, beside efficiency and outside Mechanisms for the same
+	// reason: it decides which model a launch runs on, not whether a step fits its window.
+	SubagentRoute      tokenomicsSubagentRouteJSON `json:"subagent_route"`
+	AdmissionMarginPct int                         `json:"admission_margin_pct"`
+	LearnedMinRuns     int                         `json:"learned_min_runs"`
 	// UnavailableBecause is non-empty exactly when the four fields above are meaningless — the same
 	// idiom the coverage and interventions blocks use, applied to the one input that can fail to
 	// load. Without it a consumer reads margin 0 and five mechanisms on and cannot tell that from a
@@ -1072,6 +1544,10 @@ type tokenomicsEfficiencyJSON struct {
 	MaxRelaunches    int    `json:"max_relaunches"`
 }
 
+type tokenomicsSubagentRouteJSON struct {
+	On bool `json:"on"`
+}
+
 // tokenomicsCounterJSON is one mechanism's evidence. Eligible is what it could have acted on,
 // Fired is what it did, and the five action legs are what it did instead — the closed vocabulary
 // standing in for a reason string the record schema deliberately does not carry.
@@ -1088,6 +1564,7 @@ type tokenomicsCounterJSON struct {
 	ReduceEffort       int    `json:"reduce_effort"`
 	Refuse             int    `json:"refuse"`
 	Observe            int    `json:"observe"`
+	RouteModel         int    `json:"route_model"`
 	Dark               bool   `json:"dark"`
 }
 
@@ -1116,6 +1593,60 @@ type tokenomicsCoverageJSON struct {
 type tokenomicsInterventionsJSON struct {
 	Events             []string `json:"events"`
 	UnavailableBecause string   `json:"unavailable_because"`
+}
+
+// tokenomicsLaunchesJSON is every launch decision since the start of the last on-interval. Since is
+// empty when the toggle log names no on, and the window is then every retained record.
+type tokenomicsLaunchesJSON struct {
+	Since              string                      `json:"since"`
+	SinceActor         string                      `json:"since_actor"`
+	UnavailableBecause string                      `json:"unavailable_because"`
+	Events             []tokenomicsLaunchEventJSON `json:"events"`
+	Withheld           tokenomicsWithheldJSON      `json:"withheld"`
+}
+
+// tokenomicsLaunchEventJSON is one routed, withheld or refused launch. ResolvedModel on a routed
+// launch is joined from its confirmation on tool_use_id.
+type tokenomicsLaunchEventJSON struct {
+	TS             string `json:"ts"`
+	Agent          string `json:"agent"`
+	Mechanism      string `json:"mechanism"`
+	Action         string `json:"action"`
+	StepLabel      string `json:"step_label"`
+	ToolUseID      string `json:"tool_use_id"`
+	RouteFromModel string `json:"route_from_model"`
+	RouteToModel   string `json:"route_to_model"`
+	RouteWithheld  string `json:"route_withheld"`
+	ResolvedModel  string `json:"resolved_model"`
+	InstanceID     string `json:"instance_id"`
+	StepID         string `json:"step_id"`
+	SequentialOnly bool   `json:"sequential_only"`
+}
+
+// tokenomicsWithheldJSON is a struct and not a map so all four reasons are present at zero: a
+// consumer reading a missing key cannot tell "none withheld" from "this build has no such reason".
+// Withheld launches ran on the session's model and are never counted as firings.
+type tokenomicsWithheldJSON struct {
+	ForceEnv         int `json:"force-env"`
+	CoverageUnserved int `json:"coverage-unserved"`
+	CoverageUnknown  int `json:"coverage-unknown"`
+	NotExamined      int `json:"not-examined"`
+}
+
+// tokenomicsRouteStepJSON is one agent step models.json opts into the sub-agent route. Formula is the
+// agent's agents.json formula, empty when it names none.
+type tokenomicsRouteStepJSON struct {
+	Agent   string `json:"agent"`
+	Formula string `json:"formula"`
+	Step    string `json:"step"`
+}
+
+type tokenomicsRouteProfileJSON struct {
+	Profile    string `json:"profile"`
+	ClassModel string `json:"class_model"`
+	CheckedAt  string `json:"checked_at"`
+	State      string `json:"state"`
+	Remedy     string `json:"remedy"`
 }
 
 // tokenomicsJSONErrorDoc is the infrastructure-failure envelope. It keeps its own narrow shape
@@ -1151,6 +1682,7 @@ func emitTokenomicsStatusJSON(factoryRoot string) error {
 				RepeatReadFloor:  l.policy.EfficiencyRepeatReadFloor,
 				MaxRelaunches:    l.policy.EfficiencyMaxRelaunches,
 			},
+			SubagentRoute:      tokenomicsSubagentRouteJSON{On: l.policy.SubagentRouteOn},
 			AdmissionMarginPct: l.policy.AdmissionMarginPct,
 			LearnedMinRuns:     l.policy.LearnedMinRuns,
 			UnavailableBecause: l.policyUnavailable,
@@ -1170,8 +1702,13 @@ func emitTokenomicsStatusJSON(factoryRoot string) error {
 			Events:             l.interventions,
 			UnavailableBecause: l.interventionsUnavailable,
 		},
-		Provenance: l.provenance,
-		Contract:   tokenomicsContractPointer,
+		Provenance:                           l.provenance,
+		RouteEligibleSteps:                   l.routeSteps,
+		RouteEligibleStepsUnavailableBecause: l.routeStepsUnavailable,
+		Launches:                             l.launches,
+		RouteProfiles:                        l.routeProfiles,
+		RouteProfilesUnavailableBecause:      l.routeProfilesUnavailable,
+		Contract:                             tokenomicsContractPointer,
 	}
 	for _, m := range tokenomics.Mechanisms() {
 		doc.Policy.Mechanisms = append(doc.Policy.Mechanisms,

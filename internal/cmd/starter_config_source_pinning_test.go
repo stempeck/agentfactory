@@ -58,9 +58,11 @@ func starterSrcSeed(configDir, afSrc string, fallback bool) (string, error) {
 	return out.String(), err
 }
 
+// starterSrcBuiltinRoles is the seeded roster, read from builtinRoleEntries rather than
+// builtinIdentities: the latter also names autonomous, a fallback template no agent is seeded with.
 func starterSrcBuiltinRoles() []string {
-	roles := make([]string, 0, len(builtinIdentities))
-	for role := range builtinIdentities {
+	roles := make([]string, 0, len(builtinRoleEntries))
+	for role := range builtinRoleEntries {
 		roles = append(roles, role)
 	}
 	sort.Strings(roles)

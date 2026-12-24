@@ -175,7 +175,7 @@ func (e *ExecRunner) run(ctx context.Context, stdin []byte, verb string, args ..
 		// inherited AF_ROOT env var, which could be silently wrong or misattribute the sender
 		cmd.Dir = e.root
 	}
-	if verb == "up" {
+	if verb == "up" || verb == "decision" {
 		cmd.Env = withoutAgentIdentity(cmd.Environ())
 	}
 	var stdout, stderr bytes.Buffer
@@ -199,8 +199,8 @@ func (e *ExecRunner) run(ctx context.Context, stdin []byte, verb string, args ..
 }
 
 // withoutAgentIdentity drops the variables an agent's session exports, so a console started from
-// inside an agent does not hand that agent's identity, and its worktree, to the agent it starts; an
-// operator's shell has none of them.
+// inside an agent does not hand that agent's identity, and its worktree, to the agent it starts (af up)
+// or to the decision it answers (af decision); an operator's shell has none of them.
 func withoutAgentIdentity(env []string) []string {
 	out := make([]string, 0, len(env))
 	for _, kv := range env {
@@ -415,6 +415,17 @@ func (w *Wrapper) DispatchStatusJSON(ctx context.Context) (string, error) {
 	return res.Stdout, nil
 }
 
+// DecisionListJSON returns the raw stdout of `af decision list --json`, the one ledger read the page
+// and the supervisor's chat share (a read; no lock, no pre-flight). Like the other reads it exits 0
+// and carries a failure as {"state":"error",...}; interpreting that is the caller's job.
+func (w *Wrapper) DecisionListJSON(ctx context.Context) (string, error) {
+	res, err := w.runner.Run(ctx, "decision", "list", "--json")
+	if err != nil {
+		return "", err
+	}
+	return res.Stdout, nil
+}
+
 // ConfigFingerprintJSON returns the raw stdout of `af config fingerprint --json` — the running
 // binary's digest of the config schema IT speaks, recomputed in memory from its own canonical
 // structs rather than baked in at build time. The console renders a version-skew banner from it; it
@@ -530,6 +541,55 @@ func (w *Wrapper) MailSend(ctx context.Context, name, subject, body string) (Res
 		return Result{}, err
 	}
 	return w.runner.Run(ctx, "mail", "send", name, "--subject="+subject, "--message="+body+mailFooter, "--from=operator")
+}
+
+// DecisionAnswer records the operator's answer: `af decision answer <id> [--choice=<k>] [--note=<t>]
+// --via=web --json`. Every input is validated before exec, and free text travels as one `--flag=value`
+// element so it can never re-parse as a flag. The answer and rephrase writes for one decision share
+// the per-decision try-lock, so a double submit gets ErrAgentBusy instead of a second exec. The empty
+// pre-flight agent skips the dispatched-marker check: a decision is not an agent session.
+func (w *Wrapper) DecisionAnswer(ctx context.Context, id, choice, note string) (Result, error) {
+	if err := ValidateDecisionID(id); err != nil {
+		return Result{}, err
+	}
+	if choice == "" && note == "" {
+		return Result{}, fmt.Errorf("answer needs a choice or a note")
+	}
+	args := []string{"answer", id}
+	if choice != "" {
+		if err := ValidateDecisionChoice(choice); err != nil {
+			return Result{}, err
+		}
+		args = append(args, "--choice="+choice)
+	}
+	if note != "" {
+		if err := ValidateDecisionText("note", note); err != nil {
+			return Result{}, err
+		}
+		args = append(args, "--note="+note)
+	}
+	args = append(args, "--via=web", "--json")
+	return w.mutate(ctx, "decision:"+id, "", "decision", args...)
+}
+
+// DecisionRephrase asks the supervisor to restate a decision: `af decision rephrase <id>
+// --asked=<t> [--guidance=<t>] --via=web --json`, under the same per-decision lock as DecisionAnswer.
+func (w *Wrapper) DecisionRephrase(ctx context.Context, id, asked, guidance string) (Result, error) {
+	if err := ValidateDecisionID(id); err != nil {
+		return Result{}, err
+	}
+	if err := ValidateDecisionText("asked", asked); err != nil {
+		return Result{}, err
+	}
+	args := []string{"rephrase", id, "--asked=" + asked}
+	if guidance != "" {
+		if err := ValidateDecisionText("guidance", guidance); err != nil {
+			return Result{}, err
+		}
+		args = append(args, "--guidance="+guidance)
+	}
+	args = append(args, "--via=web", "--json")
+	return w.mutate(ctx, "decision:"+id, "", "decision", args...)
 }
 
 // ---- #580 Phase 3: the telemetry read surface ----

@@ -63,7 +63,7 @@ func TestImprovementOn_TelemetryGateOff_Warns(t *testing.T) {
 			if tt.wantRemedy && !strings.Contains(strings.ToLower(stderr), "warning") {
 				t.Errorf("the advisory must read as a warning:\n%s", stderr)
 			}
-			// Warnings go to stderr in this package without exception (up.go:671-673,
+			// Warnings go to stderr in this package without exception (up.go:673-675,
 			// improvement.go:561); stdout stays the surface a script parses.
 			if strings.Contains(stdout, telemetryRemedy) {
 				t.Errorf("the remedy reached stdout; warnings belong on stderr:\n%s", stdout)

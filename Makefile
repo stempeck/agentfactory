@@ -94,6 +94,7 @@ conformance:
 	node web/conformance/test-settings.js
 	node web/conformance/test-telemetry-panes.js
 	node web/conformance/test-stopped-card.js
+	node web/conformance/test-decisions.js
 
 # The venv is rebuilt only when py/requirements.txt changes (marker file
 # guards re-install on every test run). Fails fast with a clear message if

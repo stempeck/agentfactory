@@ -1203,6 +1203,113 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 		}
 	})
 
+	const (
+		lockVendorLine     = "- GitHub: the repository advisories of `BerriAI/litellm`, read against the version the PyPI hash lock pins; the PyPI line is where it is pinned"
+		constantVendorLine = "- GitHub: the release of `openobserve/openobserve`, pinned by its `*_VERSION` constant in `quickstart.sh` with its `*_SHA256_*` constants and their rows in `internal/cmd/quickstart_pins_test.go`"
+	)
+	githubLines := func(t *testing.T, record map[string]any) []string {
+		t.Helper()
+		fr := file(t, record, nil)
+		wantExit(t, fr, 0)
+		var lines []string
+		for _, line := range strings.Split(section(fr.onlyBody(t), "## Where it is pinned", "## What fixes it"), "\n") {
+			if strings.HasPrefix(line, "- GitHub:") {
+				lines = append(lines, line)
+			}
+		}
+		return lines
+	}
+
+	t.Run("#861 KR-2 a vendor pinned by a Python lock is described by the lock, not by quickstart.sh constants", func(t *testing.T) {
+		t.Parallel()
+		for name, finding := range map[string]map[string]any{
+			"unexcused":       litellmUnexcusedFinding(),
+			"expired":         litellmExpiredFinding(),
+			"excused-fixable": litellmExcusedFixableFinding(),
+		} {
+			t.Run(name, func(t *testing.T) {
+				lines := githubLines(t, filerRecord("finding", finding))
+				if len(lines) != 1 || lines[0] != lockVendorLine {
+					t.Errorf("the GitHub location of a lock-pinned vendor is %q, want exactly %q", lines, lockVendorLine)
+				}
+				for _, line := range lines {
+					for _, absent := range []string{"SHA256", "quickstart_pins_test.go", "quickstart.sh"} {
+						if strings.Contains(line, absent) {
+							t.Errorf("the GitHub location of a lock-pinned vendor names %q, which that pin does not have:\n%s", absent, line)
+						}
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("#861 KR-2 a vendor pinned by a quickstart.sh constant keeps its constants and rows", func(t *testing.T) {
+		t.Parallel()
+		for name, finding := range map[string]map[string]any{
+			"unexcused":       vendorUnexcusedFinding("openobserve@v1.1.2", "GHSA-3jpx-57gj-w458", "openobserve/openobserve", []any{"v1.2.0"}, "", true),
+			"expired":         openobserveExpiredFinding(expiredEntry("GHSA-rw8w-37p9-mrrp", "v1.2.0")),
+			"excused-fixable": openobserveExcusedFixableFinding(),
+		} {
+			t.Run(name, func(t *testing.T) {
+				if lines := githubLines(t, filerRecord("finding", finding)); len(lines) != 1 || lines[0] != constantVendorLine {
+					t.Errorf("the GitHub location of a constant-pinned vendor is %q, want exactly %q", lines, constantVendorLine)
+				}
+			})
+		}
+		cli := vendorUnexcusedFinding("cli@2.108.0", "GHSA-aaaa-bbbb-cccd", "cli/cli", []any{"2.109.0"}, "", true)
+		if lines, want := githubLines(t, filerRecord("finding", cli)), strings.Replace(constantVendorLine, "openobserve/openobserve", "cli/cli", 1); len(lines) != 1 || lines[0] != want {
+			t.Errorf("the GitHub CLI's location is %q, want exactly %q", lines, want)
+		}
+	})
+
+	t.Run("#861 KR-2 the lock-pinned form follows the locations, not the package name", func(t *testing.T) {
+		t.Parallel()
+		where := func(key, repo string) string {
+			finding := litellmUnexcusedFinding()
+			finding["key"] = key + "@1.93.2"
+			finding["pinned_in"] = filerPinnedIn([2]string{"PyPI", ""}, [2]string{"GitHub", repo})
+			finding["advisories"].([]any)[0].(map[string]any)["repo"] = repo
+			fr := file(t, filerRecord("finding", finding), nil)
+			wantExit(t, fr, 0)
+			return strings.ReplaceAll(section(fr.onlyBody(t), "## Where it is pinned", "## What fixes it"), "`"+repo+"`", "`REPO`")
+		}
+		if l, o := where("litellm", "BerriAI/litellm"), where("otherpkg", "Example/otherpkg"); l != o {
+			t.Errorf("litellm and another lock-pinned vendor are located differently:\nlitellm:  %s\notherpkg: %s", l, o)
+		}
+	})
+
+	t.Run("#861 KR-2 the two GitHub location forms match the repository's pins", func(t *testing.T) {
+		t.Parallel()
+		audit, qs, rows := readRepoFile(t, auditScriptRel), readQuickstart(t), readRepoFile(t, "internal/cmd/quickstart_pins_test.go")
+		constantPinned := regexp.MustCompile(`(?m)^\s+([A-Z][A-Z0-9_]*)_VERSION\) printf '[^ ]+/[^ ]+ %s\\n' "\$value" >> "\$work/vendors" ;;`).FindAllStringSubmatch(audit, -1)
+		lockPinned := regexp.MustCompile(`(?m)^\s+([A-Z][A-Z0-9_]*)_VERSION\) ;;`).FindAllStringSubmatch(audit, -1)
+		if len(constantPinned) == 0 || len(lockPinned) == 0 {
+			t.Fatalf("%s maps %d quickstart.sh constants to vendor advisories and audits %d from a lock; this check reads neither", auditScriptRel, len(constantPinned), len(lockPinned))
+		}
+		for _, m := range constantPinned {
+			named := []string{m[1] + "_VERSION"}
+			for _, sum := range regexp.MustCompile(`(?m)^(`+m[1]+`_SHA256_[A-Z0-9_]+)=`).FindAllStringSubmatch(qs, -1) {
+				named = append(named, sum[1])
+			}
+			if len(named) == 1 {
+				t.Errorf("quickstart.sh has no %s_SHA256_* constant, yet its GitHub location names one", m[1])
+			}
+			for _, name := range named {
+				if !strings.Contains(rows, `{"`+name+`",`) {
+					t.Errorf("internal/cmd/quickstart_pins_test.go has no row for %s, yet its GitHub location names one", name)
+				}
+			}
+		}
+		for _, m := range lockPinned {
+			if regexp.MustCompile(`(?m)^` + m[1] + `_SHA256`).MatchString(qs) {
+				t.Errorf("quickstart.sh declares a %s_SHA256 constant; the lock-pinned GitHub location says the lock is where that pin is", m[1])
+			}
+			if strings.Contains(rows, `{"`+m[1]+`_`) {
+				t.Errorf("internal/cmd/quickstart_pins_test.go has a %s_ row; the lock-pinned GitHub location says the lock is where that pin is", m[1])
+			}
+		}
+	})
+
 	t.Run("litellm excused fixable renders the acknowledgement path", func(t *testing.T) {
 		t.Parallel()
 		fr := file(t, filerRecord("finding", litellmExcusedFixableFinding()), nil)
@@ -1614,15 +1721,36 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 		return out
 	}
 
-	// #797 KR-10: the clauses are issue #797's statement of the ADR-030 rule, verbatim.
+	// #797 KR-10: the clauses state the ADR-030 rule as issue #797 worded it, amended where marked.
 	const (
-		ruleADR    = "ADR-030"
-		ruleHolds  = "a pin holds, with reviewed exceptions whose evidence shows the advisory cannot affect agentfactory, while it meets the security bar"
-		ruleMoves  = "an advisory no exception can cover, or another pin's requirement, moves it to the lowest version that has no known advisory against it and is compatible with every other pin"
+		ruleADR   = "ADR-030"
+		ruleHolds = "a pin holds, with reviewed exceptions whose evidence shows the advisory cannot affect agentfactory, while it meets the security bar"
+		// ADR-030's 2026-12-19 amendment: a pin never moves below the version it already holds.
+		ruleMoves  = "an advisory no exception can cover, or another pin's requirement, moves it to the oldest release at or above the current pin that has no known advisory against it and is compatible with every other pin"
 		ruleRemove = "the exceptions that have stopped applying are removed"
-		// ADR-030's 2026-11-25 amendment.
-		ruleTool = "a standalone tool, which agentfactory installs and runs as a program in its own right rather than resolving it with other pins, moves instead to its newest release with no known advisory"
+		// ADR-030's 2026-11-25 amendment, bounded by its 2026-12-19 one.
+		ruleTool = "a standalone tool, which agentfactory installs and runs as a program in its own right rather than resolving it with other pins, moves instead to its newest release with no known advisory, never below the current pin"
 	)
+	// Each version-selection instruction as 75761e5d rendered it for oauthlib@4.0.0: none bounded the move
+	// at the version the pin holds, which is how #855 moved a pin below it. next is the text that followed
+	// it, because the bounded standalone clause still begins with the whole unbounded one.
+	type unboundedText struct{ old, next string }
+	unbounded := map[string]unboundedText{
+		"rule, resolved package": {"an advisory no exception can cover, or another pin's requirement, moves it to the lowest version that has no known advisory against it and is compatible with every other pin", " ("},
+		"rule, standalone tool":  {"a standalone tool, which agentfactory installs and runs as a program in its own right rather than resolving it with other pins, moves instead to its newest release with no known advisory", "),"},
+		"move, resolved package": {"Move the pin `oauthlib@4.0.0` to the lowest version that has no known advisory against it and is compatible with every other pin.", ""},
+		"move, standalone tool":  {"If `oauthlib@4.0.0` is a standalone tool, move it instead to its newest release with no known advisory, on the release line or channel its pin follows.", ""},
+		"move, forced pin":       {"Check each candidate against every known advisory, and move any pin the move requires by the same rule, not to its newest release.", ""},
+		"other findings, forced": {"Do not move those pins on purpose; if moving this pin forces one of them to move, keep that move and list it in the pull request.", ""},
+	}
+	const forcedMoves = "Check each candidate against every known advisory, and move any pin the move requires by the same rule, never below its current pin and not to its newest release."
+	moveLowest := regexp.MustCompile("Move the pin `[^`]+` to the oldest release at or above the current pin that has no known advisory against it and is compatible with every other pin\\.")
+	moveTool := regexp.MustCompile("If `[^`]+` is a standalone tool, move it instead to its newest release with no known advisory, on the release line or channel its pin follows, never below the current pin\\.")
+	const othersForced = "Do not move those pins on purpose; if moving this pin forces one of them to move, it moves by the same rule and never below its current pin; keep that move and list it in the pull request."
+	withOtherPin := func(record map[string]any) map[string]any {
+		record["findings"] = append(record["findings"].([]any), pinFinding("npm", "left-pad", "1.0.0", "GHSA-aaaa-bbbb-cccg"))
+		return record
+	}
 	// The pre-ADR-030 hold wording, not ADR-024 itself: ADR-030 cites ADR-024's probe as how a gateway
 	// move is shown to still work.
 	gapEncodings := []string{"D21", "ADR-024 / operator decision", "moves only on a session-shaped probe", "stays pinned under", "not an acceptable resolution"}
@@ -1719,12 +1847,10 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 	t.Run("KR-10 every remedy path carries the sentences a responder acts on", func(t *testing.T) {
 		t.Parallel()
 		const (
-			forcedMoves  = "move any pin the move requires by the same rule, not to its newest release"
 			holdCovered  = "Hold the pin only if the evidence shows the advisory cannot affect agentfactory in every way agentfactory installs, configures and runs it; evidence that covers only some of those ways does not excuse it."
 			holdEvidence = "evidence citing this issue that shows the advisory cannot affect agentfactory"
 			pypiExact    = "as an exact `==` pin in the `py/*.in` input"
 		)
-		moveLowest := regexp.MustCompile("Move the pin `[^`]+` to the lowest version that has no known advisory against it and is compatible with every other pin\\.")
 		for name, record := range classRecords() {
 			t.Run(name, func(t *testing.T) {
 				want, ok := remedyPathsOf[name]
@@ -1733,10 +1859,11 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 				}
 				fr := file(t, record, nil)
 				wantExit(t, fr, 0)
-				var moves, forced, covered, entries, pypiLines int
+				var moves, tools, forced, covered, entries, pypiLines int
 				for _, body := range fr.bodies {
 					remedy := remedyOf(body)
 					moves += len(moveLowest.FindAllString(remedy, -1))
+					tools += len(moveTool.FindAllString(remedy, -1))
 					forced += strings.Count(remedy, forcedMoves)
 					covered += strings.Count(remedy, holdCovered)
 					entries += strings.Count(remedy, holdEvidence)
@@ -1750,10 +1877,13 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 					}
 				}
 				if moves != want.moves {
-					t.Errorf("%d move path(s) send the pin to the lowest advisory-free compatible version, want %d: ADR-030 moves only a standalone tool to its newest release", moves, want.moves)
+					t.Errorf("%d move path(s) send the pin to the oldest advisory-free compatible release at or above the current pin, want %d: ADR-030 moves only a standalone tool to its newest release, and no pin below the version it holds", moves, want.moves)
+				}
+				if tools != want.moves {
+					t.Errorf("%d move path(s) send a standalone tool to its newest advisory-free release no lower than the current pin, want %d", tools, want.moves)
 				}
 				if forced != want.moves {
-					t.Errorf("%d move path(s) move a required pin by the same rule, not to its newest release; want %d", forced, want.moves)
+					t.Errorf("%d move path(s) move a required pin by the same rule, never below its current pin and not to its newest release; want %d", forced, want.moves)
 				}
 				if covered != want.holdsBesideMove {
 					t.Errorf("%d statement(s) of the all-ways evidence bar for %d hold(s) offered beside a move", covered, want.holdsBesideMove)
@@ -1765,6 +1895,62 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 					t.Errorf("%d PyPI where-line(s), want PyPI-pinned = %v", pypiLines, pypiPinned[name])
 				}
 			})
+		}
+	})
+
+	othersOf := func(body string) string {
+		return flat(section(body, "## Other findings in this run", "## Definition of done"))
+	}
+
+	t.Run("#861 KR-1 a pin that another pin's move forces never moves below the version it holds", func(t *testing.T) {
+		t.Parallel()
+		for name, record := range classRecords() {
+			t.Run(name, func(t *testing.T) {
+				fr := file(t, withOtherPin(record), nil)
+				wantExit(t, fr, 0)
+				if len(fr.bodies) < 2 {
+					t.Fatalf("a run with another pin's finding filed %d bodies, want one per pin", len(fr.bodies))
+				}
+				for _, body := range fr.bodies {
+					if n := strings.Count(othersOf(body), othersForced); n != 1 {
+						t.Errorf("\"Other findings\" states the forced move bounded at the held version %d times, want once:\n%s", n, othersOf(body))
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("#861 KR-3 every version-selection instruction rejects its 75761e5d wording", func(t *testing.T) {
+		t.Parallel()
+		fr := file(t, withOtherPin(filerRecord("finding", oauthlibFinding())), nil)
+		wantExit(t, fr, 0)
+		body := bodyWith(t, fr, oauthMarker)
+		remedy, others := remedyOf(body), othersOf(body)
+		for name, u := range unbounded {
+			if old := u.old + u.next; strings.Contains(remedy, old) || strings.Contains(others, old) {
+				t.Errorf("the body still carries the unbounded %s instruction %q", name, old)
+			}
+		}
+		for _, c := range []struct {
+			name, text string
+			pin        *regexp.Regexp
+		}{
+			{"rule, resolved package", remedy, regexp.MustCompile(regexp.QuoteMeta(ruleMoves))},
+			{"rule, standalone tool", remedy, regexp.MustCompile(regexp.QuoteMeta(ruleTool))},
+			{"move, resolved package", remedy, moveLowest},
+			{"move, standalone tool", remedy, moveTool},
+			{"move, forced pin", remedy, regexp.MustCompile(regexp.QuoteMeta(forcedMoves))},
+			{"other findings, forced", others, regexp.MustCompile(regexp.QuoteMeta(othersForced))},
+		} {
+			amended := c.pin.FindString(c.text)
+			if amended == "" {
+				t.Errorf("%s: the oauthlib body does not carry the bounded instruction %s", c.name, c.pin)
+				continue
+			}
+			reverted := strings.Replace(c.text, amended, unbounded[c.name].old, 1)
+			if c.pin.MatchString(reverted) {
+				t.Errorf("%s: restoring the 75761e5d wording leaves %s satisfied, so the suite cannot reject the reversion:\n%s", c.name, c.pin, reverted)
+			}
 		}
 	})
 

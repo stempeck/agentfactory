@@ -311,8 +311,10 @@ func runUp(cmd *cobra.Command, args []string) error {
 		// would be falsely refused "one sub-agent is already running". Clear the whole reservation
 		// ledger at relaunch, at both agent dirs, alongside the dispatched marker (#669 F5, scenario i).
 		clearDispatchReservations(config.AgentDir(root, name))
+		clearSubagentRouteBreadcrumbs(config.AgentDir(root, name))
 		if wtPath != "" {
 			clearDispatchReservations(config.AgentDir(wtPath, name))
+			clearSubagentRouteBreadcrumbs(config.AgentDir(wtPath, name))
 		}
 		// K4 (issue #392): if the in-worktree .runtime/hooked_formula pointer was
 		// lost (worktree relocated/removed), rebind it from the durable

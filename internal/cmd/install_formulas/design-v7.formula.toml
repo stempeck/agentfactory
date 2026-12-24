@@ -176,6 +176,10 @@ is 0 behind origin/{{default_branch}}:
 ```bash
 git fetch origin && git rev-list --left-right --count HEAD...origin/{{default_branch}}   # right side must be 0
 ```
+A right side above 0 can be out of date within seconds: a sibling agent or the coordinator may be
+merging the default branch into the shared branch while you look. Before you mail anyone about it, run
+the command once more after your next command of this step and read `git reflog -3 --format='%h %gs %ci'`
+for a merge; report only a count that is still above 0.
 
 **3. Ensure clean working state:**
 ```bash
@@ -202,6 +206,14 @@ a running agent's identity file. Leave sibling-owned modifications in place and 
 ```bash
 git fetch origin
 git rebase origin/{{default_branch}}      # Get latest, rebase your branch
+```
+
+`git rebase` refuses a dirty tree. If `git status --porcelain` lists exactly one file and it is your own
+identity render (the `CLAUDE.md` of your agent directory, which provisioning rewrites with this worktree's
+path), it is not your change: never commit it. Set it aside by path for the rebase and put it back:
+```bash
+( cd "$(git rev-parse --show-toplevel)" && ID="$(git diff --name-only)" && P="$(mktemp)" && git diff > "$P" &&
+  git checkout -- "$ID" && git rebase origin/{{default_branch}}; git apply "$P" )
 ```
 
 If rebase conflicts:
@@ -257,6 +269,11 @@ git stash                   # Save your branch state
 git checkout origin/{{default_branch}}
 # Discover the project's test command from CLAUDE.md, Makefile, package.json, etc.
 # Then run it. Examples: make test, npm test, cargo test, go test ./...
+# Run it in the FOREGROUND with the longest command timeout and read its result in this same turn:
+# a turn that ends while the suite is still running has no outcome to show and is flagged.
+# If it cannot finish inside one command's limit, start it in the background writing to a log that
+# ends with its exit status, and wait with ONE blocking command, still in this turn:
+#   until grep -q '^exit=' <log>; do sleep 5; done
 ```
 
 **Shared-worktree guard:** NEVER `git checkout`/`git stash` in a shared pipeline worktree —
@@ -264,6 +281,10 @@ it yanks the tree out from under concurrent agents. If
 `git diff --name-only origin/{{default_branch}}...HEAD` shows no code files (design docs and
 agent metadata only), then running the test suite on HEAD is exactly equivalent to testing
 main — do that instead, with no checkout and no stash.
+A sibling can move the shared branch while the suite runs, and a run that straddles the move builds one
+tree and reads another: print `git rev-parse --short HEAD` before and after the run, and discard and
+repeat any run whose HEAD changed. A failure that reports a file as missing while the file is on disk is
+the mark of that race, not a pre-existing failure; do not file a bead for it.
 
 **2. If tests PASS:**
 ```bash
@@ -331,7 +352,7 @@ description = """
 
 Before ANY paraphrase, interpretation, or "understanding in own words," capture
 the raw source verbatim and investigate the codebase. This step produces three
-files: `source.md` (verbatim requirements), investigation notes, and
+files: `source.md` (verbatim requirements), investigation notes (`$OUTPUT_DIR/investigation-notes.md`), and
 `codebase-snapshot.md` (verified ground truth for sub-agents, written as an index:
 signatures and `file:line` pointers, not code bodies; Gate 1.3b fails it above 100 KB).
 
@@ -427,9 +448,23 @@ to understand it; grep for the symbol to find the range, do not print the range 
 
 **Count first, then list.** Never pipe a grep whose output becomes a snapshot fact — a claim that no test holds a literal, the list of files holding a pin — through `head -N`. Print the match count, then the whole list (or write the list to a fragment file and read that). A truncated list makes a present match look like a verified absence.
 
-1. **Package tree**: Run `find . -type f -name "*.go" -not -path "*/vendor/*" | head -200` from the codebase root. Paste the full output.
+**An absence word needs its command.** A snapshot fact that says only, no other, nothing or never claims
+that a search came back empty. Put the search and its count beside the fact, run over the exact form the
+thing takes in the files (the field or key as it is spelled there, not a phrase near it), or leave the word
+out. All three analysts and both verifiers take the snapshot as ground truth, so one wrong `only` comes back
+as a corrected claim in every analysis that repeated it.
 
-2. **Module identity**: Run `head -5 go.mod`. Paste the output.
+**Scratch stays inside the worktree.** Keep fragment files, work copies and helper scripts under
+`.runtime/scratch/` in your agent directory, and reach anything outside the worktree by absolute path
+without `cd`: a command run from a directory outside the worktree is flagged by the containment check.
+
+1. **Source tree**: the layout, not a file listing. Run `git ls-files | cut -d/ -f1-2 | sort | uniq -c | sort -rn | head -40`
+   from the codebase root and paste the full output, then give each directory the problem touches one line
+   with its tracked file count (`git ls-files <dir> | wc -l`). Do not paste a path-by-path listing: every
+   later agent pays for its bytes, and it names no file they could not reach by path.
+
+2. **Module identity**: Run `head -5` on the repository's own build manifest (the file its build tool reads)
+   and paste the output; one block per manifest the problem touches when the repository holds several.
 
 3. **Referenced formulas**: For every formula mentioned in the problem statement or ACs, read the actual formula file and paste: formula name and version, total step count (run `grep -c '^\\[\\[steps\\]\\]' <file>`), complete step list with step IDs.
 
@@ -441,6 +476,13 @@ to understand it; grep for the symbol to find the range, do not print the range 
 
 7. **Dynamic values**: For any runtime values captured, mark them with ⚡ and note: "Dynamic — value as of snapshot time, will change."
    Capture three classes of dynamic value explicitly, because a source that hands over a prior design inherits that design's premises and they go stale: (a) the live state of every issue and PR number the source or any document it references cites (`gh issue view <n> --json state,closedAt`, `gh pr view <n> --json state,mergedAt`), and (b) the installed version of every external tool it names (`claude --version`, plus any other CLI the source relies on), and (c) the governance of every GitHub repository the design may write to — open issues or pull requests in, or merge into: `gh api repos/<owner>/<repo>/rulesets`, `gh api repos/<owner>/<repo>/rules/branches/<default>` and `gh api repos/<owner>/<repo>/branches/<default>/protection` (a 404 from the protection endpoint does NOT mean the branch is unprotected; rulesets are a separate system), plus `gh api user` and that identity's permission on the repository (`gh api repos/<owner>/<repo>/collaborators/<login>/permission`), stating which actor the rules let bypass them. When a captured value contradicts a premise in a referenced document (a "pending" phase already merged, a version threshold already met), write a **Facts that supersede the source's premises** note at the top of `codebase-snapshot.md`, above section 1, so all three analysts read it before the code sections.
+
+   Measure what nobody has measured: when the only mechanism that can satisfy the source rests on behaviour
+   of an external tool that this repository has never exercised (no call site, no test, no recorded probe),
+   run that tool now in isolation and record the method, the tool's version and each result in the snapshot,
+   marked ⚡. Isolation means the probe's own settings and working directory under `.runtime/scratch/`, never
+   your session's settings or identity files: a probe that loads them runs your hooks and can act as you. An
+   unmeasured mechanism is an assumption all three analysts will share and none can test.
 
 **Gate 1.3b:** `codebase-snapshot.md` must exist and contain at least sections 1 and 2. If the problem references formulas, section 3 is required. If it references CLI commands, section 4 is required. If the source or a document it references cites an issue or PR number or names an external tool, section 7 must record that issue/PR's live state and that tool's installed version (item 7 above); a snapshot that omits them fails this gate. If the design may write to a GitHub repository (issues, pull requests, merges), section 7 must also record that repository's rulesets and the acting identity's role (item 7(c)). Run the size check after Step 1.3c has appended Decision History, and again before closing this step; above 100 KB, replace pasted bodies and regions with signatures and `file:line` pointers until it passes:
 ```bash
@@ -571,7 +613,8 @@ echo "GATE A (count equality) passed."
 - Table header cells MUST NOT begin with `AC-` or `C-` (use `ID`, as the templates above do): the count check matches every line starting `| AC-`/`| C-`, so a header like `| AC-id |` false-counts and the gate fails at N+1 vs N.
 
 **If FAIL:** STOP. Add missing rows, re-copy verbatim text, assign owners. Do NOT proceed.
-**If PASS:** Close this step and continue.
+**If PASS:** Close this step with plain `af done` and continue. This gate is a checkpoint named in the
+step's title, not a gate bead: it has no gate id, so `--phase-complete --gate` does not apply.
 
 **Exit criteria:** `$OUTPUT_DIR/verification.md` exists. Every AC and constraint
 from `source.md` is in the verification tables with an assigned dimension owner."""
@@ -582,10 +625,23 @@ title = "Phase 2: Parallel Multi-Perspective Analysis (3 Analysts) and Pipelined
 needs = ["gate-a-verification"]
 description = """
 
+**Reading this step.** Most of its text is the four sub-agent prompts, which the `fill` script below copies
+for you and you never need to read. Read the step without them:
+```bash
+af prime 2>&1 | sed -n '/^### Current Step Instructions/,/^### Command Verification/p' | awk '/^You are the /{skip=1; print "[prompt body: copied by fill, not read here]"} skip && /^```$/{skip=0} !skip'
+```
+
 **This step's contract, turn by turn.** The step opens with ONE launch turn. Every later turn waits
 for sub-agent completion notifications and acts on each one. A turn with no Agent call (waiting,
 listing `$OUTPUT_DIR`, committing finished sub-agent files, deleting mail, or reading the Phase 2
 outputs while a verifier runs) is the normal case and is in contract.
+Also in contract while waiting: measuring a question an analysis marks unverified or unprobed, with a
+command or an isolated probe, when the answer changes a verdict or a gap's feasibility. Record the result in
+the snapshot under a dated heading placed after the facts the analysts launched with, and in the
+investigation notes; Phase 3 applies it, because an analysis already written does not know it. Out of
+contract: starting work the design will propose (collecting inputs for the implementation, capturing or
+building anything), however time-limited it looks. Write the need and its deadline in the investigation
+notes and put it to the operator in Phase 3.
 
 1. **The launch turn: spawn ALL THREE analysts in a SINGLE message** — three Agent tool calls in one
    response, each `subagent_type: "general-purpose"` and in the background (`run_in_background: true`
@@ -616,6 +672,30 @@ OUTPUT_DIR="${AF_WORKTREE:-$(git rev-parse --show-toplevel)}/.designs/{{issue}}"
 ```
 
 Determine the scope from your Phase 1 analysis (small / medium / large).
+
+**Deliver each prompt as a file; do not re-type it.** The prompts below are long. Re-typing one costs its
+whole length as output and keeps it in your context for the rest of the run. Build each filled prompt by
+script from this formula's own text, and give the Agent tool a short prompt that points at the file:
+```bash
+FORMULA="${AF_WORKTREE:-$AF_ROOT}/.agentfactory/store/formulas/design-v7.formula.toml"
+SCOPE="<the scope line, for example: MEDIUM - All 6 dimensions. Standard (2-3 options each).>"
+mkdir -p .runtime/scratch/prompts
+fill() { sed -n "/^You are the $1/,/^$2/p" "$FORMULA" | sed -e 's|[$]OUTPUT_DIR|'"$OUTPUT_DIR"'|g' \\
+    -e 's|^[[]SCOPE — set by main context based on user input[]]$|'"$SCOPE"'|' \\
+    -e 's|[$]FILES|'"$FILES"'|g' -e 's|[$]REPORT|'"$REPORT"'|g' -e 's|[$]CROSS|'"$CROSS"'|g' \\
+    > "$PWD/.runtime/scratch/prompts/$3"; wc -l "$PWD/.runtime/scratch/prompts/$3"; }
+fill "DESIGN DIMENSIONS ANALYST" "- Return a short completion summary" dimensions.md
+fill "ARCHITECTURE ELEVATION ANALYST" "- Return a short completion summary" elevation.md
+fill "SIX-SIGMA GAP ANALYST" "- Return a short completion summary" gaps.md
+# later, with FILES, REPORT and CROSS set as the Verifier A or Verifier B line gives them:
+# fill "FIDELITY VERIFIER" "- Read factory-root runtime data" verifier-a.md
+grep -c '[$]OUTPUT_DIR\\|^[[]SCOPE' .runtime/scratch/prompts/*.md   # expect 0 for each file
+```
+The Agent prompt is then three sentences: the absolute path of the prompt file; that the sub-agent must
+read that file completely before anything else and carry it out exactly as written; and that the file is
+its whole brief. For the redesign re-spawn, the three additions go in the Agent prompt after those
+sentences. A sub-agent that returns without its output files, or reports it could not read the prompt
+file, is re-spawned alone with the prompt text inline.
 
 ---
 
@@ -1409,7 +1489,8 @@ repository, and must pick the code-supported side of every contradiction.
 Record any required corrections in `$OUTPUT_DIR/synthesis-checklist.md` as an
 addendum so they are available during synthesis.
 
-**If PASS for both 3.0 and 3.0b:** Close this step and continue.
+**If PASS for both 3.0 and 3.0b:** Close this step with plain `af done` and continue (a title-marked
+checkpoint with no gate id, like GATE A).
 
 **Exit criteria:** `$OUTPUT_DIR/synthesis-checklist.md` exists. Every AC listed
 with enumerated clauses. Every clause has an owning component. All fidelity
@@ -1649,6 +1730,19 @@ cross-check it against `synthesis-checklist.md` Addendum A (every INACCURATE row
 was flagged INACCURATE, use the corrected version. A claim the addendum does not mention is checked against
 `verification-report.md` itself.
 
+**Text an existing check reads.** When the design fixes the literal text of something existing code will
+read (a template a pattern matches, a file a parser loads, a line a script greps) and that code can be
+run in this session, run it on the draft text before the text goes into `design-doc.md`, and state the
+result beside it. Text that only looks right to a reader can make the check pass or fail in the opposite
+way to what the design says.
+
+**Values an existing writer fills.** Before a sentence of the design compares, joins on or keys on a value
+that existing code writes (a record field, a config key, a function's result, the lines of a file), open the
+writer and the reader you rely on, and note beside the sentence what the value is there: a label or an id,
+whose value taken at which moment, how many entries the reader returns and in what order. A field named for
+one kind of thing can hold another, and a reader can return a bounded tail where the sentence assumes the
+whole file. A rule built on the name alone passes every count check in Phase 4 and is wrong against the code.
+
 **Fallbacks and limits:** write every fallback, limit or residual together with its precondition and
 with what happens when the precondition fails (no match, several matches, a stale file, no upstream,
 a value taken at a different moment in each run). The `self-verify` step traces each one through the
@@ -1829,7 +1923,7 @@ next rebuild.
 
 **Step 4.7: Commit Design Artifacts**
 
-In the agent-driven formula context, the PR IS the review workflow (Supervisor
+In the agent-driven formula context, the PR IS the review workflow (the operator
 reviews the PR). Commit now. Durability commits made during Phase 2 usually mean every artifact is already
 in HEAD; a bare `git commit` with nothing staged exits 1 and would fail this chain, so the commit is
 conditional, and it names the output directory so that a sibling agent's staged files in a shared
@@ -1932,6 +2026,11 @@ test run is a sanity check that the branch is still green.
 ```bash
 # Discover the project's test command from CLAUDE.md, Makefile, package.json, etc.
 # Then run it. Examples: make test, npm test, cargo test, go test ./...
+# Run it in the FOREGROUND with the longest command timeout and read its result in this same turn:
+# a turn that ends while the suite is still running has no outcome to show and is flagged.
+# If it cannot finish inside one command's limit, start it in the background writing to a log that
+# ends with its exit status, and wait with ONE blocking command, still in this turn:
+#   until grep -q '^exit=' <log>; do sleep 5; done
 ```
 
 **ALL TESTS MUST PASS.** Do not proceed with failures.
@@ -1947,7 +2046,9 @@ test run is a sanity check that the branch is still green.
 yanks the tree out from under concurrent agents and the stash stack is shared with every other
 session. If `git diff --name-only origin/{{default_branch}}...HEAD` lists only `.designs/` and
 `.analysis/` files, HEAD is main plus documents and the failure is pre-existing by construction:
-file the bead and skip the probe. Only in a worktree you alone occupy:
+file the bead and skip the probe. First rule out a branch that moved under the run: compare
+`git rev-parse --short HEAD` taken before and after it, and repeat the run if the two differ.
+Only in a worktree you alone occupy:
 ```bash
 # Check if failure exists on main (private worktree only; tagged stash, never bare pop):
 git stash push -u -m "design-v7-{{issue}}-pretest"
@@ -1992,8 +2093,13 @@ src = open(sys.argv[1]).read().split(chr(10))
 doc = open(sys.argv[2]).read().split(chr(10))
 quote, constraints = {}, []
 for i, line in enumerate(src):
-    if line.startswith("### AC-") and i + 1 < len(src) and src[i + 1].startswith("> "):
-        quote[line.split()[1]] = src[i + 1][2:]
+    if line.startswith("### AC-"):
+        for k in range(i + 1, len(src)):
+            if src[k].startswith("#"):
+                break
+            if src[k].startswith("> "):
+                quote[line.split()[1]] = src[k][2:]
+                break
     if line.startswith("### C-"):
         constraints.append(line.split()[1])
 bad = [a for a, q in quote.items() if not any(r.startswith("| " + a + " |") and q in r for r in doc)]
@@ -2070,7 +2176,9 @@ committed deliverables.
 ```bash
 git status
 ```
-Must show "working tree clean" in a worktree you alone occupy. If not:
+Must show "working tree clean" in a worktree you alone occupy, apart from your own identity render (the
+`CLAUDE.md` of your agent directory, which provisioning rewrites with this worktree's path: leave it
+modified, never commit it, and never discard it while your session runs). If anything else shows:
 - Commit legitimate changes
 - Discard garbage YOU created, by path: `git checkout -- <your-file>`
 
@@ -2128,8 +2236,8 @@ needs = ["cleanup-workspace"]
 description = """
 Verify work is complete and ready for PR submission.
 
-**Note:** Do NOT close the issue. The Supervisor will close it after successful merge.
-This enables conflict-resolution retries without reopening closed issues.
+**Note:** Do NOT close the issue. The operator (or a merge agent) merges, and closing the issue
+is left to the operator.
 
 **1. Verify the issue shows your work:**
 ```bash
@@ -2165,11 +2273,8 @@ description = """
 Create a PR and signal completion.
 
 **Ephemeral Agent Model:**
-Once you submit, you're done. The Supervisor will:
-1. Review and merge your PR
-2. Handle rebasing (mechanical rebases done automatically)
-3. Close your issue after successful merge
-4. Create conflict-resolution tasks if needed (fresh agent handles those)
+Once you submit, you're done. The operator reviews the PR, and the operator (or a merge
+agent) merges it.
 
 **1. Create a pull request:**
 ```bash
@@ -2204,20 +2309,19 @@ af done
 ```
 
 `af done` closes the current formula step and — since this is the last step —
-mails WORK_DONE to the Supervisor and cleans up the checkpoint.
+mails WORK_DONE to the dispatcher and cleans up the checkpoint.
 
 **3. You're done:**
-Your PR is open and the Supervisor knows you're done.
+Your PR is open and the dispatcher knows you're done.
 Your workspace can be cleaned up — all work is pushed to origin.
 
 If you have context remaining, you may:
 - Pick up new work from `af prime`
 - Or use `af handoff` to cycle to a fresh session
 
-If the Supervisor needs conflict resolution, it will dispatch a fresh agent.
 You do NOT need to wait around.
 
-**Exit criteria:** PR created, Supervisor notified via WORK_DONE, agent done."""
+**Exit criteria:** PR created, dispatcher notified via WORK_DONE, agent done."""
 
 [vars]
 [vars.issue]

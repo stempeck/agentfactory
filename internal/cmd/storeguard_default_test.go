@@ -19,16 +19,24 @@ func TestStoreGuard(t *testing.T) {
 }
 
 // TestNewIssueStore asserts that under the default test build newIssueStore
-// returns a *memstore.Store with a nil error WITHOUT requiring a factory root.
-// A bare temp dir is not a factory root, so the real mcpstore branch would fail
-// config.FindFactoryRoot; the guarded memstore branch must short-circuit before
-// that (and before any Python contact) and succeed.
+// returns a *memstore.Store behind exactly one decisionRecordGuard, with a nil
+// error, WITHOUT requiring a factory root. A bare temp dir is not a factory root,
+// so the real mcpstore branch would fail config.FindFactoryRoot; the guarded
+// memstore branch must short-circuit before that (and before any Python contact)
+// and succeed.
 func TestNewIssueStore(t *testing.T) {
 	store, err := newIssueStore(t.TempDir(), "tester")
 	if err != nil {
 		t.Fatalf("newIssueStore returned error in default build: %v", err)
 	}
-	if _, ok := store.(*memstore.Store); !ok {
-		t.Fatalf("newIssueStore returned %T, want *memstore.Store under the default build", store)
+	guard, ok := store.(decisionRecordGuard)
+	if !ok {
+		t.Fatalf("newIssueStore returned %T, want a decisionRecordGuard over *memstore.Store under the default build", store)
+	}
+	if _, doubled := guard.Store.(decisionRecordGuard); doubled {
+		t.Fatal("newIssueStore wrapped the store in more than one decisionRecordGuard")
+	}
+	if _, ok := guard.Store.(*memstore.Store); !ok {
+		t.Fatalf("the guard wraps %T, want *memstore.Store under the default build", guard.Store)
 	}
 }

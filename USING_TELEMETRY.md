@@ -163,7 +163,7 @@ on this host, and cover the step's own session, its sub-agents, the nested sessi
 the graders that judged it; the **Breakdowns** pane shows the same figures by agent, model, formula
 run and step. What the figures leave out is listed under *Reading the data into a decision* below.
 The backend still has no per-step breakdown: every real capture taken against the pinned backend —
-kept in `internal/telemetry/testdata/openobserve-v1.1.2/` and
+kept in `internal/telemetry/testdata/openobserve-v1.2.0/` and
 `internal/telemetry/testdata/recorded-real/` — shows the columns that join needs are not carried
 under any name the schema has, so `af telemetry usage` still answers `query_failed` for its per-step
 token columns, and the panes do not ask it.
@@ -333,8 +333,10 @@ in the backend and not on disk, this is the one telemetry verb that needs the da
 `af telemetry status` will tell you whether it is. Recording being switched off does not hide
 anything here — data already collected stays readable, exactly as the local table does.
 
-Each `--json` metric row carries an allowlisted `labels` map, and one of its keys is `start_time`:
-Claude Code exports each interval as its own series, so one run can answer with two rows that
+Each `--json` metric row carries an allowlisted `labels` map, and no two rows of one metric, agent
+and run share one: `af` sums the series whose labels differ only in what it leaves out, such as the
+session, so two sessions of one run (either side of an `af handoff`) answer as one row. OpenObserve
+before v1.2.0 also labels series with `start_time`, so there one run can still answer with rows that
 differ only in `start_time`.
 
 **The decision loop.** Open the console's **Breakdowns** pane, or run `af telemetry report` (its

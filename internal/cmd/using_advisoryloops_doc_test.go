@@ -75,6 +75,33 @@ func TestAdvisoryLoopsGuide(t *testing.T) {
 			t.Errorf("the Stalls paragraph does not say closing the issue is what files a fresh one:\n%s", stalls)
 		}
 	})
+
+	t.Run("#861 KR-4 Holding or moving a pin states ADR-030 as amended on 2026-12-19", func(t *testing.T) {
+		const adr030 = "docs/architecture/adrs/ADR-030-pins-move-to-the-lowest-advisory-free-version-and-hold-while-they-meet-the-bar.md"
+		if !strings.Contains(strings.Join(strings.Fields(g4ReadRepoDoc(t, adr030)), " "), "The oldest release at or above the current pin with no known advisory against it") {
+			t.Fatalf("%s no longer defines the lowest version as the oldest release at or above the current pin; re-derive this paragraph from it", adr030)
+		}
+		para := regexp.MustCompile(`(?s)\*\*Holding or moving a pin\.\*\*.*?(\n\n|$)`).FindString(doc)
+		if para == "" {
+			t.Fatalf("%s has no **Holding or moving a pin.** paragraph", advisoryLoopsDoc)
+		}
+		flat := strings.Join(strings.Fields(para), " ")
+		for _, bounded := range []string{
+			"an advisory no exception can cover, or another pin's requirement, moves it to the oldest release at or above the current pin that has no known advisory against it and is compatible with every other pin",
+			"moves instead to its newest release with no known advisory, never below the current pin.",
+			"hold the pin with an exception entry",
+			"move the pin by the rule and delete the old version's entries",
+		} {
+			if n := strings.Count(flat, bounded); n != 1 {
+				t.Errorf("the paragraph states %q %d times, want once:\n%s", bounded, n, para)
+			}
+		}
+		for _, unbounded := range []string{"moves it to the lowest version", "its newest release with no known advisory. "} {
+			if strings.Contains(flat, unbounded) {
+				t.Errorf("the paragraph still states the pin rule without its 2026-12-19 bound at the held version (%q):\n%s", unbounded, para)
+			}
+		}
+	})
 }
 
 func TestTrustBoundariesGuideCitationsResolve(t *testing.T) {

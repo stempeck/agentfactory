@@ -915,7 +915,7 @@ func remoteonlyGhPositional(args []string) (string, []string) {
 	return "", nil
 }
 
-// The flags of `gh pr create` (gh 2.106.0) that take no value. Any other flag after a create verb is read as
+// The flags of `gh pr create` (gh 2.108.0) that take no value. Any other flag after a create verb is read as
 // taking one, so an unknown flag can hide a --dry-run but never fake one.
 var remoteonlyGhCreateBoolFlags = remoteonlySet("-d", "--draft", "--dry-run", "-e", "--editor", "-f", "--fill",
 	"--fill-first", "--fill-verbose", "--no-maintainer-edit", "-w", "--web", "-h", "--help")

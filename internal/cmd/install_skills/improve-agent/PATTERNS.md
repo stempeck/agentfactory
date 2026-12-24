@@ -12,7 +12,7 @@ Pattern templates for each failure category. Adapt to the specific formula's var
 
 ```bash
 cd "$AF_ROOT"
-BASE=$(git merge-base HEAD origin/main)
+BASE=$(git merge-base HEAD origin/<default-branch>)
 
 for path in <list-of-directories-that-must-show-zero-diff>; do
   # Remove files ADDED during pipeline (don't exist on base)
@@ -159,10 +159,35 @@ Verification examples by type:
 - **File must exist**: `[ -f "$PATH" ]`
 - **File must contain pattern**: `grep -qE '<pattern>' "$PATH"`
 - **Commit must exist**: `git log --oneline -1 | grep -q '<expected>'`
-- **Tests must pass**: `make test 2>&1 | tail -1 | grep -q 'PASS'`
+- **Tests must pass**: `<the formula's test command>` exits 0
 - **PR must be created**: `gh pr list --head "$BRANCH" --json url | jq -e '.[0]'`
 
 **Key principle**: Every agent claim of "done" gets mechanical verification. Trust but verify. The verification should check the ARTIFACT, not the agent's word.
+
+---
+
+## Judgment Gap
+
+**When**: The formula's mechanics ran fine, but its domain work missed something: a review let a finding through, a design skipped a constraint, an implementation broke a contract. The evidence is a fact about the repository under work, not about the formula.
+
+**Root cause**: The step never told the agent to look where the missing fact lived, or looked with a probe too narrow to reach it. Writing the session's own discovery into the formula (the name it found, the file it lived in, the wording it used) teaches the next run nothing it can use anywhere else.
+
+**Fix pattern — Generalize the move**:
+
+```text
+# BEFORE: the instance this run's repository happened to hold.
+#   git grep -n -E 'may never be relaxed|stays at least as strict' -- '*.md'
+#   "Exclude TestFooFlaky and TestBarFlaky from every verdict."
+
+# AFTER: the move, with the trigger, where to look, and the verdict rule.
+#   "For every check the diff removes or relaxes, find the repository's own rule on weakening a
+#    control (its ADRs, security policy and decision records) and quote it; a removal the rule
+#    forbids with no recorded exception is a finding. No such rule: record `none`."
+#   "A test that fails only under parallel runs (fixed paths, shared ports, global locks) is
+#    confirmed green in the serial control and excluded from every verdict."
+```
+
+**Key principle**: The edit names what to look for, where any repository keeps it, and how a pass differs from a fail. The thing this run found is how you know the move works, never what the formula says.
 
 ---
 

@@ -2,9 +2,11 @@ package exec
 
 import (
 	"context"
+	"errors"
 	"os"
 	osexec "os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -707,7 +709,7 @@ func TestRun_AllVerbs_CarryCmdDir(t *testing.T) {
 	factoryRoot := t.TempDir()
 	// The exact allowlist from validate.go (allowedVerbs). A new verb added there without being added
 	// here is itself a prompt to re-confirm this invariant.
-	verbs := []string{"up", "down", "sling", "agents", "formula", "dispatch", "step", "config", "mail", "install", "telemetry"}
+	verbs := []string{"up", "down", "sling", "agents", "formula", "dispatch", "step", "config", "mail", "install", "telemetry", "decision"}
 	for _, verb := range verbs {
 		t.Run(verb, func(t *testing.T) {
 			er := NewExecRunner(factoryRoot)
@@ -1248,4 +1250,202 @@ func TestWrapper_TelemetryFilterValidation(t *testing.T) {
 			}
 		}
 	})
+}
+
+// ---- #822 Phase 3: the decision verbs ----
+
+func TestDecisionListJSON_Argv(t *testing.T) {
+	const payload = `{"state":"ok","v":1,"generated_at":"2026-12-14T00:00:00Z","items":[]}`
+	fr := newFakeRunner()
+	fr.resp["decision"] = Result{Stdout: payload}
+	w := NewWrapper(fr, "")
+
+	out, err := w.DecisionListJSON(context.Background())
+	if err != nil {
+		t.Fatalf("DecisionListJSON: %v", err)
+	}
+	if fr.callCount() != 1 {
+		t.Fatalf("runner calls = %d, want 1", fr.callCount())
+	}
+	c := fr.lastCall()
+	if c.Verb != "decision" || !slices.Equal(c.Args, []string{"list", "--json"}) {
+		t.Fatalf("argv = %s %v, want decision [list --json]", c.Verb, c.Args)
+	}
+	if c.Stdin != nil {
+		t.Fatalf("a read must not pipe stdin, got %q", c.Stdin)
+	}
+	if out != payload {
+		t.Fatalf("stdout = %q, want it unchanged: %q", out, payload)
+	}
+
+	fr.err["decision"] = errFakeReject
+	if _, err := w.DecisionListJSON(context.Background()); !errors.Is(err, errFakeReject) {
+		t.Fatalf("DecisionListJSON err = %v, want the runner's error unchanged", err)
+	}
+}
+
+const decisionHostileText = "it's \"q\" $(rm -rf /) `id` ; | &\nline two"
+
+// mustNotEcho is a rejected value the refusal must not repeat back to the browser (D9).
+type decisionRefusal struct {
+	name, id, a, b string
+	wantErr        string
+	mustNotEcho    string
+}
+
+func decisionIDRefusals(a string) []decisionRefusal {
+	var out []decisionRefusal
+	for _, r := range []struct{ name, id string }{
+		{"empty id", ""},
+		{"digit-leading id", "1abc"},
+		{"dash-leading id", "-abc"},
+		{"flag-shaped id", "--json"},
+		{"65-byte id", "a" + strings.Repeat("b", 64)},
+		{"id with a space", "mem 6"},
+	} {
+		out = append(out, decisionRefusal{name: r.name, id: r.id, a: a, wantErr: "decision id is not valid", mustNotEcho: r.id})
+	}
+	return out
+}
+
+func assertDecisionRefused(t *testing.T, fr *fakeRunner, r decisionRefusal, err error) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("err = nil, want a refusal containing %q", r.wantErr)
+	}
+	if !strings.Contains(err.Error(), r.wantErr) {
+		t.Errorf("err = %q, want it to contain %q", err, r.wantErr)
+	}
+	if r.mustNotEcho != "" && strings.Contains(err.Error(), r.mustNotEcho) {
+		t.Errorf("err = %q echoes the rejected value %q", err, r.mustNotEcho)
+	}
+	if fr.callCount() != 0 {
+		t.Errorf("reached the runner %d time(s); an invalid value must never reach af", fr.callCount())
+	}
+}
+
+func TestDecisionAnswer_ArgvPresenceRules(t *testing.T) {
+	for _, tc := range []struct {
+		name, choice, note string
+		want               []string
+	}{
+		{"choice only", "a", "", []string{"answer", "mem-6", "--choice=a", "--via=web", "--json"}},
+		{"note only", "", "n", []string{"answer", "mem-6", "--note=n", "--via=web", "--json"}},
+		{"choice and note", "a", "n", []string{"answer", "mem-6", "--choice=a", "--note=n", "--via=web", "--json"}},
+		{"hostile note is one element", "", decisionHostileText, []string{"answer", "mem-6", "--note=" + decisionHostileText, "--via=web", "--json"}},
+		{"flag-shaped note cannot override via", "approve", "--via=agent", []string{"answer", "mem-6", "--choice=approve", "--note=--via=agent", "--via=web", "--json"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fr := newFakeRunner()
+			if _, err := NewWrapper(fr, "").DecisionAnswer(context.Background(), "mem-6", tc.choice, tc.note); err != nil {
+				t.Fatalf("DecisionAnswer: %v", err)
+			}
+			if fr.callCount() != 1 {
+				t.Fatalf("runner calls = %d, want 1", fr.callCount())
+			}
+			c := fr.lastCall()
+			if c.Verb != "decision" || !slices.Equal(c.Args, tc.want) {
+				t.Fatalf("argv = %s %q, want decision %q", c.Verb, c.Args, tc.want)
+			}
+		})
+	}
+
+	refusals := append(decisionIDRefusals("approve"),
+		decisionRefusal{name: "neither choice nor note", id: "mem-6", wantErr: "answer needs a choice or a note"},
+		decisionRefusal{name: "choice with a space", id: "mem-6", a: "bad key", wantErr: "choice must match", mustNotEcho: "bad key"},
+		decisionRefusal{name: "33-char choice", id: "mem-6", a: strings.Repeat("k", 33), wantErr: "choice must match", mustNotEcho: strings.Repeat("k", 33)},
+		decisionRefusal{name: "flag-shaped choice", id: "mem-6", a: "--note=x", wantErr: "choice must match", mustNotEcho: "--note=x"},
+		decisionRefusal{name: "note with a carriage return", id: "mem-6", b: "a\rb", wantErr: "note"},
+		decisionRefusal{name: "note with NUL", id: "mem-6", b: "a\x00b", wantErr: "note"},
+		decisionRefusal{name: "note over the limit", id: "mem-6", b: strings.Repeat("x", 10001), wantErr: "note"},
+		decisionRefusal{name: "valid choice, bad note", id: "mem-6", a: "approve", b: "bell\x07", wantErr: "note"},
+	)
+	for _, r := range refusals {
+		t.Run(r.name, func(t *testing.T) {
+			fr := newFakeRunner()
+			_, err := NewWrapper(fr, "").DecisionAnswer(context.Background(), r.id, r.a, r.b)
+			assertDecisionRefused(t, fr, r, err)
+		})
+	}
+}
+
+func TestDecisionRephrase_ArgvPresenceRules(t *testing.T) {
+	for _, tc := range []struct {
+		name, asked, guidance string
+		want                  []string
+	}{
+		{"asked only", "q", "", []string{"rephrase", "mem-6", "--asked=q", "--via=web", "--json"}},
+		{"asked and guidance", "q", "g", []string{"rephrase", "mem-6", "--asked=q", "--guidance=g", "--via=web", "--json"}},
+		{"hostile asked is one element", decisionHostileText, "", []string{"rephrase", "mem-6", "--asked=" + decisionHostileText, "--via=web", "--json"}},
+		{"hostile guidance is one element", "q", decisionHostileText, []string{"rephrase", "mem-6", "--asked=q", "--guidance=" + decisionHostileText, "--via=web", "--json"}},
+		{"flag-shaped asked cannot override via", "--via=agent", "--json", []string{"rephrase", "mem-6", "--asked=--via=agent", "--guidance=--json", "--via=web", "--json"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fr := newFakeRunner()
+			if _, err := NewWrapper(fr, "").DecisionRephrase(context.Background(), "mem-6", tc.asked, tc.guidance); err != nil {
+				t.Fatalf("DecisionRephrase: %v", err)
+			}
+			if fr.callCount() != 1 {
+				t.Fatalf("runner calls = %d, want 1", fr.callCount())
+			}
+			c := fr.lastCall()
+			if c.Verb != "decision" || !slices.Equal(c.Args, tc.want) {
+				t.Fatalf("argv = %s %q, want decision %q", c.Verb, c.Args, tc.want)
+			}
+		})
+	}
+
+	refusals := append(decisionIDRefusals("q"),
+		decisionRefusal{name: "guidance without asked", id: "mem-6", b: "g", wantErr: "asked must not be empty"},
+		decisionRefusal{name: "neither asked nor guidance", id: "mem-6", wantErr: "asked must not be empty"},
+		decisionRefusal{name: "asked with a carriage return", id: "mem-6", a: "a\rb", wantErr: "asked"},
+		decisionRefusal{name: "asked over the limit", id: "mem-6", a: strings.Repeat("x", 10001), wantErr: "asked"},
+		decisionRefusal{name: "guidance with NUL", id: "mem-6", a: "q", b: "a\x00b", wantErr: "guidance"},
+		decisionRefusal{name: "guidance over the limit", id: "mem-6", a: "q", b: strings.Repeat("x", 10001), wantErr: "guidance"},
+	)
+	for _, r := range refusals {
+		t.Run(r.name, func(t *testing.T) {
+			fr := newFakeRunner()
+			_, err := NewWrapper(fr, "").DecisionRephrase(context.Background(), r.id, r.a, r.b)
+			assertDecisionRefused(t, fr, r, err)
+		})
+	}
+}
+
+// TestSling_SerializedPerAgent proves per-key locking with a second wrapper, which a single global
+// lock would also pass; the other id here runs on the SAME wrapper.
+func TestDecisionAnswer_DoubleSubmitBusy(t *testing.T) {
+	fr := newFakeRunner()
+	fr.entered = make(chan string, 2)
+	fr.block = make(chan struct{})
+	release := sync.OnceFunc(func() { close(fr.block) })
+	t.Cleanup(release)
+	w := NewWrapper(fr, "")
+	ctx := context.Background()
+
+	var wg sync.WaitGroup
+	var firstErr, otherErr error
+	wg.Add(1)
+	go func() { defer wg.Done(); _, firstErr = w.DecisionAnswer(ctx, "mem-6", "approve", "") }()
+	waitEntered(t, fr.entered, "the first answer for mem-6")
+
+	if _, err := w.DecisionAnswer(ctx, "mem-6", "approve", ""); !errors.Is(err, ErrAgentBusy) {
+		t.Errorf("second DecisionAnswer(mem-6) err = %v, want ErrAgentBusy", err)
+	}
+	if _, err := w.DecisionRephrase(ctx, "mem-6", "q", ""); !errors.Is(err, ErrAgentBusy) {
+		t.Errorf("DecisionRephrase(mem-6) during an answer err = %v, want ErrAgentBusy", err)
+	}
+
+	wg.Add(1)
+	go func() { defer wg.Done(); _, otherErr = w.DecisionAnswer(ctx, "mem-7", "approve", "") }()
+	waitEntered(t, fr.entered, "the answer for mem-7")
+	release()
+	wg.Wait()
+
+	if firstErr != nil || otherErr != nil {
+		t.Fatalf("mem-6 err = %v, mem-7 err = %v, want both to run", firstErr, otherErr)
+	}
+	if fr.callCount() != 2 {
+		t.Fatalf("runner calls = %d, want 2 (mem-6 once and mem-7); a busy call must not reach af", fr.callCount())
+	}
 }

@@ -873,7 +873,7 @@ needs = ["cleanup-workspace"]
 description = """
 **Entry criteria:** Workspace clean.
 
-**Note:** Do NOT close the issue. The Supervisor closes it after review.
+**Note:** Do NOT close the issue; closing it is left to the operator after review.
 
 **1. Verify the issue shows your work:**
 ```bash

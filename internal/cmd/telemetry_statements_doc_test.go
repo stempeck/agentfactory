@@ -308,7 +308,7 @@ func TestTelemetryManualStatements(t *testing.T) {
 			stmWantSentence(t, "the breakdown says what it covers", console, covered)
 		}
 		stmWantSentence(t, "the backend still lacks the join", console,
-			`internal/telemetry/testdata/openobserve-v1\.1\.2/`)
+			`internal/telemetry/testdata/openobserve-`+regexp.QuoteMeta(quickstartPin(t, "OPENOBSERVE_VERSION"))+`/`)
 		stmWantSentence(t, "the backend still lacks the join", console, `(?i)backend`, `(?i)per-step`, `(?i)still|not`)
 		stmWantSentence(t, "what it leaves out is pointed at", console, `(?i)leaves? out|limits`)
 	})

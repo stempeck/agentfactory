@@ -163,3 +163,98 @@ func TestValidateTelemetryInstant(t *testing.T) {
 		}
 	}
 }
+
+// decisionValidatorFixture decodes only the three rule sections this module's copies answer to; the
+// root's test is the strict reader of the whole file.
+type decisionValidatorFixture struct {
+	ID        decisionValidatorCases `json:"id"`
+	OptionKey decisionValidatorCases `json:"option_key"`
+	FreeText  decisionValidatorCases `json:"free_text"`
+}
+
+type decisionValidatorCases struct {
+	Accept []string `json:"accept"`
+	Reject []string `json:"reject"`
+}
+
+// TestDecisionValidators_SharedFixture reads the SAME lists the root's decision validators are tested
+// against, so a copy that drifts from the CLI on a listed value turns this lane red.
+func TestDecisionValidators_SharedFixture(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "internal", "cmd", "testdata", "decision-validators.json"))
+	if err != nil {
+		t.Fatalf("reading the shared decision-validators.json fixture: %v", err)
+	}
+	var fx decisionValidatorFixture
+	if err := json.Unmarshal(raw, &fx); err != nil {
+		t.Fatalf("decoding the shared decision-validators.json fixture: %v", err)
+	}
+	for name, c := range map[string]decisionValidatorCases{"id": fx.ID, "option_key": fx.OptionKey, "free_text": fx.FreeText} {
+		if len(c.Accept) == 0 || len(c.Reject) == 0 {
+			t.Fatalf("the shared fixture's %s section has an empty list: %+v", name, c)
+		}
+	}
+
+	for _, id := range fx.ID.Accept {
+		if err := ValidateDecisionID(id); err != nil {
+			t.Errorf("ValidateDecisionID(%q) = %v, want accepted", id, err)
+		}
+	}
+	for _, id := range fx.ID.Reject {
+		err := ValidateDecisionID(id)
+		if err == nil {
+			t.Errorf("ValidateDecisionID(%q) = nil, want rejected", id)
+			continue
+		}
+		if err.Error() != "decision id is not valid" {
+			t.Errorf("ValidateDecisionID(%q) = %q, want %q", id, err, "decision id is not valid")
+		}
+		if id != "" && strings.Contains(err.Error(), id) {
+			t.Errorf("ValidateDecisionID(%q) echoes the rejected value: %q", id, err)
+		}
+	}
+
+	const choiceRefusal = "choice must match ^[A-Za-z0-9_-]{1,32}$"
+	for _, key := range fx.OptionKey.Accept {
+		if err := ValidateDecisionChoice(key); err != nil {
+			t.Errorf("ValidateDecisionChoice(%q) = %v, want accepted", key, err)
+		}
+	}
+	for _, key := range fx.OptionKey.Reject {
+		err := ValidateDecisionChoice(key)
+		if err == nil {
+			t.Errorf("ValidateDecisionChoice(%q) = nil, want rejected", key)
+			continue
+		}
+		if err.Error() != choiceRefusal {
+			t.Errorf("ValidateDecisionChoice(%q) = %q, want %q (no echo of the value)", key, err, choiceRefusal)
+		}
+	}
+
+	for _, field := range []string{"note", "asked", "guidance"} {
+		for _, text := range fx.FreeText.Accept {
+			if err := ValidateDecisionText(field, text); err != nil {
+				t.Errorf("ValidateDecisionText(%q, %.40q) = %v, want accepted", field, text, err)
+			}
+		}
+		for _, text := range fx.FreeText.Reject {
+			err := ValidateDecisionText(field, text)
+			if err == nil {
+				t.Errorf("ValidateDecisionText(%q, %.40q) = nil, want rejected", field, text)
+				continue
+			}
+			if !strings.HasPrefix(err.Error(), field) || strings.Contains(err.Error(), "mail body") {
+				t.Errorf("ValidateDecisionText(%q, %.40q) = %q, want a refusal that names %s and not the mail body", field, text, err, field)
+			}
+		}
+	}
+
+	for _, tc := range []struct{ field, text, want string }{
+		{"asked", "", "asked must not be empty"},
+		{"note", strings.Repeat("x", 10001), "note must be at most 10000 characters"},
+		{"guidance", "a\rb", "guidance: control characters other than newline and tab are not allowed"},
+	} {
+		if err := ValidateDecisionText(tc.field, tc.text); err == nil || err.Error() != tc.want {
+			t.Errorf("ValidateDecisionText(%q, %.40q) = %v, want %q", tc.field, tc.text, err, tc.want)
+		}
+	}
+}

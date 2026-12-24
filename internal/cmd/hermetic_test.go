@@ -16,8 +16,8 @@ import (
 
 // fakeTmux is the single hermetic tmux double for issue #309 Phase 2. It
 // satisfies BOTH the internal/session tmuxClient (13 methods, incl. the #412
-// Phase-4 ShowOption read-back) and the internal/cmd cmdTmux (11 methods, incl. the
-// #541 K2 CurrentSessionName) seam interfaces — the 19-method distinct union — recording
+// Phase-4 ShowOption read-back) and the internal/cmd cmdTmux (13 methods, incl. the
+// #541 K2 CurrentSessionName and the #822 K3 AttachedClients) seam interfaces — the 21-method distinct union — recording
 // every would-be op in order and returning benign values. It performs NO real I/O, never sleeps, and never shells out; a
 // default-suite test that installs it via setupHermeticSessions cannot reach the
 // real tmux server.
@@ -30,6 +30,8 @@ import (
 //   - claudeRunning  drives IsClaudeRunning (default: false)
 //   - currentSession drives CurrentSessionName (default: "" -> ("", nil)); Phase 5's
 //     signal matrix sets it to an af-identity vs a non-af session name (K2)
+//   - attachedClients    drives AttachedClients (default: 0 -> (0, nil))
+//   - attachedClientsErr drives the AttachedClients probe-fault path (#822 RL-16 fails closed)
 type fakeTmux struct {
 	ops            []string
 	present        map[string]bool
@@ -39,6 +41,9 @@ type fakeTmux struct {
 	claudeRunning  map[string]bool
 	env            map[string]map[string]string // session -> key -> value (K9b GetEnvironment)
 	currentSession string                       // spoofed self-session name (K2 CurrentSessionName)
+
+	attachedClients    map[string]int
+	attachedClientsErr map[string]error
 }
 
 func newFakeTmux() *fakeTmux {
@@ -49,6 +54,9 @@ func newFakeTmux() *fakeTmux {
 		running:       map[string]bool{},
 		claudeRunning: map[string]bool{},
 		env:           map[string]map[string]string{},
+
+		attachedClients:    map[string]int{},
+		attachedClientsErr: map[string]error{},
 	}
 }
 
@@ -164,6 +172,14 @@ func (f *fakeTmux) IsAgentRunning(sess string, expectedPaneCommands ...string) b
 func (f *fakeTmux) CurrentSessionName() (string, error) {
 	f.record("CurrentSessionName")
 	return f.currentSession, nil
+}
+
+func (f *fakeTmux) AttachedClients(sess string) (int, error) {
+	f.record("AttachedClients " + sess)
+	if err := f.attachedClientsErr[sess]; err != nil {
+		return 0, err
+	}
+	return f.attachedClients[sess], nil
 }
 
 // Compile-time proofs: the SINGLE fake satisfies BOTH seam surfaces. The session

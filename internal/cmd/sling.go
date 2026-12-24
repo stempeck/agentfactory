@@ -472,7 +472,7 @@ func resolveSpecialistAgent(root, agentName string) (config.AgentEntry, error) {
 // refusePluginAgentWithoutTemplate is the K14 gated runtime refusal (issue #538). A
 // manifest-owned agent whose role template is NOT embedded in THIS binary would launch
 // under a substituted generic identity: its CLAUDE.md is rendered from the
-// manager/supervisor template, and templates.RenderIdentity only warns on stderr. A
+// manager/autonomous template, and templates.RenderIdentity only warns on stderr. A
 // warning is not a refusal, so we refuse here, upstream of prime (whose HasRole warning
 // is stderr-to-nobody in the headless hook path) and of dispatch (membership-only,
 // config/dispatch.go:113-116). Dormant
@@ -1485,18 +1485,15 @@ func warnAboutCoverageOnce(warn io.Writer, key, format string, args ...any) {
 func modelCoverageWarning(root, profile string) (string, bool) {
 	remedy := fmt.Sprintf("run `af config models check %s`", profile)
 
-	info, statErr := os.Stat(modelCoveragePath(root, profile))
-	if statErr != nil {
+	rec, disqualified := currentCoverageRecord(root, profile)
+	switch disqualified {
+	case coverageAbsent:
 		return fmt.Sprintf("model %q: no coverage check on record for this endpoint profile, so no class coverage is known; %s", profile, remedy), true
-	}
-	rec, ok := readModelCoverageRecord(root, profile)
-	if !ok {
+	case coverageUnusable:
 		return fmt.Sprintf("model %q: the coverage record is unusable, so no class coverage is known; %s", profile, remedy), true
-	}
-	if modelsInfo, err := os.Stat(config.ModelsConfigPath(root)); err == nil && info.ModTime().Before(modelsInfo.ModTime()) {
+	case coverageStale:
 		return fmt.Sprintf("model %q: the coverage check (%s) predates the current models.json, so its verdicts may no longer describe this profile; %s", profile, rec.CheckedAt, remedy), true
-	}
-	if len(rec.Classes) == 0 {
+	case coverageEmpty:
 		return fmt.Sprintf("model %q: the last coverage check (%s) reached no verdicts, so no class coverage is known; %s", profile, rec.CheckedAt, remedy), true
 	}
 	if unserved := unservedCoverageClasses(rec); len(unserved) > 0 {

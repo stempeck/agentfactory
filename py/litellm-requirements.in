@@ -1,7 +1,8 @@
 # Inputs of py/litellm-requirements.txt (the LiteLLM gateway lock). Regenerate both locks with `make lock`.
 -r requirements.in  # one interpreter: the issue-store pins hold in the gateway closure too
 -c requirements.txt  # shared packages keep the issue-store lock's exact versions
-litellm[proxy]==1.112.2  # ADR-030: lowest release with no known advisory (GHSA-mr5r-2ffj-28wp fixed in 1.112.2)
+litellm[proxy]==1.114.1  # ADR-030: oldest release at or above the previous pin 1.114.0 with no known advisory (GHSA-6g5v-v6mm-qqfv, GHSA-9wxp-g93x-vmcv, GHSA-p8hg-wgxh-3m7x and GHSA-w3rf-r5cc-8jcg of #854 fixed in 1.114.1; the 1.112.9 and 1.113.7 backports that also fix them sit below the pin)
+a2a-sdk==1.1.0  # ADR-030: lowest release litellm requires (a2a-sdk>=1.1.0,<2.0, declared only under its extra-proxy extra), with no known advisory; litellm[proxy] 1.114.0 crashed loading any --config without it (BerriAI/litellm#59330, fixed in 1.114.1); kept because dropping a pin does not uninstall it from factories
 httpx2==2.12.0  # ADR-030: lowest release clearing GHSA-8xx6-hgc6-gc2m (litellm[proxy] requires httpx2>=2.10.0)
 httpcore2==2.12.0  # ADR-030: httpx2 2.12.0 requires httpcore2==2.12.0
 simpleeval==1.0.5  # ADR-030: lowest release clearing GHSA-44vg-5wv2-h2hg (casbin requires simpleeval>=0.9.11)
@@ -17,5 +18,5 @@ urllib3>=2.8.0  # GHSA-vxq7-64xx-v4gw, GHSA-8988-9cw3-xx77, GHSA-gh4c-6fx4-qh6g
 mcp==2.3.0  # ADR-030: litellm[proxy] requires mcp>=2.3.0, a release with no known advisory (GHSA-84m7-p3x7-pcfv fixed on 2.x in 2.2.0)
 opentelemetry-api>=1.45.2  # GHSA-mf5v-w3w3-f6cg
 dnspython>=2.9.2  # GHSA-vvf4-9x63-8xvv
-meteorjson==3.13.0  # #836: Trail of Bits' fork of orjson 3.13 fixing PYSEC-2026-4403, PYSEC-2026-4404, PYSEC-2026-4405, PYSEC-2026-4406, which no orjson release fixes
-meteorjson-orjson==0.1.0  # #836: its startup hook resolves every `import orjson` to meteorjson, so the orjson litellm requires is never imported; dropping this pin does not uninstall it, because bootstrap only installs, so the change that drops it must also uninstall meteorjson-orjson from every factory that installed it, then meteorjson
+meteorjson==3.13.0  # #836: Trail of Bits' fork of orjson 3.13 fixing PYSEC-2026-4403, PYSEC-2026-4404, PYSEC-2026-4405, PYSEC-2026-4406, which no orjson release fixes; litellm[proxy] 1.114.1 requires it too
+meteorjson-orjson==0.1.0  # #836: its startup hook resolves every `import orjson` to meteorjson. litellm 1.114.0 requires no orjson, but bootstrap only installs, so a factory that installed an earlier gateway lock still holds orjson 3.13.0, and fastapi still tries `import orjson`; this pin keeps that orjson from loading. Dropping it does not uninstall it either, so the change that drops it must first uninstall orjson from every such factory

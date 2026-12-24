@@ -161,3 +161,36 @@ func TestTurnInterventions_RemoteonlyLine(t *testing.T) {
 		}
 	})
 }
+
+// srsRouteClause is DD:335's clause for {dispatch, route_model}, spelled out so a rewording of the
+// production constant fails here rather than silently changing what the grader is told.
+const srsRouteClause = "the harness ran a sub-agent this session launched on the profile's Haiku-class model; " +
+	"the session did not choose that model"
+
+func TestTurnInterventions_RouteModelClause(t *testing.T) {
+	t.Run("a route_model record carries the fixed clause", func(t *testing.T) {
+		root := t.TempDir()
+		plantIntervention(t, root, "agent-a", turnInWindow, tokenomics.MechanismDispatch, telemetry.ActionRouteModel)
+		got := turnInterventionsWith(t, root, "agent-a", turnBoundary, launchEffort{})
+		want := "- dispatch: route_model — " + srsRouteClause + " [step bd-k15-step-1]\n"
+		if got != want {
+			t.Errorf("the grader is not told the session's sub-agent ran on another model:\ngot  %q\nwant %q", got, want)
+		}
+	})
+
+	t.Run("a route observe record stays unrendered", func(t *testing.T) {
+		root := t.TempDir()
+		plantIntervention(t, root, "agent-a", turnInWindow, tokenomics.MechanismDispatch, telemetry.ActionObserve)
+		if got := turnInterventionsWith(t, root, "agent-a", turnBoundary, launchEffort{}); got != "" {
+			t.Errorf("a withheld or confirmation record changed nothing the session did, so the grader must not see it: %q", got)
+		}
+	})
+
+	t.Run("a route_model record before the boundary is not this turn's", func(t *testing.T) {
+		root := t.TempDir()
+		plantIntervention(t, root, "agent-a", turnBeforeBoundary, tokenomics.MechanismDispatch, telemetry.ActionRouteModel)
+		if got := turnInterventionsWith(t, root, "agent-a", turnBoundary, launchEffort{}); got != "" {
+			t.Errorf("a launch routed before the turn began was rendered into it: %q", got)
+		}
+	})
+}

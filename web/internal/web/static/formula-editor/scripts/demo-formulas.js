@@ -20,7 +20,7 @@
   var shas = {};   // fileName -> sha256 of the loaded baseline (the PUT CAS precondition)
 
   var SUFFIX = '.formula.toml'; // the server speaks bare names; the screens speak file names
-  var TOKEN_KEY = 'af-token';   // shared with the shell (app.js #502 T10)
+  var TOKEN_KEY = 'af-token';   // shared with the shell (app.js)
 
   function authToken() {
     try { return window.sessionStorage.getItem(TOKEN_KEY) || ''; } catch (e) { return ''; }

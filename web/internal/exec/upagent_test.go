@@ -142,7 +142,8 @@ func envKeys(env []string) map[string][]string {
 }
 
 // TestUpAgent_DropsInheritedAgentIdentity: a console started from inside an agent's session must not
-// hand that agent's identity, and so its worktree, to the agents it starts. Only af up is changed.
+// hand that agent's identity, and so its worktree, to the agents it starts or to the decisions it
+// answers. Only af up and af decision drop it.
 func TestUpAgent_DropsInheritedAgentIdentity(t *testing.T) {
 	for _, k := range agentIdentityKeys {
 		t.Setenv(k, "inherited-"+k)
@@ -151,7 +152,7 @@ func TestUpAgent_DropsInheritedAgentIdentity(t *testing.T) {
 	t.Setenv("AF_ACTOR_HINT", "keep")
 	root := t.TempDir()
 
-	for _, argv := range [][]string{{"up", "alpha"}, {"up"}} {
+	for _, argv := range [][]string{{"up", "alpha"}, {"up"}, {"decision", "list", "--json"}, {"decision", "answer", "x", "--via=web", "--json"}} {
 		er := NewExecRunner(root)
 		var captured *osCmd
 		captureCmdDir(er, &captured)
@@ -187,7 +188,60 @@ func TestUpAgent_DropsInheritedAgentIdentity(t *testing.T) {
 			t.Fatalf("%v never reached the execCommand seam", argv)
 		}
 		if captured.Env != nil {
-			t.Errorf("%v: Env = %v, want nil: only af up drops the identity", argv, captured.Env)
+			t.Errorf("%v: Env = %v, want nil: only af up and af decision drop the identity", argv, captured.Env)
 		}
+	}
+}
+
+// TestDecisionVerbs_DropInheritedAgentIdentity drives the wrapper methods, not raw argv: a decision
+// answered from a console inside an agent's session must be recorded as the operator's, never as that
+// agent's.
+func TestDecisionVerbs_DropInheritedAgentIdentity(t *testing.T) {
+	for _, k := range agentIdentityKeys {
+		t.Setenv(k, "inherited-"+k)
+	}
+	t.Setenv("AF_ROOT", "/factory")
+	t.Setenv("AF_ACTOR_HINT", "keep")
+	root := t.TempDir()
+	ctx := context.Background()
+
+	for _, tc := range []struct {
+		method  string
+		subverb string
+		call    func(w *Wrapper)
+	}{
+		{"DecisionListJSON", "list", func(w *Wrapper) { _, _ = w.DecisionListJSON(ctx) }},
+		{"DecisionAnswer", "answer", func(w *Wrapper) { _, _ = w.DecisionAnswer(ctx, "mem-6", "approve", "") }},
+		{"DecisionRephrase", "rephrase", func(w *Wrapper) { _, _ = w.DecisionRephrase(ctx, "mem-6", "q", "") }},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			er := NewExecRunner(root)
+			var captured *osCmd
+			captureCmdDir(er, &captured)
+			tc.call(NewWrapper(er, root))
+			if captured == nil {
+				t.Fatalf("%s never reached the execCommand seam", tc.method)
+			}
+			if len(captured.Args) < 3 || captured.Args[1] != "decision" || captured.Args[2] != tc.subverb {
+				t.Fatalf("%s: argv = %q, want af decision %s ...", tc.method, captured.Args, tc.subverb)
+			}
+			if captured.Env == nil {
+				t.Fatalf("%s: Env is nil, so the child inherits the console's agent identity", tc.method)
+			}
+			env := envKeys(captured.Env)
+			for _, k := range agentIdentityKeys {
+				if _, ok := env[k]; ok {
+					t.Errorf("%s: Env still carries %s", tc.method, k)
+				}
+			}
+			for _, k := range []string{"PATH", "AF_ROOT", "AF_ACTOR_HINT"} {
+				if _, ok := env[k]; !ok {
+					t.Errorf("%s: Env lost %s, which is not an agent identity key", tc.method, k)
+				}
+			}
+			if got := env["PWD"]; !slices.Equal(got, []string{root}) {
+				t.Errorf("%s: PWD = %v, want exactly [%s], the pinned directory", tc.method, got, root)
+			}
+		})
 	}
 }

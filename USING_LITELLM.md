@@ -38,7 +38,7 @@ Codex CLI session is already authenticated.
 The normal bootstrap runs first; the gateway setup runs last, is idempotent, and
 can be rerun anytime. It:
 
-- installs `litellm[proxy]==1.112.2` and its whole dependency closure from the
+- installs `litellm[proxy]==1.114.1` and its whole dependency closure from the
   hash lock `py/litellm-requirements.txt` (`--require-hashes --only-binary :all:`,
   so a tampered or source-only package fails the install instead of building).
   A recreated container loses pip installs — rerun the flag after recreating.
@@ -118,7 +118,7 @@ completing the login interaction it presents:
 
 A pre-existing host-side session relayed into the container ahead of time
 (`docker cp ~/.codex/auth.json <container>:/home/dev/.codex/auth.json`, or
-`./quickdocker.sh --codex-auth`) still satisfies step 2's validity check and
+`./quickdocker.sh <github-repo-path> --codex-auth`) still satisfies step 2's validity check and
 skips the login prompt, but it is not required, and is not the documented
 first-time path — copying a credential in from outside the container is an
 optional shortcut for an operator who already has one, not a precondition.
@@ -247,11 +247,11 @@ factory whose two configured ids are perfectly in sync.
 Four of those rows — small/background, opus, sonnet and haiku — are filled
 automatically for any profile carrying an `ANTHROPIC_BASE_URL`, by the ladder in
 the last column. `ANTHROPIC_MODEL` is the source it copies from, so declare that
-yourself. `CLAUDE_CODE_SUBAGENT_MODEL` is never derived — it overrides a
-sub-agent's own model choice, so filling it would route every deliberately cheap
-spawn to your main model; set it yourself only if you want one model for all
-sub-agents. The fable class has no key at all — it is covered gateway-side or not
-at all.
+yourself. `CLAUDE_CODE_SUBAGENT_MODEL` is never derived — it sets the model of
+every sub-agent launch that names none, so filling it would move all of those
+launches to a model you never chose, while a launch that names its own model
+keeps it (only `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` overrides that). The fable
+class has no key at all — it is covered gateway-side or not at all.
 
 **Derivation cannot rescue a profile with no main model.** If an endpoint
 profile declares no `ANTHROPIC_MODEL`, the opus and sonnet rows have no source

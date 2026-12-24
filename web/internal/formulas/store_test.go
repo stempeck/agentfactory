@@ -461,8 +461,7 @@ func TestList_StripsSuffixAndSkipsNonFormula(t *testing.T) {
 }
 
 func TestList_MissingStoreDirIsEmpty(t *testing.T) {
-	// A root with no store dir yet lists cleanly as empty (no error), mirroring feedback.latestVersion's
-	// graceful os.ReadDir-error handling.
+	// A root with no store dir yet lists cleanly as empty (no error): a graceful os.ReadDir-error handling.
 	s := New(t.TempDir())
 	entries, err := s.List()
 	if err != nil {

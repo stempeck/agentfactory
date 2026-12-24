@@ -3,7 +3,10 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"os"
 	"os/exec"
@@ -1038,4 +1041,785 @@ func adLoopedLockCopy(code, lock string) int {
 		}
 	}
 	return -1
+}
+
+// ─── Issue #874: behavioural tests of container naming ────────────────────────────────────────
+// These run the real script against stand-ins for docker and socat, so they pin what the script
+// DOES with a name rather than how its text is laid out. The stand-ins must be executable: if bash
+// could not run them it would fall through to the real docker on PATH, so a missing exec-capable
+// directory is fatal, never a skip.
+
+const qnStubDocker = `#!/bin/bash
+d="${QD_STUB_STATE:?QD_STUB_STATE unset}"
+m='docker'; for a in "$@"; do m+=$'\x1f'"$a"; done
+printf '%s\x1e' "$m" >> "$d/calls.rec"
+# Drain a piped stdin (echo "$GH_TOKEN" | docker …) but never a regular file: the recreate answer
+# reaches the script's read only from a file, and draining it would hide whether the N branch ran.
+[ -p /dev/stdin ] && cat >/dev/null 2>&1
+case "$1" in
+  ps)  if [[ " $* " == *" -a "* ]]; then cat "$d/existing"; else cat "$d/running"; fi ;;
+  run) prev=""; name=""; for a in "$@"; do [[ "$prev" == --name ]] && name="$a"; prev="$a"; done
+       if grep -qxF -- "$name" "$d/existing"; then echo "Conflict: name $name in use" >&2; exit 125; fi
+       printf '%s\n' "$name" >> "$d/existing"
+       [ -e "$d/run-stays-stopped" ] || printf '%s\n' "$name" >> "$d/running" ;;
+  rm)  name="${!#}"
+       for f in existing running; do grep -vxF -- "$name" "$d/$f" > "$d/$f.new" || true; mv "$d/$f.new" "$d/$f"; done ;;
+  start) name="${!#}"; grep -qxF -- "$name" "$d/existing" && printf '%s\n' "$name" >> "$d/running" ;;
+  inspect)
+       # The bridge supervisor removes the handler as soon as this liveness watch returns; hold it
+       # until the socat stand-in has run the handler, or the handler's own call goes unrecorded.
+       for _ in $(seq 1 100); do [ -e "$d/socat.done" ] && break; sleep 0.05; done ;;
+  exec) [[ " $* " == *" test -x "*webui* && -e "$d/fail-webui" ]] && exit 1
+       for a in "$@"; do
+         [[ "$a" == python3 ]] && { if [ -e "$d/addr" ]; then printf 'LIVE %s\n' "$(cat "$d/addr")"; else echo "LIVE 127.0.0.1:1"; fi; break; }
+       done ;;
+esac
+exit 0
+`
+
+const qnStubSocat = `#!/bin/bash
+d="${QD_STUB_STATE:?QD_STUB_STATE unset}"
+m='socat'; for a in "$@"; do m+=$'\x1f'"$a"; done
+printf '%s\x1e' "$m" >> "$d/calls.rec"
+h=""; for a in "$@"; do [[ "$a" == EXEC:* ]] && h="${a#EXEC:}"; done
+[ -n "$h" ] && "$h" </dev/null >/dev/null 2>&1
+: > "$d/socat.done"
+`
+
+type qnHarness struct {
+	root string
+	base string
+	bin  string
+}
+
+type qnState struct {
+	running         []string
+	existing        []string
+	failWebui       bool
+	runStaysStopped bool
+	addr            string
+}
+
+type qnOpts struct {
+	state  qnState
+	answer *string
+	inRoot bool
+	env    []string
+}
+
+type qnRun struct {
+	rc     int
+	stdout string
+	stderr string
+	dir    string
+	state  string
+	calls  [][]string
+}
+
+func newQNHarness(t *testing.T) *qnHarness {
+	t.Helper()
+	base, err := tryExecCapableDir(t, "af-test-quickdocker")
+	if err != nil {
+		t.Fatalf("no exec-capable directory for the docker stand-in (bash would otherwise run the real docker): %v", err)
+	}
+	h := &qnHarness{root: findModuleRoot(t), base: base, bin: filepath.Join(base, "bin")}
+	if err := os.MkdirAll(h.bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"docker": qnStubDocker, "socat": qnStubSocat,
+		"open": "#!/bin/bash\nexit 0\n", "xdg-open": "#!/bin/bash\nexit 0\n", "wslview": "#!/bin/bash\nexit 0\n",
+	} {
+		if err := os.WriteFile(filepath.Join(h.bin, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	probe := exec.Command("bash", "-c", "command -v docker; command -v socat")
+	probe.Env = []string{"PATH=" + h.bin + ":/usr/bin:/bin"}
+	got, err := probe.Output()
+	want := filepath.Join(h.bin, "docker") + "\n" + filepath.Join(h.bin, "socat") + "\n"
+	if err != nil || string(got) != want {
+		t.Fatalf("stand-ins are not what PATH resolves (got %q, err %v); refusing to run the script against a real docker", got, err)
+	}
+	return h
+}
+
+func (h *qnHarness) env(r *qnRun, extra []string) []string {
+	return append([]string{
+		"PATH=" + h.bin + ":/usr/bin:/bin",
+		"HOME=" + filepath.Join(r.dir, "home"),
+		"TMPDIR=" + filepath.Join(r.dir, "tmp"),
+		"GH_TOKEN=dummy",
+		"QD_STUB_STATE=" + r.state,
+		"TERM=dumb",
+		"DOCKER_HOST=unix:///nonexistent/af-test-quickdocker.sock",
+	}, extra...)
+}
+
+func (h *qnHarness) newRun(t *testing.T, s qnState) *qnRun {
+	t.Helper()
+	dir, err := os.MkdirTemp(h.base, "run-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &qnRun{dir: dir, state: filepath.Join(dir, "state")}
+	for _, d := range []string{r.state, filepath.Join(dir, "tmp"), filepath.Join(dir, "home", ".codex"), filepath.Join(dir, "cwd")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lines := func(names []string) []byte {
+		if len(names) == 0 {
+			return nil
+		}
+		return []byte(strings.Join(names, "\n") + "\n")
+	}
+	files := map[string][]byte{
+		filepath.Join(r.state, "running"):                 lines(s.running),
+		filepath.Join(r.state, "existing"):                lines(s.existing),
+		filepath.Join(r.state, "calls.rec"):               nil,
+		filepath.Join(dir, "home", ".codex", "auth.json"): []byte("{}\n"),
+	}
+	if s.failWebui {
+		files[filepath.Join(r.state, "fail-webui")] = nil
+	}
+	if s.runStaysStopped {
+		files[filepath.Join(r.state, "run-stays-stopped")] = nil
+	}
+	if s.addr != "" {
+		files[filepath.Join(r.state, "addr")] = []byte(s.addr)
+	}
+	for p, b := range files {
+		if err := os.WriteFile(p, b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return r
+}
+
+func (h *qnHarness) run(t *testing.T, script string, o qnOpts, args ...string) *qnRun {
+	t.Helper()
+	r := h.newRun(t, o.state)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "bash", append([]string{filepath.Join(h.root, script)}, args...)...)
+	cmd.Dir = filepath.Join(r.dir, "cwd")
+	cmd.Env = h.env(r, o.env)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	cmd.WaitDelay = 10 * time.Second
+	if o.answer != nil {
+		// A regular file, not a pipe: see qnStubDocker.
+		p := filepath.Join(r.dir, "answer")
+		if err := os.WriteFile(p, []byte(*o.answer), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		cmd.Stdin = f
+	}
+	err := cmd.Run()
+	if err != nil {
+		var ee *exec.ExitError
+		if !errors.As(err, &ee) {
+			t.Fatalf("running %s %q: %v\nstderr:\n%s", script, args, err, stderr.String())
+		}
+	}
+	r.rc = cmd.ProcessState.ExitCode()
+	r.stdout, r.stderr = stdout.String(), stderr.String()
+	r.awaitBridge(t)
+	r.calls = r.readCalls(t)
+	return r
+}
+
+// awaitBridge waits for the detached bridge supervisor: its last act is removing the handler it was
+// given, so once no handler file is left every call it and the handler make has been recorded.
+func (r *qnRun) awaitBridge(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		left, _ := filepath.Glob(filepath.Join(r.dir, "tmp", "af-web-bridge-*.handler"))
+		if len(left) == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the web bridge supervisor never finished (handler still present: %v)", left)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func (r *qnRun) readCalls(t *testing.T) [][]string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(r.state, "calls.rec"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls [][]string
+	for _, rec := range strings.Split(string(data), "\x1e") {
+		if rec != "" {
+			calls = append(calls, strings.Split(rec, "\x1f"))
+		}
+	}
+	return calls
+}
+
+func (r *qnRun) dockerCalls(verb string) [][]string {
+	var out [][]string
+	for _, c := range r.calls {
+		if c[0] == "docker" && len(c) > 1 && c[1] == verb {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (r *qnRun) socatCalls() int {
+	n := 0
+	for _, c := range r.calls {
+		if c[0] == "socat" {
+			n++
+		}
+	}
+	return n
+}
+
+// handlerCall is the relay the generated per-connection handler runs (docker exec -i … python3).
+func (r *qnRun) handlerCall() []string {
+	for _, c := range r.dockerCalls("exec") {
+		if len(c) > 3 && c[2] == "-i" && slices.Contains(c, "python3") {
+			return c
+		}
+	}
+	return nil
+}
+
+// qnTargetName is the container a docker call acts on, or "" for calls that name none.
+func qnTargetName(c []string) string {
+	if c[0] != "docker" || len(c) < 2 {
+		return ""
+	}
+	switch c[1] {
+	case "run":
+		for i := 2; i+1 < len(c); i++ {
+			if c[i] == "--name" {
+				return c[i+1]
+			}
+		}
+	case "exec":
+		for i := 2; i < len(c); i++ {
+			switch {
+			case slices.Contains([]string{"-u", "-w", "-e", "--user", "--workdir", "--env"}, c[i]):
+				i++
+			case strings.HasPrefix(c[i], "-"):
+			default:
+				return c[i]
+			}
+		}
+	case "cp":
+		for _, a := range c[2:] {
+			if i := strings.Index(a, ":"); i > 0 && !strings.HasPrefix(a, "/") && !strings.HasPrefix(a, "~") {
+				return a[:i]
+			}
+		}
+	case "inspect", "rm", "start", "stop":
+		return c[len(c)-1]
+	}
+	return ""
+}
+
+func (r *qnRun) names() []string {
+	var out []string
+	for _, c := range r.calls {
+		if n := qnTargetName(c); n != "" && !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func (r *qnRun) describe() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "rc=%d\n--- stdout\n%s\n--- stderr\n%s\n--- calls\n", r.rc, r.stdout, r.stderr)
+	for _, c := range r.calls {
+		fmt.Fprintf(&b, "%q\n", c)
+	}
+	return b.String()
+}
+
+func (r *qnRun) listFile(name string) []string {
+	data, _ := os.ReadFile(filepath.Join(r.state, name))
+	return strings.Fields(string(data))
+}
+
+func qnStr(s string) *string { return &s }
+
+// qnAssertActsOnlyOn checks the run succeeded and every docker call that names a container names want.
+func qnAssertActsOnlyOn(t *testing.T, r *qnRun, want string) {
+	t.Helper()
+	if r.rc != 0 {
+		t.Fatalf("want exit 0 acting on %s:\n%s", want, r.describe())
+	}
+	if len(r.calls) == 0 {
+		t.Fatalf("the docker stand-in recorded nothing:\n%s", r.describe())
+	}
+	if got := r.names(); !slices.Equal(got, []string{want}) {
+		t.Errorf("containers acted on = %q, want only %q:\n%s", got, want, r.describe())
+	}
+}
+
+// qnAssertCreated checks a creation run gave docker exactly one container name.
+func qnAssertCreated(t *testing.T, r *qnRun, want string) {
+	t.Helper()
+	qnAssertActsOnlyOn(t, r, want)
+	runs := r.dockerCalls("run")
+	if len(runs) != 1 || qnTargetName(runs[0]) != want {
+		t.Errorf("docker run calls = %q, want exactly one with --name %s", runs, want)
+	}
+	if !strings.Contains(r.stdout, "Container:   "+want+"\n") {
+		t.Errorf("banner does not name %s:\n%s", want, r.stdout)
+	}
+}
+
+// qnKR3Expected was recorded by running each invocation on 97382b74, the commit before --name existed
+// (.analysis/af-fea74bd0/kr3-baseline/baseline-97382b74.tsv). It is deliberately hard-coded: deriving it
+// here would share any mistake the script makes.
+var qnKR3Expected = []struct{ spelling, want string }{
+	{"owner/repo", "af_owner_repo"},
+	{"OWNER/repo", "af_OWNER_repo"},
+	{"https://github.com/owner/repo.git", "af_owner_repo"},
+	{"git@github.com:owner/repo.git", "af_owner_repo"},
+	{"github.com/owner/repo", "af_owner_repo"},
+}
+
+var qnKR3Running = []string{"af_owner_repo", "af_OWNER_repo"}
+
+// qnCheckKR3 runs one KR-3 row: the derived name, unchanged, for a creation run or one of the actions.
+func qnCheckKR3(t *testing.T, h *qnHarness, script, spelling, mode, want string) {
+	t.Helper()
+	s := qnState{running: qnKR3Running}
+	args := []string{spelling}
+	if mode != "create" {
+		s.existing = qnKR3Running
+		args = append(args, mode)
+	}
+	r := h.run(t, script, qnOpts{state: s}, args...)
+	qnAssertActsOnlyOn(t, r, want)
+	switch mode {
+	case "create":
+		if n := len(r.dockerCalls("run")); n != 1 {
+			t.Errorf("want one docker run, got %d", n)
+		}
+	default:
+		if n := len(r.dockerCalls("run")) + len(r.dockerCalls("rm")); n != 0 {
+			t.Errorf("%s must never create or remove a container; got %d run/rm calls", mode, n)
+		}
+	}
+	if mode == "--web" {
+		hc := r.handlerCall()
+		if hc == nil || qnTargetName(hc) != want || hc[len(hc)-1] != "127.0.0.1:1" {
+			t.Errorf("the bridge handler relay = %q, want docker exec -i %s … 127.0.0.1:1", hc, want)
+		}
+	}
+}
+
+// qnCheckNamedCreate runs one KR-1/KR-2 row: a creation run beside an existing af_owner_repo.
+func qnCheckNamedCreate(t *testing.T, h *qnHarness, script, repo, name, want string) {
+	t.Helper()
+	s := qnState{running: []string{"af_owner_repo"}, existing: []string{"af_owner_repo"}}
+	r := h.run(t, script, qnOpts{state: s}, repo, "--name", name)
+	qnAssertCreated(t, r, want)
+	if got := r.listFile("existing"); !slices.Equal(got, []string{"af_owner_repo", want}) {
+		t.Errorf("containers after the run = %q, want af_owner_repo and %s", got, want)
+	}
+}
+
+// qnCheckNamedAction runs one KR-4 row: an action on af_second while af_owner_repo also runs.
+func qnCheckNamedAction(t *testing.T, h *qnHarness, script, action string) {
+	t.Helper()
+	both := []string{"af_owner_repo", "af_second"}
+	r := h.run(t, script, qnOpts{state: qnState{running: both, existing: both}}, "owner/repo", "--name", "second", action)
+	qnAssertActsOnlyOn(t, r, "af_second")
+	if n := len(r.dockerCalls("run")) + len(r.dockerCalls("rm")); n != 0 {
+		t.Errorf("%s must never create or remove a container; got %d run/rm calls", action, n)
+	}
+	if action == "--web" {
+		if r.socatCalls() == 0 || r.handlerCall() == nil {
+			t.Errorf("--web did not reach the bridge handler:\n%s", r.describe())
+		}
+	}
+}
+
+var (
+	qnKR1Names = []string{"second", "my_container_name", "Review.2", "a-b"}
+	qnKR1Repos = []string{"owner/repo", "https://github.com/owner/repo.git"}
+	qnActions  = []string{"--shell", "--web", "--codex-auth"}
+)
+
+func TestQuickdockerName_KR1_CreatesAfX(t *testing.T) {
+	h := newQNHarness(t)
+	for _, repo := range qnKR1Repos {
+		for _, name := range qnKR1Names {
+			repo, name := repo, name
+			t.Run(repo+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				qnCheckNamedCreate(t, h, "quickdocker.sh", repo, name, "af_"+name)
+			})
+		}
+	}
+}
+
+func TestQuickdockerName_KR2_AfPrefixUsedAsIs(t *testing.T) {
+	h := newQNHarness(t)
+	for _, name := range []string{"af_review", "af_second"} {
+		name := name
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			qnCheckNamedCreate(t, h, "quickdocker.sh", "owner/repo", name, name)
+		})
+	}
+}
+
+func TestQuickdockerName_KR3_DerivedNameUnchanged(t *testing.T) {
+	h := newQNHarness(t)
+	for _, tc := range qnKR3Expected {
+		for _, mode := range append([]string{"create"}, qnActions...) {
+			tc, mode := tc, mode
+			t.Run(tc.spelling+"/"+mode, func(t *testing.T) {
+				t.Parallel()
+				qnCheckKR3(t, h, "quickdocker.sh", tc.spelling, mode, tc.want)
+			})
+		}
+	}
+
+	t.Run("web fallback to the only running af_ container is kept without --name", func(t *testing.T) {
+		t.Parallel()
+		only := []string{"af_OWNER_repo"}
+		r := h.run(t, "quickdocker.sh", qnOpts{state: qnState{running: only, existing: only}}, "owner/repo", "--web")
+		qnAssertActsOnlyOn(t, r, "af_OWNER_repo")
+	})
+
+	// Also recorded on 97382b74. af/repo and af_x/repo pin that a derived name never goes through the
+	// "already starts with af_" rule that --name values get.
+	for _, tc := range []struct{ spelling, want string }{
+		{"http://github.com/owner/repo", "af_owner_repo"},
+		{"git@github.com/owner/repo.git", "af_owner_repo"},
+		{"af/repo", "af_af_repo"},
+		{"af_x/repo", "af_af_x_repo"},
+		{"owner/my repo", "af_owner_my_repo"},
+	} {
+		tc := tc
+		t.Run("shell/"+tc.spelling, func(t *testing.T) {
+			t.Parallel()
+			r := h.run(t, "quickdocker.sh", qnOpts{}, tc.spelling, "--shell")
+			qnAssertActsOnlyOn(t, r, tc.want)
+		})
+	}
+
+	// The repo-path sanitizer is locale-sensitive, so the --name check must not change the locale it runs in.
+	t.Run("derived name follows the caller's locale", func(t *testing.T) {
+		t.Parallel()
+		probe := exec.Command("sed", "s/[^a]/_/g")
+		probe.Env = []string{"LC_ALL=C.UTF-8"}
+		probe.Stdin = strings.NewReader("é")
+		if out, err := probe.Output(); err != nil || string(out) != "_" {
+			t.Skipf("the C.UTF-8 locale is not available here (sed printed %q, %v)", out, err)
+		}
+		r := h.run(t, "quickdocker.sh", qnOpts{env: []string{"LC_ALL=C.UTF-8"}}, "owner/réPo", "--shell")
+		qnAssertActsOnlyOn(t, r, "af_owner_r_Po")
+	})
+}
+
+func TestQuickdockerName_KR4_ActionsReachTheNamedContainer(t *testing.T) {
+	h := newQNHarness(t)
+	for _, action := range qnActions {
+		action := action
+		t.Run(action, func(t *testing.T) {
+			t.Parallel()
+			qnCheckNamedAction(t, h, "quickdocker.sh", action)
+		})
+	}
+}
+
+func TestQuickdockerName_KR5_PrintedCommandsReachTheNamedContainer(t *testing.T) {
+	h := newQNHarness(t)
+	solo := []string{"af_owner_repo"}
+	ok := h.run(t, "quickdocker.sh", qnOpts{state: qnState{running: solo, existing: solo}}, "owner/repo", "--name", "second")
+	failed := h.run(t, "quickdocker.sh", qnOpts{state: qnState{running: solo, existing: solo, failWebui: true}}, "owner/repo", "--name", "second")
+	if ok.rc != 0 || failed.rc != 0 {
+		t.Fatalf("creation runs failed:\n%s\n%s", ok.describe(), failed.describe())
+	}
+	if last := failed.calls[len(failed.calls)-1]; strings.Join(last, " ") != "docker exec -it -u dev af_second bash" {
+		t.Errorf("a failed web console must still land the operator in af_second's shell; last call %q", last)
+	}
+
+	grab := func(re, text string) string {
+		m := regexp.MustCompile(re).FindStringSubmatch(text)
+		if m == nil {
+			t.Fatalf("printed command matching %s not found in:\n%s", re, text)
+		}
+		return strings.TrimSpace(m[1])
+	}
+	printed := map[string]string{
+		"connect":      grab(`(?m)^\s*Connect:\s*\n\s*(\S.*)$`, ok.stdout),
+		"re-open":      grab(`re-open later with (.+)\)\s*$`, strings.Split(ok.stdout, "Start agents")[0]),
+		"restart":      grab(`(?m)restart with:\s*\n\s*(\S.*)$`, ok.stdout),
+		"failure hint": grab(`Re-run '([^']+)' once the cause is fixed`, failed.stderr),
+	}
+	both := []string{"af_owner_repo", "af_second"}
+	for label, line := range printed {
+		label, line := label, line
+		t.Run(label, func(t *testing.T) {
+			r := h.newRun(t, qnState{running: both, existing: both})
+			cmd := exec.Command("bash", "-c", line)
+			cmd.Dir = h.root
+			cmd.Env = h.env(r, nil)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("printed command %q failed: %v\n%s", line, err, out)
+			}
+			r.awaitBridge(t)
+			r.calls = r.readCalls(t)
+			if got := r.names(); !slices.Equal(got, []string{"af_second"}) {
+				t.Errorf("printed command %q acted on %q, want only af_second", line, got)
+			}
+		})
+	}
+}
+
+func TestQuickdockerName_KR6_DecliningRecreateRemovesNothing(t *testing.T) {
+	h := newQNHarness(t)
+	for _, tc := range []struct{ existing, name string }{
+		{"af_second", "second"},
+		{"af_owner_repo", "owner_repo"},
+	} {
+		for _, answer := range []string{"n\n", "\n"} {
+			tc, answer := tc, answer
+			t.Run(tc.name+"/"+strconv.Quote(answer), func(t *testing.T) {
+				t.Parallel()
+				present := []string{"af_owner_repo"}
+				if tc.existing != "af_owner_repo" {
+					present = append(present, tc.existing)
+				}
+				r := h.run(t, "quickdocker.sh", qnOpts{state: qnState{running: present, existing: present}, answer: qnStr(answer)}, "owner/repo", "--name", tc.name)
+				if r.rc != 1 || !strings.Contains(r.stdout, "already exists.") || !strings.Contains(r.stdout, "Aborted") {
+					t.Fatalf("want the decline branch (already exists, Aborted, exit 1):\n%s", r.describe())
+				}
+				if n := len(r.dockerCalls("rm")) + len(r.dockerCalls("run")); n != 0 {
+					t.Errorf("declining must not remove or create; got %d rm/run calls", n)
+				}
+				if got := r.listFile("existing"); !slices.Equal(got, present) {
+					t.Errorf("containers after declining = %q, want %q", got, present)
+				}
+			})
+		}
+	}
+
+	// Control: the same answer mechanism with "y" does recreate, so the rows above are not passing
+	// because the answer never reached the prompt.
+	t.Run("control: y recreates", func(t *testing.T) {
+		t.Parallel()
+		present := []string{"af_owner_repo", "af_second"}
+		r := h.run(t, "quickdocker.sh", qnOpts{state: qnState{running: present, existing: present}, answer: qnStr("y\n")}, "owner/repo", "--name", "second")
+		if r.rc != 0 || len(r.dockerCalls("rm")) != 1 || qnTargetName(r.dockerCalls("rm")[0]) != "af_second" {
+			t.Fatalf("y must remove af_second and recreate it:\n%s", r.describe())
+		}
+	})
+}
+
+func TestQuickdockerName_KR7_NameNeverRunsAsCode(t *testing.T) {
+	h := newQNHarness(t)
+	payloads := map[string]string{
+		"kr7dq":     `x"&touch kr7dq&"`,
+		"kr7sq":     `x';touch kr7sq;'`,
+		"kr7dollar": `x$(touch kr7dollar)`,
+		"kr7tick":   "x`touch kr7tick`",
+		"kr7semi":   `x;touch kr7semi`,
+	}
+	for marker, payload := range payloads {
+		for _, leg := range []string{"create", "--web"} {
+			marker, payload, leg := marker, payload, leg
+			t.Run(marker+"/"+leg, func(t *testing.T) {
+				t.Parallel()
+				s := qnState{running: []string{"af_owner_repo"}, existing: []string{"af_owner_repo"}}
+				args := []string{"owner/repo", "--name", payload}
+				if leg == "--web" {
+					// Listed as running so an unchecked name would reach the bridge handler, not a fallback.
+					s.running = append(s.running, "af_"+payload)
+					s.existing = s.running
+					args = append(args, "--web")
+				}
+				r := h.run(t, "quickdocker.sh", qnOpts{state: s}, args...)
+				if r.rc != 1 || len(r.calls) != 0 || !strings.Contains(r.stderr, qnBadName) {
+					t.Errorf("want the --name rejection before any docker call:\n%s", r.describe())
+				}
+				qnAssertNoMarker(t, h, r, marker)
+			})
+		}
+	}
+
+	t.Run("control: a valid name reaches the bridge handler", func(t *testing.T) {
+		t.Parallel()
+		both := []string{"af_owner_repo", "af_second"}
+		r := h.run(t, "quickdocker.sh", qnOpts{state: qnState{running: both, existing: both}}, "owner/repo", "--name", "second", "--web")
+		if r.rc != 0 || r.socatCalls() == 0 || r.handlerCall() == nil {
+			t.Fatalf("the handler sink is not reachable in this harness, so the rows above prove nothing:\n%s", r.describe())
+		}
+	})
+
+	t.Run("control: the harness sees a command the handler path runs", func(t *testing.T) {
+		t.Parallel()
+		r := h.newRun(t, qnState{})
+		cwd := filepath.Join(r.dir, "cwd")
+		probe := filepath.Join(r.dir, "probe.sh")
+		if err := os.WriteFile(probe, []byte("#!/bin/bash\ntouch kr7probe\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(filepath.Join(h.bin, "socat"), "TCP-LISTEN:1", "EXEC:"+probe)
+		cmd.Dir = cwd
+		cmd.Env = h.env(r, nil)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("socat stand-in: %v\n%s", err, out)
+		}
+		if _, err := os.Stat(filepath.Join(cwd, "kr7probe")); err != nil {
+			t.Fatalf("the marker check cannot see a command run through the handler path: %v", err)
+		}
+	})
+}
+
+// The webui address is read from inside the container and written into the handler the host runs.
+func TestQuickdockerName_BridgeHandlerTreatsAddressAsData(t *testing.T) {
+	h := newQNHarness(t)
+	addr := "127.0.0.1:1$(touch kr7addr)"
+	solo := []string{"af_owner_repo"}
+	r := h.run(t, "quickdocker.sh", qnOpts{state: qnState{running: solo, existing: solo, addr: addr}}, "owner/repo", "--web")
+	if r.rc != 0 {
+		t.Fatalf("--web failed:\n%s", r.describe())
+	}
+	qnAssertNoMarker(t, h, r, "kr7addr")
+	if hc := r.handlerCall(); hc == nil || hc[len(hc)-1] != addr {
+		t.Errorf("the handler relay = %q, want the address passed through as one literal argument %q", hc, addr)
+	}
+}
+
+func qnAssertNoMarker(t *testing.T, h *qnHarness, r *qnRun, marker string) {
+	t.Helper()
+	_ = filepath.WalkDir(r.dir, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.Name() == marker {
+			t.Errorf("%s was created at %s: the value ran as a command", marker, p)
+		}
+		return nil
+	})
+	if _, err := os.Stat(filepath.Join(h.root, marker)); err == nil {
+		t.Errorf("%s was created in the repository root: the value ran as a command", marker)
+	}
+}
+
+func TestQuickdockerName_KR8_HelpListsName(t *testing.T) {
+	h := newQNHarness(t)
+	r := h.run(t, "quickdocker.sh", qnOpts{}, "--help")
+	if r.rc != 0 || len(r.calls) != 0 {
+		t.Fatalf("--help must exit 0 without touching docker:\n%s", r.describe())
+	}
+	for _, want := range []string{"--name", "--platform", "--web", "--shell", "--codex-auth"} {
+		if !strings.Contains(r.stdout, want) {
+			t.Errorf("--help does not list %s:\n%s", want, r.stdout)
+		}
+	}
+}
+
+// qnBadName is the start of the error a --name value outside Docker's name characters gets.
+const qnBadName = "Error: --name takes"
+
+func TestQuickdockerName_RejectedBeforeAnyDockerCall(t *testing.T) {
+	h := newQNHarness(t)
+	for _, tc := range []struct {
+		label string
+		args  []string
+		token string
+	}{
+		{"--name given last", []string{"owner/repo", "--name"}, "--name requires a value"},
+		{"--name followed by a flag", []string{"owner/repo", "--name", "--web"}, "--name requires a value"},
+		{"--name empty", []string{"owner/repo", "--name", ""}, "--name requires a value"},
+		{"--name af_ alone", []string{"owner/repo", "--name", "af_"}, qnBadName},
+		{"--name starting with -", []string{"owner/repo", "--name", "-n"}, "--name requires a value"},
+		{"--name with a newline", []string{"owner/repo", "--name", "a\nb"}, qnBadName},
+		{"--name with a non-ASCII letter", []string{"owner/repo", "--name", "é"}, qnBadName},
+		{"--name with a slash", []string{"owner/repo", "--name", "a/b"}, qnBadName},
+		{"--name with a space", []string{"owner/repo", "--name", "a b"}, qnBadName},
+		{"--name over 200 characters", []string{"owner/repo", "--name", strings.Repeat("a", 201)}, qnBadName},
+		{"--platform given last", []string{"owner/repo", "--platform"}, "--platform requires a value"},
+		{"--build-host given last", []string{"owner/repo", "--build-host"}, "--build-host requires a value"},
+		{"mistyped option beside an action", []string{"owner/repo", "--nmae", "x", "--shell"}, "Unknown option: --nmae"},
+		{"two different actions", []string{"owner/repo", "--web", "--shell"}, "cannot be combined"},
+		{"leading action flag", []string{"--codex-auth"}, "first argument must be the GitHub repo path"},
+		{"leading --name", []string{"--name", "x", "owner/repo"}, "first argument must be the GitHub repo path"},
+	} {
+		tc := tc
+		t.Run(tc.label, func(t *testing.T) {
+			t.Parallel()
+			running := []string{"af_owner_repo", "af_x"}
+			r := h.run(t, "quickdocker.sh", qnOpts{state: qnState{running: running, existing: running}}, tc.args...)
+			if r.rc != 1 || len(r.calls) != 0 || !strings.Contains(r.stderr, tc.token) || strings.Contains(r.stderr, "unbound variable") {
+				t.Errorf("want exit 1 naming %q before any docker call:\n%s", tc.token, r.describe())
+			}
+		})
+	}
+}
+
+func TestQuickdockerName_AcceptedBoundaries(t *testing.T) {
+	h := newQNHarness(t)
+	long := strings.Repeat("a", 200)
+	for _, tc := range []struct{ name, want string }{
+		{long, "af_" + long},
+		{"AF_x", "af_AF_x"},
+		{"af_af_x", "af_af_x"},
+	} {
+		tc := tc
+		t.Run(tc.want[:min(len(tc.want), 12)], func(t *testing.T) {
+			t.Parallel()
+			r := h.run(t, "quickdocker.sh", qnOpts{}, "owner/repo", "--name", tc.name)
+			qnAssertCreated(t, r, tc.want)
+		})
+	}
+}
+
+func TestQuickdockerName_NoFallbackForAChosenName(t *testing.T) {
+	h := newQNHarness(t)
+	solo := []string{"af_owner_repo"}
+
+	t.Run("--web", func(t *testing.T) {
+		t.Parallel()
+		r := h.run(t, "quickdocker.sh", qnOpts{state: qnState{running: solo, existing: solo}}, "owner/repo", "--name", "second", "--web")
+		if r.rc != 1 || len(r.names()) != 0 || !strings.Contains(r.stderr, "af_second") {
+			t.Errorf("a stopped af_second must be reported, not replaced by af_owner_repo:\n%s", r.describe())
+		}
+	})
+
+	t.Run("console opened at the end of creation", func(t *testing.T) {
+		t.Parallel()
+		r := h.run(t, "quickdocker.sh", qnOpts{state: qnState{running: solo, existing: solo, runStaysStopped: true}}, "owner/repo", "--name", "second")
+		qnAssertCreated(t, r, "af_second")
+	})
+}
+
+func TestQuickdockerName_ExistingCheckMatchesTheExactName(t *testing.T) {
+	h := newQNHarness(t)
+	other := []string{"af_owner_Review_2"}
+	r := h.run(t, "quickdocker.sh", qnOpts{state: qnState{running: other, existing: other}}, "owner/Review.2")
+	if strings.Contains(r.stdout, "already exists") {
+		t.Fatalf("af_owner_Review_2 was taken for af_owner_Review.2:\n%s", r.describe())
+	}
+	qnAssertCreated(t, r, "af_owner_Review.2")
+}
+
+func TestQuickdockerName_ScratchDirIsGitignored(t *testing.T) {
+	root := findModuleRoot(t)
+	cmd := exec.Command("git", "-C", root, "check-ignore", "-q", "internal/cmd/testdata/af-test-quickdocker123")
+	if err := cmd.Run(); err != nil {
+		t.Errorf("internal/cmd/testdata/af-test-quickdocker* is not gitignored, so a killed run can leave stand-ins staged: %v", err)
+	}
 }

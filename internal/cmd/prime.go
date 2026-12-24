@@ -614,6 +614,31 @@ func writeStepPrimed(workDir, stepID, description string) bool {
 	return primedID != stepID
 }
 
+// writeStepLabel records the primed step's formula step id beside step_primed, which carries only the
+// bead id. The sub-agent route keys on the formula's id from a hook that must not wait on the issue
+// store, so it needs the id on disk. A step with no id leaves no marker, so no earlier one survives it.
+func writeStepLabel(workDir, label string) {
+	path := stepLabelPath(workDir)
+	if label == "" {
+		_ = os.Remove(path)
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(path), 0o755)
+	_ = os.WriteFile(path, []byte(label), 0o644)
+}
+
+func readStepLabel(workDir string) string {
+	data, err := os.ReadFile(stepLabelPath(workDir))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
+}
+
+func stepLabelPath(workDir string) string {
+	return filepath.Join(workDir, ".runtime", "step_label")
+}
+
 type errorTrackingWriter struct {
 	w      io.Writer
 	failed bool
@@ -855,11 +880,13 @@ func outputStepContext(ctx context.Context, out io.Writer, workDir string, remot
 		// The instructions never reached the agent, so the step has not actually begun.
 		return nil
 	}
+	label := stepLabelOf(step)
+	writeStepLabel(workDir, label)
 	return &primedStep{
 		instanceID: instanceID,
 		formula:    formulaName,
 		stepID:     step.ID,
-		stepLabel:  stepLabelOf(step),
+		stepLabel:  label,
 		stepTitle:  step.Title,
 		stepSeq:    stepNum,
 		isNew:      writeStepPrimed(workDir, step.ID, description),

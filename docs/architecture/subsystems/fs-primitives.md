@@ -88,7 +88,7 @@ session. Commit `775f434` (2026-04-13) is the phase-1 landing of
 | `git` (exec) | `worktree.go:100` (parent branch), `:114` (worktree add), `:233` (worktree remove), `:246` (branch -D) | Shells out with `exec.Command`; aborts worktree creation on any git error, aborts `Remove` on uncommitted changes (no `--force`). |
 | `tmux has-session` | `worktree.go:302` | `GC` liveness probe: if owner's tmux session is *not* running (`checkCmd.Run() != nil`), the worktree is considered stale and removed. |
 | `config.LoadAgentConfig` | `worktree.go:157` | `SetupAgent` reads `agents.json` to select template role and description; a missing agent entry is a hard error (`worktree.go:162-164`). |
-| `templates.New` / `templates.RenderRole` | `worktree.go:173-193` | Renders `CLAUDE.md` from embedded templates; falls back `autonomous`→`supervisor`, `interactive`→`manager` when no role-specific template exists (`worktree.go:175-182`). |
+| `templates.New` / `templates.RenderRole` | `worktree.go:173-193` | Renders `CLAUDE.md` from embedded templates; falls back to the type's own template (`autonomous` or `manager`) when no role-specific template exists (`worktree.go:175-182`). |
 | `claude.EnsureSettings` | `worktree.go:201` | Generates `settings.json` in the agent directory. |
 | `fsutil.WriteFileAtomic` | `worktree.go:66` | Atomic meta write (see fsutil section). |
 

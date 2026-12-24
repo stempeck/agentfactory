@@ -17,7 +17,9 @@ which is user-triggered and billed. The agent orchestrates:
 4. Per-finding confidence scoring against a strict 0-100 rubric
 5. Aggressive filtering — findings below the confidence threshold are dropped
 6. Eligibility re-check, then ONE review submitted via the GitHub API, with
-   each finding as an INLINE comment anchored to the diff line it concerns
+   each finding as an INLINE comment anchored to the diff line it concerns —
+   or, when no finding survives the filter, ONE plain PR comment saying the
+   review completed and passed, so the PR itself shows the review ran
 
 The review is built for human triage: every finding lands as its own resolvable
 inline thread, so the operator can reply, request tweaks, or resolve threads
@@ -56,7 +58,7 @@ formula, injected by `af sling` at instantiation — never to a hardcoded recipi
 | PR not found or gh auth fails | Mail {{orchestrator}}, do not guess at the PR identity |
 | PR ineligible (closed/draft/reviewed) | Record INELIGIBLE verdict, close remaining steps with that reason, complete formula |
 | A reviewer sub-agent fails/returns nothing | Re-spawn ONLY that reviewer (not all five) |
-| Zero findings survive the filter | Record NO_ISSUES verdict, do NOT post a review, mail {{orchestrator}} the dropped-findings detail, complete formula |
+| Zero findings survive the filter | Record NO_ISSUES verdict, mail {{orchestrator}} the dropped-findings detail, post the ONE review-passed comment on the PR (phase-6: no review submission, no finding text), complete formula |
 | Finding not anchorable to a diff line | Put it in the review body with a full-sha permalink instead of an inline comment |
 | PR changed mid-review (new commits) | Re-run eligibility; if the diff materially changed, restart from phase-3-parallel-review |
 | Context filling up | Use `af handoff` to cycle to fresh session |
@@ -101,7 +103,8 @@ formula, injected by `af sling` at instantiation — never to a hardcoded recipi
 | Anchoring an inline comment to a line outside the diff | The reviews API rejects it (HTTP 422) — verify the line appears in `gh pr diff`; non-anchorable findings go in the review body with a permalink |
 | Linking code without a full sha | GitHub links MUST use the full 40-char sha — `$(git rev-parse HEAD)` inside a posted comment does not render |
 | Skipping the eligibility re-check before posting | The PR may have closed or been reviewed while you worked |
-| Pushing your branch, or opening a PR for review artifacts | Review-only formula — ZERO remote git footprint. The ONLY externally visible action is the posted PR review itself |
+| Pushing your branch, or opening a PR for review artifacts | Review-only formula — ZERO remote git footprint. The ONLY externally visible action is the posted PR review itself, or the one review-passed comment when nothing survives the filter |
+| Finishing a NO_ISSUES review with nothing on the PR | A PR that carries no trace of the review cannot be told apart from one the review never reached — post the review-passed comment in phase-6 and verify it landed |
 
 ## !IMPORTANT - MANDATORY Exact Step Execution
 Execute each formula step EXACTLY as written, in order, with no modifications.
@@ -201,7 +204,9 @@ which is user-triggered and billed. The agent orchestrates:
 4. Per-finding confidence scoring against a strict 0-100 rubric
 5. Aggressive filtering — findings below the confidence threshold are dropped
 6. Eligibility re-check, then ONE review submitted via the GitHub API, with
-   each finding as an INLINE comment anchored to the diff line it concerns
+   each finding as an INLINE comment anchored to the diff line it concerns —
+   or, when no finding survives the filter, ONE plain PR comment saying the
+   review completed and passed, so the PR itself shows the review ran
 
 The review is built for human triage: every finding lands as its own resolvable
 inline thread, so the operator can reply, request tweaks, or resolve threads
@@ -240,7 +245,7 @@ formula, injected by `af sling` at instantiation — never to a hardcoded recipi
 | PR not found or gh auth fails | Mail {{orchestrator}}, do not guess at the PR identity |
 | PR ineligible (closed/draft/reviewed) | Record INELIGIBLE verdict, close remaining steps with that reason, complete formula |
 | A reviewer sub-agent fails/returns nothing | Re-spawn ONLY that reviewer (not all five) |
-| Zero findings survive the filter | Record NO_ISSUES verdict, do NOT post a review, mail {{orchestrator}} the dropped-findings detail, complete formula |
+| Zero findings survive the filter | Record NO_ISSUES verdict, mail {{orchestrator}} the dropped-findings detail, post the ONE review-passed comment on the PR (phase-6: no review submission, no finding text), complete formula |
 | Finding not anchorable to a diff line | Put it in the review body with a full-sha permalink instead of an inline comment |
 | PR changed mid-review (new commits) | Re-run eligibility; if the diff materially changed, restart from phase-3-parallel-review |
 | Context filling up | Use `af handoff` to cycle to fresh session |
@@ -285,7 +290,8 @@ formula, injected by `af sling` at instantiation — never to a hardcoded recipi
 | Anchoring an inline comment to a line outside the diff | The reviews API rejects it (HTTP 422) — verify the line appears in `gh pr diff`; non-anchorable findings go in the review body with a permalink |
 | Linking code without a full sha | GitHub links MUST use the full 40-char sha — `$(git rev-parse HEAD)` inside a posted comment does not render |
 | Skipping the eligibility re-check before posting | The PR may have closed or been reviewed while you worked |
-| Pushing your branch, or opening a PR for review artifacts | Review-only formula — ZERO remote git footprint. The ONLY externally visible action is the posted PR review itself |
+| Pushing your branch, or opening a PR for review artifacts | Review-only formula — ZERO remote git footprint. The ONLY externally visible action is the posted PR review itself, or the one review-passed comment when nothing survives the filter |
+| Finishing a NO_ISSUES review with nothing on the PR | A PR that carries no trace of the review cannot be told apart from one the review never reached — post the review-passed comment in phase-6 and verify it landed |
 
 ## !IMPORTANT - MANDATORY Exact Step Execution
 Execute each formula step EXACTLY as written, in order, with no modifications.

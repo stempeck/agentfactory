@@ -103,15 +103,6 @@ type Prototypes interface {
 	http.Handler // ServeHTTP serves GET /proto/{id}/{asset...}
 }
 
-// Feedback is the gate-aware feedback writer. It writes feedback-form.md ONLY when the
-// owning agent is verified parked at the matching design-feedback-{N} gate. feedback.Writer
-// satisfies it. OpenFrom is the pure (no-exec) predicate used to annotate GET /api/prototypes from a
-// single already-fetched view set.
-type Feedback interface {
-	Submit(ctx context.Context, id string, in feedback.Input) (feedback.Result, error)
-	OpenFrom(views []readmodel.AgentView, id string) bool
-}
-
 // Tailer is the honest per-agent session-snapshot reader (#500). readmodel.TmuxCapture
 // satisfies it via Tail. It is probe-first and never reports a false live; an absent session is
 // an honest zero TailView, not an error. The detail handler passes tail output through WITHOUT
@@ -165,6 +156,16 @@ type Telemetry interface {
 	Usage(ctx context.Context, agent, instance string) (json.RawMessage, error)
 }
 
+// Decisions is the #822 relay of `af decision`. List returns the ledger payload, a `state:"error"`
+// one included, or an error only when the relay itself failed. Answer and Rephrase return af's own
+// result; the verdict is in the stdout envelope, because under --json a refused, superseded or failed
+// verb still exits 0.
+type Decisions interface {
+	List(ctx context.Context) (json.RawMessage, error)
+	Answer(ctx context.Context, id, choice, note string) (exec.Result, error)
+	Rephrase(ctx context.Context, id, asked, guidance string) (exec.Result, error)
+}
+
 // Envelope is the uniform response shape on every endpoint.
 type Envelope struct {
 	OK      bool        `json:"ok"`
@@ -181,7 +182,6 @@ type Server struct {
 	dispatch  DispatchReader  // dispatch reader (nil ⇒ GET /api/dispatch 500)
 	settings  SettingsService // settings read/write (nil ⇒ /api/settings routes 500)
 	proto     Prototypes      // prototype server (nil ⇒ the /api/prototypes and /proto routes are unregistered)
-	feedback  Feedback        // feedback writer (nil ⇒ the feedback route is unregistered)
 	tailer    Tailer          // #500 session-snapshot reader (nil ⇒ the agent-detail route 500s)
 	mailer    MailSender      // #500 operator-mail sender (nil ⇒ the agent-mail route 500s)
 	fstore    FormulaStore    // #502 live formula store (nil ⇒ the /api/formulas routes 500)
@@ -192,6 +192,7 @@ type Server struct {
 	// reader is a state the operator needs to see, and an error wall would report it as a fault of
 	// the console rather than a fact about the factory.
 	telemetry Telemetry
+	decisions Decisions // #822 decisions relay (nil ⇒ all three /api/decisions routes 500)
 	static    http.Handler
 
 	root string // the resolved factory root this console serves; surfaced via GET /healthz so a
@@ -252,11 +253,6 @@ func WithPrototypes(p Prototypes) Option {
 	return func(s *Server) { s.proto = p }
 }
 
-// WithFeedback wires the gate-aware feedback writer used by POST /api/prototypes/{id}/feedback.
-func WithFeedback(f Feedback) Option {
-	return func(s *Server) { s.feedback = f }
-}
-
 // WithTailer wires the #500 session-snapshot reader used by the agent-detail route.
 func WithTailer(t Tailer) Option {
 	return func(s *Server) { s.tailer = t }
@@ -285,6 +281,11 @@ func WithValidator(v Validator) Option {
 // WithTelemetry wires the #580 telemetry read projection used by the three GET /api/telemetry routes.
 func WithTelemetry(t Telemetry) Option {
 	return func(s *Server) { s.telemetry = t }
+}
+
+// WithDecisions wires the #822 decisions relay used by GET /api/decisions and its two POSTs.
+func WithDecisions(d Decisions) Option {
+	return func(s *Server) { s.decisions = d }
 }
 
 // WithRoot records the resolved factory root this console serves. It is surfaced via GET /healthz
@@ -335,31 +336,31 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/settings", s.handleSettings)
 	s.mux.HandleFunc("PUT /api/settings/{file}", s.handleSettingsWrite)
 	// #502 Phase 3 — formula store + Generate-All, registered with Convention A (always registered;
-	// each handler nil-checks its seam and 500s when unwired). Convention A — not the proto/feedback
-	// Convention B below — keeps the route-table token test non-vacuous: a Convention-B route would be
-	// ABSENT when its seam is nil and the enumeration would pass trivially.
+	// each handler nil-checks its seam and 500s when unwired). Convention A — not the proto
+	// Convention B below — keeps an unwired seam a named 500: a Convention-B route would be ABSENT
+	// when its seam is nil, and the request would get an unnamed error instead.
 	s.mux.HandleFunc("GET /api/formulas", s.handleFormulasList)
 	s.mux.HandleFunc("GET /api/formulas/{name}", s.handleFormulaGet)
 	s.mux.HandleFunc("PUT /api/formulas/{name}", s.handleFormulaPut)
 	s.mux.HandleFunc("POST /api/factory/generate", s.handleGeneratePost)
 	s.mux.HandleFunc("GET /api/factory/generate", s.handleGenerateGet)
-	// #580 — the telemetry read surface, registered with Convention A for a second reason beyond the
-	// one recorded above. This surface has the strongest seam-nil temptation yet ("telemetry is not
+	// #580 — the telemetry read surface, registered with Convention A for the same reason.
+	// This surface has the strongest seam-nil temptation yet ("telemetry is not
 	// installed, so don't mount the routes"), and yielding to it would 404 the not-installed state —
 	// indistinguishable from a typo'd URL, which is exactly the blank failure this feature exists to
 	// replace with a named one.
 	s.mux.HandleFunc("GET /api/telemetry", s.handleTelemetry)
 	s.mux.HandleFunc("GET /api/telemetry/report", s.handleTelemetryReport)
 	s.mux.HandleFunc("GET /api/telemetry/usage", s.handleTelemetryUsage)
+	s.mux.HandleFunc("GET /api/decisions", s.handleDecisions)
+	s.mux.HandleFunc("POST /api/decisions/{id}/answer", s.handleDecisionAnswer)
+	s.mux.HandleFunc("POST /api/decisions/{id}/rephrase", s.handleDecisionRephrase)
+	s.mux.HandleFunc("POST /api/prototypes/{id}/feedback", s.handleFeedback)
 	if s.proto != nil {
 		// Enumeration (read) + traversal-contained on-disk static serving. The static subtree
 		// is mounted under StripPrefix so the proto handler receives "{id}/{asset}".
 		s.mux.HandleFunc("GET /api/prototypes", s.handlePrototypes)
 		s.mux.Handle("GET /proto/", http.StripPrefix("/proto/", s.proto))
-	}
-	if s.feedback != nil {
-		// state-changing, gate-verified feedback write.
-		s.mux.HandleFunc("POST /api/prototypes/{id}/feedback", s.handleFeedback)
 	}
 	if s.static != nil {
 		// The CSP lands on the served HTML document ONLY — never on the API JSON responses
@@ -385,7 +386,7 @@ const cspPolicy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsa
 // in this subtree" and "the approved bytes" are the same set. The shell document keeps cspPolicy.
 const editorCSPPolicy = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'"
 
-// maxWriteBody caps a write-tier request body AT THE HANDLER, mirroring the formula store's
+// maxWriteBody caps a write request body AT THE HANDLER, mirroring the formula store's
 // 1 MiB maxBodyLen (web/internal/formulas/store.go). Wrapping r.Body in http.MaxBytesReader
 // before decode makes an oversized PUT/POST fail during Read — refused before it is buffered
 // into memory — rather than only after the store's post-decode cap.
@@ -449,25 +450,6 @@ func (s *Server) authOK(r *http.Request) bool {
 		return false
 	}
 	return subtle.ConstantTimeCompare([]byte(tok), []byte(s.token)) == 1
-}
-
-// guardWrite is the #502 write tier for the two formula/generate write routes. It layers a bearer
-// token ON TOP OF guard: everything guard enforces (auth when !loopback, plus the CSRF-Origin
-// allowlist on the state-changing request) AND a constant-time token compare that runs REGARDLESS of
-// s.loopback. authOK short-circuits true on pure loopback (any same-user local process is trusted for
-// the existing verbs); this tier must NOT — formula text is the one asset the design walls off from
-// the agent plane (Decision 5 / Lift A), so a bare local curl without the startup token is refused
-// even on loopback. The compare is distinct from authOK's (which only runs when !loopback). It writes
-// the rejection envelope and returns false when denied.
-func (s *Server) guardWrite(w http.ResponseWriter, r *http.Request) bool {
-	if !s.guard(w, r, true) { // auth (when !loopback) + CSRF-Origin; writes its own 401/403
-		return false
-	}
-	if subtle.ConstantTimeCompare([]byte(bearerToken(r)), []byte(s.token)) != 1 {
-		s.write(w, http.StatusUnauthorized, Envelope{OK: false, Message: "authentication required"})
-		return false
-	}
-	return true
 }
 
 // originOK is the loopback CSRF allowlist: the request's Origin (or, if absent, its Host) must
@@ -591,10 +573,6 @@ const settingsIfContentHashHeader = "X-AF-If-Content-Hash"
 // to `af config <file> set` on stdin: the web module never decodes it into a typed struct nor
 // re-implements validation. af-core validates (struct + cross-file) and writes atomically; on a
 // non-zero exit its friendly per-field message is surfaced as the validation error.
-//
-// The guard is s.guard, not the stricter s.guardWrite the formula routes use: this is an existing
-// mutation surface inheriting its tier unchanged, and no new file added to the allowlist creates an
-// unauthenticated path that dispatch/startup did not already have (security.md:154-156).
 func (s *Server) handleSettingsWrite(w http.ResponseWriter, r *http.Request) {
 	if !s.guard(w, r, true) {
 		return
@@ -1034,9 +1012,9 @@ func decodeSlingBody(r *http.Request) (task string, vars map[string]string, ok b
 }
 
 // handlePrototypes (read) returns the enumerated, servable prototype dirs. Each entry is
-// annotated with feedback_open — whether the owning agent is verified parked at the matching gate —
-// so the UI can disable the feedback panel honestly when feedback is not currently open. Enumeration
-// is graceful: no .designs/ yet ⇒ an empty list, never a 502.
+// annotated with feedback_open — whether an open GATE decision waits on that prototype's servable
+// iteration — so the UI can disable the feedback panel honestly when feedback is not currently open.
+// Enumeration is graceful: no .designs/ yet ⇒ an empty list, never a 502.
 func (s *Server) handlePrototypes(w http.ResponseWriter, r *http.Request) {
 	if !s.guard(w, r, false) {
 		return
@@ -1046,60 +1024,84 @@ func (s *Server) handlePrototypes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	list := s.proto.List()
-	if s.feedback != nil {
-		// One gate-state read, reused across every prototype (no N+1 `af agents list --json`). A read
-		// failure degrades honestly to "not open" for all rather than failing the whole enumeration.
-		views, _ := s.reader.Assemble(r.Context())
-		for i := range list {
-			list[i].FeedbackOpen = s.feedback.OpenFrom(views, list[i].ID)
+	if s.decisions != nil && len(list) > 0 {
+		// One ledger read, reused across every prototype. A read failure degrades honestly to "not
+		// open" for all rather than failing the whole enumeration.
+		ctx, cancel := context.WithTimeout(r.Context(), decisionsListBudget)
+		raw, err := s.decisions.List(ctx)
+		cancel()
+		if err == nil {
+			for i := range list {
+				_, list[i].FeedbackOpen = feedback.OpenGate(raw, list[i].ID, list[i].Version)
+			}
 		}
 	}
 	s.write(w, http.StatusOK, Envelope{OK: true, Data: list})
 }
 
-// handleFeedback (state-changing) writes the prototype's feedback-form.md — but ONLY when the owning
-// agent is verified parked at the matching design-feedback-{N} gate. An off-gate (or
-// no-such-agent) submission returns ok:false with the honest "feedback not currently open" message
-// and writes nothing; a transport failure reading gate state is a 502. The form is the SOLE
-// AUTHORITY that releases the gate — there is no alternate feedback channel.
+type feedbackBody struct {
+	Decision string `json:"decision"`
+	Notes    string `json:"notes"`
+}
+
+const feedbackNotOpen = "feedback not currently open for this prototype"
+
+// handleFeedback (state-changing) records the panel's answer on the prototype's open GATE decision,
+// exactly as the Decisions page's answer route does. It writes no file: the supervisor renders the
+// form from the recorded answer and commits it on the design agent's branch.
 func (s *Server) handleFeedback(w http.ResponseWriter, r *http.Request) {
 	if !s.guard(w, r, true) {
 		return
 	}
-	if s.feedback == nil {
-		s.write(w, http.StatusInternalServerError, Envelope{OK: false, Message: "feedback writer not configured"})
+	if s.decisions == nil || s.proto == nil {
+		s.write(w, http.StatusInternalServerError, Envelope{OK: false, Message: "decisions relay or prototype server not configured"})
 		return
 	}
-	id := r.PathValue("id")
-	in, ok := decodeFeedback(r)
-	if !ok {
-		s.write(w, http.StatusBadRequest, Envelope{OK: false, Message: "invalid feedback body: expected {decision, checks, notes}"})
+	var body feedbackBody
+	if !decodeStrict(w, r, &body) {
+		s.write(w, http.StatusBadRequest, Envelope{OK: false, Message: `invalid body: expected {"decision":"APPROVED" or "","notes":"…"}`})
 		return
 	}
-	res, err := s.feedback.Submit(r.Context(), id, in)
+	// The panel has no Reject door; mapping a REJECTED onto "changes" would silently turn a halt
+	// into an iteration.
+	if body.Decision != "" && body.Decision != "APPROVED" {
+		s.write(w, http.StatusBadRequest, Envelope{OK: false, Message: "decision must be APPROVED or empty"})
+		return
+	}
+	if body.Notes != "" {
+		if err := exec.ValidateDecisionText("notes", body.Notes); err != nil {
+			s.write(w, http.StatusBadRequest, Envelope{OK: false, Message: err.Error()})
+			return
+		}
+	}
+	protoID := r.PathValue("id")
+	version, listed := 0, false
+	for _, p := range s.proto.List() {
+		if p.ID == protoID {
+			version, listed = p.Version, true
+			break
+		}
+	}
+	if !listed {
+		s.write(w, http.StatusConflict, Envelope{OK: false, Message: feedbackNotOpen})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), decisionsListBudget)
+	raw, err := s.decisions.List(ctx)
+	cancel()
 	if err != nil {
 		s.write(w, http.StatusBadGateway, Envelope{OK: false, Message: err.Error()})
 		return
 	}
-	// An off-gate refusal / empty submission is an honest VALUE (not an error): ok:false + message,
-	// HTTP 200 — mirroring how the read-model surfaces honest states rather than transport failures.
-	s.write(w, http.StatusOK, Envelope{OK: res.OK, Message: res.Message})
-}
-
-// decodeFeedback parses the feedback side-panel body {decision, checks, notes}. A missing/empty body
-// decodes to a zero Input (which Submit treats as empty and refuses). A malformed body ⇒ ok=false.
-func decodeFeedback(r *http.Request) (feedback.Input, bool) {
-	var b struct {
-		Decision string   `json:"decision"`
-		Checks   []string `json:"checks"`
-		Notes    string   `json:"notes"`
+	id, open := feedback.OpenGate(raw, protoID, version)
+	if !open {
+		s.write(w, http.StatusConflict, Envelope{OK: false, Message: feedbackNotOpen})
+		return
 	}
-	if r.Body != nil {
-		if err := json.NewDecoder(r.Body).Decode(&b); err != nil && !errors.Is(err, io.EOF) {
-			return feedback.Input{}, false
-		}
-	}
-	return feedback.Input{Decision: b.Decision, Checks: b.Checks, Notes: b.Notes}, true
+	choice, note := feedback.AnswerArgs(feedback.Input{Decision: body.Decision, Notes: body.Notes})
+	res, err := s.decisions.Answer(r.Context(), id, choice, note)
+	s.writeDecisionOutcome(w, "answer", res, err)
+	log.Printf("audit: decision answer id=%s prototype=%s", id, protoID)
 }
 
 // ---- #502 formula store + Generate-All handlers ----
@@ -1186,13 +1188,13 @@ type formulaPutBody struct {
 	BaseSHA256 string `json:"base_sha256"`
 }
 
-// handleFormulaPut (write-tier) is the save path: guardWrite (token even on loopback) → nil-seam 500 →
-// decode → 503 if a regeneration is in flight (validate can't run mid-rebuild) → save-time af-validate
+// handleFormulaPut is the save path: guard → nil-seam 500 → decode → 503 if a regeneration is in
+// flight (validate can't run mid-rebuild) → save-time af-validate
 // (422 on a rejecting verdict body — never the exit code; 502 on a process/parse failure) → store CAS
 // write with the sentinel→status map → metadata-only audit line → 200. 422 and 503 are written
 // directly via s.write (writeMutation has no such case).
 func (s *Server) handleFormulaPut(w http.ResponseWriter, r *http.Request) {
-	if !s.guardWrite(w, r) {
+	if !s.guard(w, r, true) {
 		return
 	}
 	if s.fstore == nil {
@@ -1265,10 +1267,10 @@ func (s *Server) handleFormulaPut(w http.ResponseWriter, r *http.Request) {
 	s.write(w, http.StatusOK, Envelope{OK: true, Message: "formula saved", Data: map[string]string{"sha256": afterHash}})
 }
 
-// handleGeneratePost (write-tier) starts the singleton Generate-All job. confirm:true is required
+// handleGeneratePost starts the singleton Generate-All job. confirm:true is required
 // (mirrors the reset-requires-confirm 422 precedent); a job already running is ErrBusy→409.
 func (s *Server) handleGeneratePost(w http.ResponseWriter, r *http.Request) {
-	if !s.guardWrite(w, r) {
+	if !s.guard(w, r, true) {
 		return
 	}
 	if s.generator == nil {
@@ -1400,6 +1402,11 @@ const (
 // agentStartBudget is about four times the 70 s of timed waits inside a start, leaving room for
 // worktree and store work that has no timer.
 const agentStartBudget = 5 * time.Minute
+
+// decisionsListBudget is the only bound on a decisions read: the page keeps one in flight and waits
+// for it. af's own issue-store waits are bounded at 30s (mcpstore startWaitTimeout and its HTTP
+// client), so 45s lets af report its own failure first and leaves margin for spawn and git work.
+const decisionsListBudget = 45 * time.Second
 
 // telemetryFilters reads and validates the usage read's two optional filters.
 //
@@ -1574,6 +1581,179 @@ func (s *Server) handleTelemetryUsage(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	raw, err := s.telemetry.Usage(ctx, agent, instance)
 	s.telemetryRelay(w, raw, err)
+}
+
+// ---- decisions (#822) ----
+
+// handleDecisions relays `af decision list --json`. A relay failure is a 502 carrying the error's
+// text, unlike telemetry's constant, because that text holds af's own stderr and the page's failure
+// sign shows it.
+func (s *Server) handleDecisions(w http.ResponseWriter, r *http.Request) {
+	if !s.guard(w, r, false) {
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	if s.decisions == nil {
+		s.write(w, http.StatusInternalServerError, Envelope{OK: false, Message: "decisions relay not configured"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), decisionsListBudget)
+	defer cancel()
+	raw, err := s.decisions.List(ctx)
+	if err != nil {
+		message := err.Error()
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			message = "af decision list: stopped after " + decisionsListBudget.String() + ", the console's read budget\n" + message
+		}
+		s.write(w, http.StatusBadGateway, Envelope{OK: false, Message: message})
+		return
+	}
+	s.write(w, http.StatusOK, Envelope{OK: true, Data: raw})
+}
+
+type decisionAnswerBody struct {
+	Choice string `json:"choice"`
+	Note   string `json:"note"`
+}
+
+type decisionRephraseBody struct {
+	Asked    string `json:"asked"`
+	Guidance string `json:"guidance"`
+}
+
+func (s *Server) handleDecisionAnswer(w http.ResponseWriter, r *http.Request) {
+	if !s.guard(w, r, true) {
+		return
+	}
+	if s.decisions == nil {
+		s.write(w, http.StatusInternalServerError, Envelope{OK: false, Message: "decisions relay not configured"})
+		return
+	}
+	var body decisionAnswerBody
+	if !decodeStrict(w, r, &body) {
+		s.write(w, http.StatusBadRequest, Envelope{OK: false, Message: `invalid body: expected {"choice":"…","note":"…"}`})
+		return
+	}
+	id := r.PathValue("id")
+	if err := validateDecisionAnswer(id, body); err != nil {
+		s.write(w, http.StatusBadRequest, Envelope{OK: false, Message: err.Error()})
+		return
+	}
+	res, err := s.decisions.Answer(r.Context(), id, body.Choice, body.Note)
+	s.writeDecisionOutcome(w, "answer", res, err)
+	log.Printf("audit: decision answer id=%s", id)
+}
+
+func (s *Server) handleDecisionRephrase(w http.ResponseWriter, r *http.Request) {
+	if !s.guard(w, r, true) {
+		return
+	}
+	if s.decisions == nil {
+		s.write(w, http.StatusInternalServerError, Envelope{OK: false, Message: "decisions relay not configured"})
+		return
+	}
+	var body decisionRephraseBody
+	if !decodeStrict(w, r, &body) {
+		s.write(w, http.StatusBadRequest, Envelope{OK: false, Message: `invalid body: expected {"asked":"…","guidance":"…"}`})
+		return
+	}
+	id := r.PathValue("id")
+	if err := validateDecisionRephrase(id, body); err != nil {
+		s.write(w, http.StatusBadRequest, Envelope{OK: false, Message: err.Error()})
+		return
+	}
+	res, err := s.decisions.Rephrase(r.Context(), id, body.Asked, body.Guidance)
+	s.writeDecisionOutcome(w, "rephrase", res, err)
+	log.Printf("audit: decision rephrase id=%s", id)
+}
+
+// decodeStrict refuses unknown keys and anything after the one JSON value: a misspelt key would
+// otherwise arrive at af as an empty field, and an empty note is a different answer.
+func decodeStrict(w http.ResponseWriter, r *http.Request, v any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, maxWriteBody)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return false
+	}
+	var trailing json.RawMessage
+	return errors.Is(dec.Decode(&trailing), io.EOF)
+}
+
+// The decisions validators run in the handler, before the seam: every error the seam returns is
+// answered 502, so a bad request caught behind it would be reported as af's failure.
+func validateDecisionAnswer(id string, b decisionAnswerBody) error {
+	if err := exec.ValidateDecisionID(id); err != nil {
+		return err
+	}
+	if b.Choice == "" && b.Note == "" {
+		return errors.New("answer needs a choice or a note")
+	}
+	if b.Choice != "" {
+		if err := exec.ValidateDecisionChoice(b.Choice); err != nil {
+			return err
+		}
+	}
+	if b.Note != "" {
+		return exec.ValidateDecisionText("note", b.Note)
+	}
+	return nil
+}
+
+func validateDecisionRephrase(id string, b decisionRephraseBody) error {
+	if err := exec.ValidateDecisionID(id); err != nil {
+		return err
+	}
+	if err := exec.ValidateDecisionText("asked", b.Asked); err != nil {
+		return err
+	}
+	if b.Guidance != "" {
+		return exec.ValidateDecisionText("guidance", b.Guidance)
+	}
+	return nil
+}
+
+// writeDecisionOutcome maps an answer or rephrase to its reply. Under --json af exits 0 for refused,
+// superseded and error alike, so the outcome is read from the stdout envelope, and a non-zero exit
+// means af failed before the verb ran.
+func (s *Server) writeDecisionOutcome(w http.ResponseWriter, verb string, res exec.Result, err error) {
+	if errors.Is(err, exec.ErrAgentBusy) {
+		// The sentinel's own text speaks of an agent; this lock is held per decision.
+		s.write(w, http.StatusConflict, Envelope{OK: false, Message: "another answer for this decision is being sent"})
+		return
+	}
+	if err != nil {
+		s.write(w, http.StatusBadGateway, Envelope{OK: false, Message: err.Error()})
+		return
+	}
+	var env struct {
+		State  string `json:"state"`
+		Reason string `json:"reason"`
+		ID     string `json:"id"`
+	}
+	if json.Unmarshal([]byte(res.Stdout), &env) != nil {
+		s.write(w, http.StatusBadGateway, Envelope{OK: false, Message: "af decision " + verb + " returned output this console cannot read"})
+		return
+	}
+	switch env.State {
+	case "ok":
+		s.write(w, http.StatusOK, Envelope{OK: true, Data: json.RawMessage(res.Stdout)})
+	case "refused", "superseded":
+		msg := env.Reason
+		if msg == "" {
+			msg = "af decision " + verb + " was " + env.State
+		}
+		s.write(w, http.StatusConflict, Envelope{OK: false, Message: msg})
+	case "error":
+		msg := env.Reason
+		if msg == "" {
+			msg = "af decision " + verb + " failed"
+		}
+		s.write(w, http.StatusBadGateway, Envelope{OK: false, Message: msg})
+	default:
+		// An af newer than this console may add a state; it must never read as success.
+		s.write(w, http.StatusBadGateway, Envelope{OK: false, Message: "af decision " + verb + " returned an unknown state"})
+	}
 }
 
 // ---- response helpers ----

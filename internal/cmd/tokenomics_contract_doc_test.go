@@ -174,7 +174,7 @@ func declaredConstants(t *testing.T, file, prefix string) []string {
 	return slices.Compact(out)
 }
 
-// recordedActions is the closed action vocabulary, read off telemetry's own const block so a sixth
+// recordedActions is the closed action vocabulary, read off telemetry's own const block so a seventh
 // Action cannot be added to the schema while the doc still says the vocabulary is closed at five.
 func recordedActions(t *testing.T) []string {
 	return declaredConstants(t, filepath.Join("..", "telemetry", "event.go"), "Action")
@@ -363,7 +363,7 @@ func actionsAtLiteralSites(t *testing.T) map[string][]string {
 	actionSpellings := map[string]string{
 		"Advise": telemetry.ActionAdvise, "Handoff": telemetry.ActionHandoff,
 		"ReduceEffort": telemetry.ActionReduceEffort, "Refuse": telemetry.ActionRefuse,
-		"Observe": telemetry.ActionObserve,
+		"Observe": telemetry.ActionObserve, "RouteModel": telemetry.ActionRouteModel,
 	}
 	return literalSiteFields(t, func(rest []string) (string, bool) {
 		for _, line := range rest {
@@ -558,6 +558,9 @@ func TestTokenomicsContractDoc(t *testing.T) {
 			"FOLLOW recorded refusals",
 			// design-doc.md:106 puts Phase 1's release mechanism in this row too.
 			"SubagentStop proposes; release follows verified sidechain quiet",
+			// The route's switch. Without it the row can lose the route prose while its Objective and
+			// Audit cells, which the walks below pin, stay correct.
+			"subagent_route",
 		} {
 			if !strings.Contains(row, want) {
 				t.Errorf("the `dispatch` row is missing %q — AC-1 requires the table to record that "+
@@ -790,7 +793,7 @@ func TestTokenomicsContractDoc(t *testing.T) {
 		want := map[tokenomics.Mechanism][]string{
 			tokenomics.MechanismBudget:    {telemetry.ObjectiveCapacity},
 			tokenomics.MechanismThrift:    {telemetry.ObjectiveCapacity, telemetry.ObjectiveEfficiency},
-			tokenomics.MechanismDispatch:  {telemetry.ObjectiveCapacity},
+			tokenomics.MechanismDispatch:  {telemetry.ObjectiveCapacity, telemetry.ObjectiveEfficiency},
 			tokenomics.MechanismInterview: {telemetry.ObjectiveEfficiency},
 			tokenomics.MechanismEffort:    {telemetry.ObjectiveCapacity, telemetry.ObjectiveEfficiency},
 			// escalate is deferred (K14). Nothing writes mechanism=escalate, so an objective in its cell
@@ -840,7 +843,7 @@ func TestTokenomicsContractDoc(t *testing.T) {
 	})
 
 	t.Run("every recorded action has a row of its own", func(t *testing.T) {
-		// Walked from telemetry's Action constants, so a sixth action cannot ship with the mapping table
+		// Walked from telemetry's Action constants, so a seventh action cannot ship with the mapping table
 		// silent about it — the failure that let `observe` sit in the vocabulary while the section still
 		// said the verbs were "closed at four".
 		//
@@ -881,8 +884,8 @@ func TestTokenomicsContractDoc(t *testing.T) {
 			}
 		}
 
-		// "closed at four" counts the actions that CHANGED what happened, taken from the same predicate
-		// af tokenomics status splits its ledger on. observe is the fifth constant and not a fifth act.
+		// "closed at five" counts the actions that CHANGED what happened, taken from the same predicate
+		// af tokenomics status splits its ledger on. observe is a constant and not an act.
 		// This clause has already been falsified once by a constant landing without it, which is the
 		// argument for deriving the number instead of typing it.
 		acting := 0
@@ -912,9 +915,10 @@ func TestTokenomicsContractDoc(t *testing.T) {
 		}
 
 		want := map[tokenomics.Mechanism][]string{
-			tokenomics.MechanismBudget:   {telemetry.ActionAdvise, telemetry.ActionHandoff},
-			tokenomics.MechanismThrift:   {telemetry.ActionAdvise},
-			tokenomics.MechanismDispatch: {telemetry.ActionAdvise, telemetry.ActionRefuse, telemetry.ActionObserve},
+			tokenomics.MechanismBudget: {telemetry.ActionAdvise, telemetry.ActionHandoff},
+			tokenomics.MechanismThrift: {telemetry.ActionAdvise},
+			tokenomics.MechanismDispatch: {telemetry.ActionAdvise, telemetry.ActionRefuse, telemetry.ActionObserve,
+				telemetry.ActionRouteModel},
 			tokenomics.MechanismInterview: {telemetry.ActionAdvise, telemetry.ActionHandoff,
 				telemetry.ActionObserve},
 			tokenomics.MechanismEffort: {telemetry.ActionAdvise, telemetry.ActionHandoff,

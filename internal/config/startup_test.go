@@ -212,9 +212,8 @@ func TestLoadStartupConfig_MalformedJSON(t *testing.T) {
 	}
 }
 
-// Case 7: the opinionated install-scaffold shape must load — manager-only `agents`
-// (PR #410 T1/T3: the autonomous supervisor is not auto-started on a fresh install),
-// the #408 widened `watchdog_agents`, and `start_dispatch`.
+// Case 7: a manager-only `agents` list (the install-scaffold shape before #822 added the
+// supervisor), a widened `watchdog_agents` and `start_dispatch` must load.
 func TestLoadStartupConfig_ScaffoldLoads(t *testing.T) {
 	scaffoldDir := writeStartupRoot(t, `{"agents":["manager"],"quality":"default","fidelity":"default","start_dispatch":true,"watchdog_agents":["manager","supervisor"]}`)
 
@@ -847,6 +846,12 @@ func assertTokenomicsDefaults(t *testing.T, got TokenomicsConfig) {
 	if want := defaultTokenomicsConfig(); got != want {
 		t.Errorf("Tokenomics = %+v, want the shipped %+v", got, want)
 	}
+	// Stated apart from the comparison above because that one reads its expectation off
+	// defaultTokenomicsConfig, so a seed that forgot the route would agree with itself on the
+	// absent-file path, which never runs the enum fill.
+	if got.SubagentRoute != "default" {
+		t.Errorf("tokenomics.subagent_route = %q, want the shipped \"default\"", got.SubagentRoute)
+	}
 }
 
 // The two backward-compat paths are separate guards on separate code, and a factory breaks in a
@@ -944,12 +949,15 @@ func TestStartupTokenomicsDefaults(t *testing.T) {
 			cfg.Tokenomics.EfficiencyMaxRelaunches != defaultEfficiencyMaxRelaunches {
 			t.Errorf("omitted efficiency numerics must fill, got %+v", cfg.Tokenomics)
 		}
+		if cfg.Tokenomics.SubagentRoute != "default" {
+			t.Errorf("omitted subagent_route must fill to \"default\", got %q", cfg.Tokenomics.SubagentRoute)
+		}
 	})
 
 	t.Run("ExplicitValuesSurvive", func(t *testing.T) {
 		// Every efficiency value below differs from its shipped default, so a fill that ran over a
 		// written value is a failure here rather than a coincidence.
-		dir := writeStartupRoot(t, `{"tokenomics":{"enabled":"on","budget":"on","thrift":"off","dispatch":"off","interview":"on","effort":"on","escalate":"off","efficiency":"off","efficiency_effort_level":"low","efficiency_thinking_share_pct":55,"efficiency_repeat_read_floor":3,"efficiency_max_relaunches":2,"admission_margin_pct":25,"learned_min_runs":7}}`)
+		dir := writeStartupRoot(t, `{"tokenomics":{"enabled":"on","budget":"on","thrift":"off","dispatch":"off","interview":"on","effort":"on","escalate":"off","efficiency":"off","subagent_route":"off","efficiency_effort_level":"low","efficiency_thinking_share_pct":55,"efficiency_repeat_read_floor":3,"efficiency_max_relaunches":2,"admission_margin_pct":25,"learned_min_runs":7}}`)
 
 		cfg, err := LoadStartupConfig(dir)
 		if err != nil {
@@ -958,7 +966,7 @@ func TestStartupTokenomicsDefaults(t *testing.T) {
 		want := TokenomicsConfig{
 			Enabled: "on", Budget: "on", Thrift: "off", Dispatch: "off",
 			Interview: "on", Effort: "on", Escalate: "off",
-			Efficiency: "off", EfficiencyEffortLevel: "low",
+			Efficiency: "off", SubagentRoute: "off", EfficiencyEffortLevel: "low",
 			EfficiencyThinkingSharePct: 55, EfficiencyRepeatReadFloor: 3,
 			EfficiencyMaxRelaunches: 2,
 			AdmissionMarginPct:      25, LearnedMinRuns: 7,
@@ -970,7 +978,7 @@ func TestStartupTokenomicsDefaults(t *testing.T) {
 }
 
 // Every rejection names the DOTTED key, not the bare mechanism name. "tokenomics must be on/off"
-// would send an operator looking at the wrong line of their file — there are seven enums in the
+// would send an operator looking at the wrong line of their file — there are nine enums in the
 // block and four more beside it, and only the path distinguishes them.
 func TestStartupTokenomicsRejectsWrittenValues(t *testing.T) {
 	for _, tc := range []struct {
@@ -989,6 +997,7 @@ func TestStartupTokenomicsRejectsWrittenValues(t *testing.T) {
 		{"admission_margin_pct", `{"tokenomics":{"admission_margin_pct":250}}`, "tokenomics.admission_margin_pct", "250"},
 		{"learned_min_runs", `{"tokenomics":{"learned_min_runs":-3}}`, "tokenomics.learned_min_runs", "-3"},
 		{"efficiency", `{"tokenomics":{"efficiency":"sometimes"}}`, "tokenomics.efficiency", "sometimes"},
+		{"subagent_route", `{"tokenomics":{"subagent_route":"sometimes"}}`, "tokenomics.subagent_route", "sometimes"},
 		// The one efficiency key validated by MEMBERSHIP rather than range. "medium-ish" is not in the
 		// host's effort vocabulary, and the tri-state gate loop the other enums use would have taken
 		// it no more happily — it belongs to neither list.

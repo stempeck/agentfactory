@@ -1110,6 +1110,9 @@ func provisionIdentity(opts RespawnOptions) {
 	if dir == "" {
 		return
 	}
+	if err := templates.EnsureScratchDir(opts.AgentName, dir); err != nil {
+		fmt.Fprintf(os.Stderr, "recovery: %s: scratch dir re-provision failed: %v\n", opts.AgentName, err)
+	}
 	content, err := templates.RenderIdentity(templates.New(), opts.AgentName, opts.AgentEntry, opts.FactoryRoot, dir)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "recovery: %s: identity re-provision failed: %v\n", opts.AgentName, err)
@@ -1488,11 +1491,20 @@ func evaluateAgent(root, agent string, entry config.AgentEntry, reading statusli
 	// K18(b): the progress backstop, for the under-reporting case where occupancy never crosses
 	// the threshold at all. Only meaningful for an agent that holds an open step — the class with
 	// no step is K23's.
+	//
+	// An agent holding on a blocking decision is waiting for the operator, not frozen, so a trip
+	// spares it as the nudge does (K9). The ledger is read only once the window has tripped, and
+	// the window re-arms so it counts from the last spared trip: otherwise the answer itself would
+	// arrive as a recycle trigger.
 	if !d.verdict.fire && hasStep {
 		if backstopFires(&st, reading, agentDir, cfg, now) {
-			d.verdict.fire = true
-			d.verdict.trigger = triggerProgressBackstop
-			d.verdict.reason = "no step progress and no occupancy growth"
+			if decisionHoldingFn(root, agent) {
+				st.LastProgressAt = recoveryStamp(now)
+			} else {
+				d.verdict.fire = true
+				d.verdict.trigger = triggerProgressBackstop
+				d.verdict.reason = "no step progress and no occupancy growth"
+			}
 		}
 	}
 

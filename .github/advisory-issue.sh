@@ -181,17 +181,18 @@ def link: if startswith("GHSA-") then "https://github.com/advisories/\(.)" else 
 def once: reduce .[] as $x ([]; if any(.[]; . == $x) then . else . + [$x] end);
 def versions_ok: split(", ") | all(test("\\A[A-Za-z0-9][A-Za-z0-9._@+=-]{0,99}\\z"));
 def rows: "their rows in `internal/cmd/quickstart_pins_test.go`";
-def where:
+def where($locs):
   if .ecosystem == "PyPI" then "- PyPI: the hash locks `py/requirements.txt` and `py/litellm-requirements.txt`; state the version the pin rule selects as an exact `==` pin in the `py/*.in` input (`make lock` resolves a floor to the newest compatible release), then run `make lock`, which also rewrites `py/lock-wheels.txt`"
   elif .ecosystem == "npm" then "- npm: a `*_VERSION` constant in `quickstart.sh` with its checksum constants and \(rows), or `internal/cmd/integrations/playwright/af/package-lock.json`"
   elif .ecosystem == "Go" then "- Go: `GO_TOOLCHAIN_VERSION`, `GO_SHA256_ARM64` and `GO_SHA256_AMD64` in `quickstart.sh`; the `toolchain` line of `go.mod` and of `web/go.mod`; the four `go-version` lanes of `.github/workflows/test.yml`; and \(rows)"
   elif .ecosystem == "apt" then "- apt: `NODE_APT_VERSION` in `quickstart.sh` (the NodeSource `nodejs` package) and its row in `internal/cmd/quickstart_pins_test.go`"
+  elif any($locs[]; .ecosystem == "PyPI") then "- GitHub: the repository advisories of \(.repo | code), read against the version the PyPI hash lock pins; the PyPI line is where it is pinned"
   else "- GitHub: the release of \(.repo | code), pinned by its `*_VERSION` constant in `quickstart.sh` with its `*_SHA256_*` constants and \(rows)" end;
 def mirrors: "Files outside `quickstart.sh` that restate a pin are listed in `internal/cmd/keeptrue_pin_mirrors_test.go` and `internal/cmd/keeptrue_toolchain_parity_test.go`; `make test` fails until each agrees with the pin.";
-def rule: "The pin rule (ADR-030): a pin holds, with reviewed exceptions whose evidence shows the advisory cannot affect agentfactory, while it meets the security bar; an advisory no exception can cover, or another pin's requirement, moves it to the lowest version that has no known advisory against it and is compatible with every other pin (a standalone tool, which agentfactory installs and runs as a program in its own right rather than resolving it with other pins, moves instead to its newest release with no known advisory), and the exceptions that have stopped applying are removed.";
+def rule: "The pin rule (ADR-030): a pin holds, with reviewed exceptions whose evidence shows the advisory cannot affect agentfactory, while it meets the security bar; an advisory no exception can cover, or another pin's requirement, moves it to the oldest release at or above the current pin that has no known advisory against it and is compatible with every other pin (a standalone tool, which agentfactory installs and runs as a program in its own right rather than resolving it with other pins, moves instead to its newest release with no known advisory, never below the current pin), and the exceptions that have stopped applying are removed.";
 def covered: "Hold the pin only if the evidence shows the advisory cannot affect agentfactory in every way agentfactory installs, configures and runs it; evidence that covers only some of those ways does not excuse it.";
 def move($key; $fixes):
-  "Move the pin \($key | code) to the lowest version that has no known advisory against it and is compatible with every other pin. If \($key | code) is a standalone tool, move it instead to its newest release with no known advisory, on the release line or channel its pin follows. The published fixes are candidates, not the selection: \($fixes | join(", ")). Check each candidate against every known advisory, and move any pin the move requires by the same rule, not to its newest release.";
+  "Move the pin \($key | code) to the oldest release at or above the current pin that has no known advisory against it and is compatible with every other pin. If \($key | code) is a standalone tool, move it instead to its newest release with no known advisory, on the release line or channel its pin follows, never below the current pin. The published fixes are candidates, not the selection: \($fixes | join(", ")). Check each candidate against every known advisory, and move any pin the move requires by the same rule, never below its current pin and not to its newest release.";
 def moved($key): "Then delete the register entries for \($key | code): they excuse nothing once the pin has moved.";
 def otherwise: "Otherwise the pin moves:";
 def terms($key): "for exactly \($key | code), with a reason, evidence citing this issue that shows the advisory cannot affect agentfactory, `reviewed` = today and `recheck_by` at most 30 days later";
@@ -287,14 +288,14 @@ def remedy:
     (if ($g | length) > 1 then "These findings come from one pin, so one pull request moves it.", "" else empty end),
     ($g | to_entries[] | (if .key > 0 then "" else empty end), (.value | finding)), "",
     "## Where it is pinned", "",
-    (if ($locs | length) == 0 then "No audited pin carries this key." else ($locs[] | where), "", mirrors end), "",
+    (if ($locs | length) == 0 then "No audited pin carries this key." else ($locs[] | where($locs)), "", mirrors end), "",
     "## What fixes it", "",
     rule, "",
     (if ($g | length) == 1 then ($g[0] | remedy)
      else "One version must fix every finding above.", ($g[] | "", "For \("\(.class) \(.key)" | code):", remedy) end), "",
     "## Other findings in this run", "",
     (if ($others | length) == 0 then "None."
-     else $others[], "", "Each finding above belongs to another pin and has its own issue. Do not move those pins on purpose; if moving this pin forces one of them to move, keep that move and list it in the pull request. The `advisory-decay` check on your pull request stays red while any of them is open, and the dispatcher does not wait for it." end), "",
+     else $others[], "", "Each finding above belongs to another pin and has its own issue. Do not move those pins on purpose; if moving this pin forces one of them to move, it moves by the same rule and never below its current pin; keep that move and list it in the pull request. The `advisory-decay` check on your pull request stays red while any of them is open, and the dispatcher does not wait for it." end), "",
     "## Definition of done", "",
     "- The audit run on this pull request's branch with `ADVISORY_AUDIT_RECORD` set reports no finding with key "
       + ([$g[] | ("\(.class) \(.key)" | code), (if .class == "expired" and (.excused_fixable | length) > 0 then ("excused-fixable \(.key)" | code) else empty end)] | join(" or "))

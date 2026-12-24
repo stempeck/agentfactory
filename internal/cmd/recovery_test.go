@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/stempeck/agentfactory/internal/config"
+	"github.com/stempeck/agentfactory/internal/issuestore"
 	"github.com/stempeck/agentfactory/internal/session"
 	"github.com/stempeck/agentfactory/internal/statusline"
 )
@@ -841,6 +843,207 @@ func TestRecovery_BackstopDoesNotFireWhenOccupancyGrows(t *testing.T) {
 	}
 	if st.LastProgressAt != recoveryStamp(now) {
 		t.Errorf("last_progress_at = %q, want re-stamped to now", st.LastProgressAt)
+	}
+}
+
+// --- the backstop spares an agent holding on a blocking decision ------------------------------------
+
+// holdingStub replaces decisionHoldingFn for one test and counts the calls it receives, so a test can
+// tell "spared because holding" apart from "never asked".
+type holdingStub struct {
+	holding bool
+	calls   int
+	agents  []string
+	roots   []string
+}
+
+func (h *holdingStub) install(t *testing.T) *holdingStub {
+	t.Helper()
+	orig := decisionHoldingFn
+	decisionHoldingFn = func(root, agent string) bool {
+		h.calls++
+		h.roots = append(h.roots, root)
+		h.agents = append(h.agents, agent)
+		return h.holding
+	}
+	t.Cleanup(func() { decisionHoldingFn = orig })
+	return h
+}
+
+// backstopDueFixture is an agent on step-1 whose marker and occupancy have not moved for one second
+// past progress_backstop_secs, so the backstop trips on the tick at now.
+func backstopDueFixture(t *testing.T, now time.Time) (*recoveryFixture, statusline.ChannelReading) {
+	t.Helper()
+	f := newRecoveryFixture(t, "supervisor")
+	f.stateStep(t, "step-1")
+	writeRuntimeMarker(t, f.agentDir, "step_primed", "step-1:abcd")
+	if err := saveRecoveryState(f.root, f.agent, recoveryState{
+		LastProgressAt:     recoveryStamp(now.Add(-time.Duration(f.cfg.ProgressBackstopSecs+1) * time.Second)),
+		LastProgressMarker: "step-1:abcd",
+		LastProgressPct:    40,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return f, plantSnapshot(t, f.root, f.agent, "sess-a", 40, now.Add(-10*time.Second), now, f.cfg)
+}
+
+func TestRecovery_BackstopSparesAgentHoldingOnBlockingDecision(t *testing.T) {
+	now := time.Date(2026, 8, 5, 12, 0, 0, 0, time.UTC)
+	f, reading := backstopDueFixture(t, now)
+	h := (&holdingStub{holding: true}).install(t)
+
+	d := evaluateAgent(f.root, f.agent, config.AgentEntry{Type: "autonomous"}, reading, f.cfg, now)
+
+	if d.verdict.fire || d.executed {
+		t.Errorf("a progress-backstop trip recycled an agent holding on a blocking decision: fire=%v trigger=%q executed=%v; "+
+			"the nudge already skips a holder (K9), so the backstop must spare it too", d.verdict.fire, d.verdict.trigger, d.executed)
+	}
+	if h.calls != 1 {
+		t.Errorf("decisionHoldingFn consulted %d times on one backstop trip, want exactly 1 (one store read per trip)", h.calls)
+	} else if h.agents[0] != f.agent || h.roots[0] != f.root {
+		t.Errorf("decisionHoldingFn(%q, %q), want (%q, %q)", h.roots[0], h.agents[0], f.root, f.agent)
+	}
+	st := f.state(t)
+	if st.LastProgressAt != recoveryStamp(now) {
+		t.Errorf("last_progress_at after a spared trip = %q, want re-armed to %q: without it the answer itself "+
+			"becomes a recycle trigger on the next tick", st.LastProgressAt, recoveryStamp(now))
+	}
+	if st.LastProgressMarker != "step-1:abcd" || st.LastProgressPct != 40 {
+		t.Errorf("a spared trip reset the progress baseline to marker=%q pct=%v, want step-1:abcd / 40 (only a recycle resets it)",
+			st.LastProgressMarker, st.LastProgressPct)
+	}
+	if st.Attempts != 0 || st.LastRecoveryAt != "" {
+		t.Errorf("a spared trip charged the breaker: attempts=%d last_recovery_at=%q, want 0 and unset", st.Attempts, st.LastRecoveryAt)
+	}
+}
+
+func TestRecovery_BackstopStillFiresForAgentNotHolding(t *testing.T) {
+	now := time.Date(2026, 8, 5, 12, 0, 0, 0, time.UTC)
+	f, reading := backstopDueFixture(t, now)
+	(&holdingStub{holding: false}).install(t)
+
+	d := evaluateAgent(f.root, f.agent, config.AgentEntry{Type: "autonomous"}, reading, f.cfg, now)
+
+	if !d.verdict.fire || d.verdict.trigger != triggerProgressBackstop {
+		t.Errorf("an agent not holding on a decision, frozen past the backstop window: fire=%v trigger=%q, want fire with %q",
+			d.verdict.fire, d.verdict.trigger, triggerProgressBackstop)
+	}
+}
+
+// The ledger is read only once the backstop has tripped, mirroring the nudge (K9): an every-tick read
+// would put one store query per agent on the watchdog's 30-second loop.
+func TestRecovery_BackstopConsultsHoldingOnlyOnTrip(t *testing.T) {
+	now := time.Date(2026, 8, 5, 12, 0, 0, 0, time.UTC)
+	f := newRecoveryFixture(t, "supervisor")
+	f.stateStep(t, "step-1")
+	writeRuntimeMarker(t, f.agentDir, "step_primed", "step-1:abcd")
+	if err := saveRecoveryState(f.root, f.agent, recoveryState{
+		LastProgressAt:     recoveryStamp(now.Add(-time.Minute)),
+		LastProgressMarker: "step-1:abcd",
+		LastProgressPct:    40,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reading := plantSnapshot(t, f.root, f.agent, "sess-a", 40, now.Add(-10*time.Second), now, f.cfg)
+	h := (&holdingStub{holding: true}).install(t)
+
+	d := evaluateAgent(f.root, f.agent, config.AgentEntry{Type: "autonomous"}, reading, f.cfg, now)
+
+	if d.verdict.fire {
+		t.Fatalf("the fixture fired (%q); it must sit inside the backstop window", d.verdict.trigger)
+	}
+	if h.calls != 0 {
+		t.Errorf("decisionHoldingFn consulted %d times on a tick where the backstop did not trip, want 0", h.calls)
+	}
+}
+
+// Holding spares only the progress backstop. Reusing the K17 intervention latch would also silence the
+// context trigger, and an agent that fills its context while it waits still needs the recycle.
+func TestRecovery_HoldingDoesNotSuppressContextTrigger(t *testing.T) {
+	base := time.Date(2026, 8, 5, 12, 0, 0, 0, time.UTC)
+	f := newRecoveryFixture(t, "supervisor")
+	f.stateStep(t, "step-1")
+	writeRuntimeMarker(t, f.agentDir, "step_primed", "step-1:abcd")
+	if err := saveRecoveryState(f.root, f.agent, recoveryState{
+		LastProgressAt:     recoveryStamp(base.Add(-time.Minute)),
+		LastProgressMarker: "step-1:abcd",
+		LastProgressPct:    92,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	(&holdingStub{holding: true}).install(t)
+
+	var d recoveryDecision
+	for i := 0; i < f.cfg.ConfirmTicks; i++ {
+		now := base.Add(time.Duration(i) * time.Minute)
+		reading := plantSnapshot(t, f.root, f.agent, "sess-a", 92, now.Add(-5*time.Second), now, f.cfg)
+		d = evaluateAgent(f.root, f.agent, config.AgentEntry{Type: "autonomous"}, reading, f.cfg, now)
+	}
+	if !d.verdict.fire || d.verdict.trigger != triggerContextExhaustion {
+		t.Errorf("a holding agent at 92%% for %d ticks: fire=%v trigger=%q, want fire with %q — holding spares the "+
+			"progress backstop only", f.cfg.ConfirmTicks, d.verdict.fire, d.verdict.trigger, triggerContextExhaustion)
+	}
+}
+
+// With the window re-armed at the spared trip, the two hours count from the last spared trip, not from
+// the last progress before it.
+func TestRecovery_BackstopWindowRestartsAfterHoldEnds(t *testing.T) {
+	now := time.Date(2026, 8, 5, 12, 0, 0, 0, time.UTC)
+	f, reading := backstopDueFixture(t, now)
+	h := (&holdingStub{holding: true}).install(t)
+	tick := func(at time.Time) recoveryDecision {
+		r := plantSnapshot(t, f.root, f.agent, "sess-a", 40, at.Add(-10*time.Second), at, f.cfg)
+		return evaluateAgent(f.root, f.agent, config.AgentEntry{Type: "autonomous"}, r, f.cfg, at)
+	}
+
+	if d := evaluateAgent(f.root, f.agent, config.AgentEntry{Type: "autonomous"}, reading, f.cfg, now); d.verdict.fire {
+		t.Fatalf("tick 1 (holding, backstop due): fire=true trigger=%q, want spared", d.verdict.trigger)
+	}
+
+	h.holding = false
+	if d := tick(now.Add(time.Minute)); d.verdict.fire {
+		t.Errorf("tick 2, one minute after the hold ended: fire=true trigger=%q, want no fire — the window restarted at the spared trip",
+			d.verdict.trigger)
+	}
+	window := time.Duration(f.cfg.ProgressBackstopSecs) * time.Second
+	if d := tick(now.Add(window)); !d.verdict.fire || d.verdict.trigger != triggerProgressBackstop {
+		t.Errorf("one full window after the spared trip with no progress: fire=%v trigger=%q, want fire with %q",
+			d.verdict.fire, d.verdict.trigger, triggerProgressBackstop)
+	}
+}
+
+// decisionAgentHolding answers false on any store error, so an outage leaves the frozen-host backstop
+// in force instead of disarming it for as long as the store is down.
+func TestRecovery_BackstopHoldingStoreErrorFailsOpen(t *testing.T) {
+	now := time.Date(2026, 8, 5, 12, 0, 0, 0, time.UTC)
+	f, reading := backstopDueFixture(t, now)
+
+	inHolding, consulted, opens := false, 0, 0
+	origHolding, origOpen := decisionHoldingFn, newIssueStoreAt
+	decisionHoldingFn = func(root, agent string) bool {
+		consulted++
+		inHolding = true
+		defer func() { inHolding = false }()
+		return origHolding(root, agent)
+	}
+	newIssueStoreAt = func(r, a string) (issuestore.Store, error) {
+		if inHolding {
+			opens++
+			return nil, errors.New("store down")
+		}
+		return origOpen(r, a)
+	}
+	t.Cleanup(func() { decisionHoldingFn, newIssueStoreAt = origHolding, origOpen })
+
+	d := evaluateAgent(f.root, f.agent, config.AgentEntry{Type: "autonomous"}, reading, f.cfg, now)
+
+	if consulted == 0 || opens == 0 {
+		t.Errorf("the backstop trip consulted the holding predicate %d times and opened the store %d times inside it; "+
+			"the fail-open path was not exercised", consulted, opens)
+	}
+	if !d.verdict.fire || d.verdict.trigger != triggerProgressBackstop {
+		t.Errorf("with the ledger unreadable: fire=%v trigger=%q, want fire with %q (fail open)",
+			d.verdict.fire, d.verdict.trigger, triggerProgressBackstop)
 	}
 }
 

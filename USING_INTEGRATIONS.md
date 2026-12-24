@@ -117,7 +117,7 @@ EXAMPLE_TOKEN = "file:.agentfactory/secrets/example.token"
 | `[check]` | A health probe. A timeout counts as a failure. Output is recorded with secrets masked. |
 | `[service] probe` | `tmux-session` means the session exists. `http-healthz` means `healthz_url` (loopback only, redirects not followed) answers 200 within 2 s. A service is started when absent and never killed, and its relaunches back off. |
 | `[claude] hook_fail_mode` | Exported to the session as `AF_INTEGRATION_HOOK_FAIL_MODES` (`name=mode`, comma-joined), for the integration's hooks to honour. |
-| `[env]` | Keys exported at launch. A `file:` value is read from under `.agentfactory/secrets/` or the integration's own directories. Literal credentials, toolchain keys (`PATH` and the like) and the `ANTHROPIC_*` redirect family are refused. Each key has one owner. |
+| `[env]` | Keys exported at launch. A `file:` value is read from under `.agentfactory/secrets/` or the integration's own directories. Literal credentials, toolchain keys (`PATH` and the like) and the model-redirect family a `models.json` profile owns — the `ANTHROPIC_*` keys, `CLAUDE_CODE_SUBAGENT_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL_FORCE`, `CLAUDE_CODE_COORDINATOR_FORCE_WORKER_INHERIT_MODEL`, `CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL` and `CLAUDE_CODE_NO_MODEL_FALLBACK` — are refused. Each key has one owner. |
 
 Install also refuses a `[claude]` dir whose `settings.json` sets `agent`, a `plugin.json` with
 `defaultEnabled: false` or a `userConfig` option without a default, a `bin/` name that would shadow

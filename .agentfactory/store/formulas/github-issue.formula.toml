@@ -958,8 +958,8 @@ needs = ["cleanup-workspace"]
 description = """
 Verify work is complete and ready for submission.
 
-**Note:** Do NOT close the issue that assigned this work. The Supervisor closes it
-after review.
+**Note:** Do NOT close the issue that assigned this work; closing it is left to the
+operator after review.
 
 **1. Verify the assignment shows your work:**
 ```bash
@@ -1005,9 +1005,8 @@ This closes the current formula step. When all steps are complete, it:
 - Cleans up the checkpoint and runtime artifacts
 
 **Ephemeral Agent Model:**
-Once you signal completion, you're done. The Supervisor will:
-1. Review the issue (and any PR, if one was created)
-2. Close your assignment after review
+Once you signal completion, you're done. The operator reviews the issue (and any PR, if one was
+created) and closes your assignment.
 
 **3. You're done:**
 Your work is submitted — the issue is written to GitHub.

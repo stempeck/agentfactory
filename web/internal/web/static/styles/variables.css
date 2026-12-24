@@ -116,3 +116,17 @@
   --tel-line-bg:var(--panel-2);
   --tel-head:var(--muted);
 }
+
+/* ============================================================================
+   Decisions page · "Halt Meters" token aliases (design-plan.md § Direction D)
+   Aliases of the Neon Bazaar accents above, the same way --rarity-* and --tel-*
+   are. The meter colour says why a decision waits; nothing here is a new hue.
+   ========================================================================== */
+.app{
+  --meter-halt:var(--signage-amber);
+  --meter-scan:var(--neon-cyan);
+  --meter-rephrase:var(--neon-violet);
+  --meter-track:var(--line);
+  --sign:var(--panel);
+  --fail:var(--danger);
+}

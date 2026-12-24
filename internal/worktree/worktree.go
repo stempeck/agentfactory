@@ -591,6 +591,10 @@ func SetupAgent(factoryRoot, worktreePath, agentName string, isOwner bool) (stri
 		return "", fmt.Errorf("creating .runtime dir: %w", err)
 	}
 
+	if err := templates.EnsureScratchDir(agentName, agentDir); err != nil {
+		return "", err
+	}
+
 	// Write worktree_id file
 	wtID := filepath.Base(worktreePath)
 	if err := os.WriteFile(filepath.Join(runtimeDir, "worktree_id"), []byte(wtID+"\n"), 0o644); err != nil {
@@ -1170,27 +1174,25 @@ func relocationAwarePath(factoryRoot, wtPath string) string {
 	return rel
 }
 
-// reconstructAgents rebuilds Meta.Agents for a self-healed worktree: the owner
-// plus every agent whose per-agent dir under {wtPath}/.agentfactory/agents/
-// carries a .runtime/worktree_id equal to this worktree's id. The worktree_id
-// filter is the disambiguator (issue #392 A2): it restores branch-less,
-// pointer-less co-tenants (SetupAgent writes a dir for owner and co-tenant
-// alike, :420/:432) while excluding lingering deregistered dirs — RemoveAgent
-// edits meta.Agents but never deletes the dir (:632-651), so a deregistered
-// tenant's dir lingers with a stale/absent worktree_id. Never narrows to [self].
-func reconstructAgents(factoryRoot, wtPath, wtID, owner string) []string {
-	agents := []string{owner}
-	seen := map[string]bool{owner: true}
+// ScanTenants returns the names of the agent dirs under {wtPath}/.agentfactory/agents/
+// whose .runtime/worktree_id equals wtID, in os.ReadDir order. The worktree_id filter
+// is the disambiguator (issue #392 A2): it finds branch-less, pointer-less co-tenants
+// (SetupAgent writes a dir for owner and co-tenant alike, :420/:432) while excluding
+// lingering deregistered dirs — RemoveAgent edits meta.Agents but never deletes the
+// dir (:632-651), so a deregistered tenant's dir lingers with a stale/absent
+// worktree_id. A missing agents dir is nil, nil.
+func ScanTenants(wtPath, wtID string) ([]string, error) {
 	agentsDir := filepath.Join(wtPath, ".agentfactory", "agents")
 	entries, err := os.ReadDir(agentsDir)
 	if err != nil {
-		if !os.IsNotExist(err) {
-			fmt.Fprintf(stderrWriter, "warning: FindByGitRegistry: reading agent dirs in %s: %v (Meta.Agents may be incomplete)\n", agentsDir, err)
+		if os.IsNotExist(err) {
+			return nil, nil
 		}
-		return agents
+		return nil, err
 	}
+	var tenants []string
 	for _, e := range entries {
-		if !e.IsDir() || seen[e.Name()] {
+		if !e.IsDir() {
 			continue
 		}
 		idData, err := os.ReadFile(filepath.Join(agentsDir, e.Name(), ".runtime", "worktree_id"))
@@ -1200,8 +1202,24 @@ func reconstructAgents(factoryRoot, wtPath, wtID, owner string) []string {
 		if strings.TrimSpace(string(idData)) != wtID {
 			continue // stale/mismatched → lingering deregistered dir (A2)
 		}
-		agents = append(agents, e.Name())
-		seen[e.Name()] = true
+		tenants = append(tenants, e.Name())
+	}
+	return tenants, nil
+}
+
+// reconstructAgents rebuilds Meta.Agents for a self-healed worktree: the owner
+// plus every current tenant ScanTenants finds. Never narrows to [self].
+func reconstructAgents(factoryRoot, wtPath, wtID, owner string) []string {
+	agents := []string{owner}
+	tenants, err := ScanTenants(wtPath, wtID)
+	if err != nil {
+		fmt.Fprintf(stderrWriter, "warning: FindByGitRegistry: reading agent dirs in %s: %v (Meta.Agents may be incomplete)\n", filepath.Join(wtPath, ".agentfactory", "agents"), err)
+		return agents
+	}
+	for _, name := range tenants {
+		if name != owner {
+			agents = append(agents, name)
+		}
 	}
 	return agents
 }

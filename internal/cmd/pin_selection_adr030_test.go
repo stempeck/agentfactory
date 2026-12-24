@@ -13,7 +13,7 @@ import (
 // adr030Selected are the pins whose version ADR-030's rule selected and the resolver would not reach on
 // its own: seeded `make lock` resolves an unpinned or floored package to its newest compatible release.
 // It is a lower bound; adr030Names adds every lock-input line whose comment cites ADR-030.
-var adr030Selected = []string{"litellm", "idna", "httpx2", "httpcore2", "simpleeval", "mcp", "semver", "sqlalchemy", "mako", "protobuf", "filelock"}
+var adr030Selected = []string{"litellm", "idna", "httpx2", "httpcore2", "simpleeval", "mcp", "semver", "sqlalchemy", "mako", "protobuf", "filelock", "a2a-sdk"}
 
 var lockInputs = []string{"py/requirements.in", "py/litellm-requirements.in"}
 

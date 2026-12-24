@@ -83,6 +83,7 @@ type cmdTmux interface {
 	SetEnvironment(session, key, value string) error
 	GetEnvironment(session, key string) (string, error)
 	CurrentSessionName() (string, error)
+	AttachedClients(session string) (int, error)
 }
 
 // Compile-time check: the real *tmux.Tmux must satisfy cmdTmux (R-4 discipline).
@@ -352,12 +353,13 @@ func captureCheckpointWithFormula(ctx context.Context, cwd, notes string, mutate
 // installMemStore opt-in (sling_test.go) still works and is now redundant.
 var newIssueStore = func(wd, actor string) (issuestore.Store, error) {
 	if storeGuardActive {
-		return memstore.NewWithActor(actor), nil
+		return decisionRecordGuard{memstore.NewWithActor(actor)}, nil
 	}
 	root, err := resolveInvokerRoot(wd)
 	if err != nil {
 		return nil, err
 	}
+	// Not wrapped here: newIssueStoreAt already guards it, and production gets exactly one layer.
 	return newIssueStoreAt(root, actor)
 }
 
@@ -371,9 +373,24 @@ var newIssueStore = func(wd, actor string) (issuestore.Store, error) {
 // production path (storeGuardActive=false) without contacting Python.
 var newIssueStoreAt = func(root, actor string) (issuestore.Store, error) {
 	if storeGuardActive {
-		return memstore.NewWithActor(actor), nil
+		return decisionRecordGuard{memstore.NewWithActor(actor)}, nil
 	}
-	return mcpstore.New(root, actor)
+	s, err := openMCPStore(root, actor)
+	if err != nil {
+		return nil, err
+	}
+	return decisionRecordGuard{s}, nil
+}
+
+// openMCPStore returns issuestore.Store rather than *mcpstore.MCPStore so a test can
+// substitute a memstore; on error it returns a nil interface, because a typed nil pointer
+// inside an interface is non-nil.
+var openMCPStore = func(root, actor string) (issuestore.Store, error) {
+	s, err := mcpstore.New(root, actor)
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
 }
 
 func getWd() (string, error) {

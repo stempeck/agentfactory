@@ -372,6 +372,9 @@ type tokenomicsStatusDoc struct {
 			Name string `json:"name"`
 			On   bool   `json:"on"`
 		} `json:"mechanisms"`
+		SubagentRoute struct {
+			On bool `json:"on"`
+		} `json:"subagent_route"`
 		AdmissionMarginPct int    `json:"admission_margin_pct"`
 		LearnedMinRuns     int    `json:"learned_min_runs"`
 		UnavailableBecause string `json:"unavailable_because"`
@@ -389,9 +392,57 @@ type tokenomicsStatusDoc struct {
 		Events             []string `json:"events"`
 		UnavailableBecause string   `json:"unavailable_because"`
 	} `json:"recent_interventions"`
-	Provenance []string `json:"provenance"`
-	Contract   string   `json:"contract"`
-	Error      string   `json:"error"`
+	Launches struct {
+		Since              string            `json:"since"`
+		SinceActor         string            `json:"since_actor"`
+		UnavailableBecause string            `json:"unavailable_because"`
+		Events             []json.RawMessage `json:"events"`
+		Withheld           map[string]int    `json:"withheld"`
+	} `json:"launches"`
+	RouteEligibleSteps []struct {
+		Agent   string `json:"agent"`
+		Formula string `json:"formula"`
+		Step    string `json:"step"`
+	} `json:"route_eligible_steps"`
+	RouteEligibleStepsUnavailableBecause string `json:"route_eligible_steps_unavailable_because"`
+	RouteProfiles                        []struct {
+		Profile    string `json:"profile"`
+		ClassModel string `json:"class_model"`
+		CheckedAt  string `json:"checked_at"`
+		State      string `json:"state"`
+		Remedy     string `json:"remedy"`
+	} `json:"route_profiles"`
+	RouteProfilesUnavailableBecause string   `json:"route_profiles_unavailable_because"`
+	Provenance                      []string `json:"provenance"`
+	Contract                        string   `json:"contract"`
+	Error                           string   `json:"error"`
+}
+
+// srsRouteKeys are the top-level keys #843 phase 1 adds to the status payload.
+var srsRouteKeys = []string{"route_eligible_steps", "route_eligible_steps_unavailable_because", "launches",
+	"route_profiles", "route_profiles_unavailable_because"}
+
+// srsAssertRouteBlocksFilled checks that the launch ledger and the profile block are present and
+// filled on whichever exit path produced doc: a null list is a different shape from an empty one.
+func srsAssertRouteBlocksFilled(t *testing.T, doc tokenomicsStatusDoc, raw map[string]json.RawMessage) {
+	t.Helper()
+	for _, key := range []string{"route_eligible_steps", "route_profiles"} {
+		if v, ok := raw[key]; !ok || string(v) == "null" {
+			t.Errorf("%s = %s (present=%t), want a list", key, v, ok)
+		}
+	}
+	if doc.RouteProfiles == nil {
+		t.Error("route_profiles decoded to nil, want an empty list")
+	}
+	if doc.Launches.Events == nil {
+		t.Error("launches.events decoded to nil, want an empty list")
+	}
+	for _, reason := range []string{routeWithheldForceEnv,
+		routeWithheldCoverageUnserved, routeWithheldCoverageUnknown, routeWithheldNotExamined} {
+		if _, ok := doc.Launches.Withheld[reason]; !ok {
+			t.Errorf("launches.withheld has no %q field; the tally's four fields are always present", reason)
+		}
+	}
 }
 
 // statusJSON runs `af tokenomics status --json`, asserts the always-exit-0 contract, and returns
@@ -448,10 +499,10 @@ func TestTokenomicsStatusJSON(t *testing.T) {
 	})
 
 	t.Run("every documented key is present in every state", func(t *testing.T) {
-		for _, k := range []string{
+		for _, k := range append([]string{
 			"v", "state", "enabled", "policy", "window",
 			"inert_because", "learned_coverage", "recent_interventions", "provenance", "contract",
-		} {
+		}, srsRouteKeys...) {
 			if _, ok := raw[k]; !ok {
 				t.Errorf("payload has no %q key", k)
 			}
@@ -482,6 +533,7 @@ func TestTokenomicsStatusJSON(t *testing.T) {
 		if doc.Provenance == nil {
 			t.Error("provenance decoded to nil with no audit log, want an empty list")
 		}
+		srsAssertRouteBlocksFilled(t, doc, raw)
 	})
 
 	t.Run("a lit chain reports no inert reasons", func(t *testing.T) {
@@ -776,7 +828,8 @@ func TestTokenomicsStatusHumanPathUnchanged(t *testing.T) {
 // a factory in which nothing can ever fire, which is precisely the "prints zeros for a chain that
 // is simply dark" failure the surface exists to prevent — one config layer further down.
 func TestTokenomicsStatusReportsAConfigDarkChain(t *testing.T) {
-	allOff := `"budget":"off","thrift":"off","dispatch":"off","interview":"off","effort":"off","escalate":"off"`
+	allOff := `"budget":"off","thrift":"off","dispatch":"off","interview":"off","effort":"off","escalate":"off","subagent_route":"off"`
+	sixOff := `"budget":"off","thrift":"off","dispatch":"off","interview":"off","effort":"off","escalate":"off"`
 
 	for _, tc := range []struct {
 		name          string
@@ -784,6 +837,7 @@ func TestTokenomicsStatusReportsAConfigDarkChain(t *testing.T) {
 		wantMentioned []string
 		wantAbsent    []string
 		wantLive      bool
+		optIn         bool
 	}{
 		{
 			name:     "a lit chain with a live config really is live",
@@ -813,12 +867,30 @@ func TestTokenomicsStatusReportsAConfigDarkChain(t *testing.T) {
 			wantMentioned: []string{"every mechanism", "nothing underneath"},
 			wantAbsent:    []string{"enabled=off"},
 		},
+		{
+			// R-3: the route switch resolves on when its key is absent, and with an opted-in step it
+			// is something underneath the umbrella that can fire.
+			name:     "six mechanisms off with the route on and an opted-in step is live",
+			block:    `{"enabled":"on",` + sixOff + `}`,
+			wantLive: true,
+			optIn:    true,
+		},
+		{
+			// R-3: the same switch with no step opted in can fire on nothing, so the reason stands.
+			name:          "six mechanisms off with the route on and no opted-in step is dark",
+			block:         `{"enabled":"on",` + sixOff + `}`,
+			wantMentioned: []string{"every mechanism", "nothing underneath"},
+			wantAbsent:    []string{"enabled=off"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := setupTokenomicsFactory(t)
 			lightTheChain(t, root)
 			writeStartupTokenomics(t, root, tc.block)
 			asOperator(t)
+			if tc.optIn {
+				srsOptIn(t, root, "manager")
+			}
 
 			human, err := runTokenomicsArgs(t, "status")
 			if err != nil {
@@ -947,12 +1019,13 @@ func TestTokenomicsStatusUnreadableConfig(t *testing.T) {
 			}
 		}
 		// The shape must not vary with the state: every key a healthy payload has is still here.
-		for _, k := range []string{"v", "state", "enabled", "policy", "window", "inert_because",
-			"learned_coverage", "recent_interventions", "provenance", "contract"} {
+		for _, k := range append([]string{"v", "state", "enabled", "policy", "window", "inert_because",
+			"learned_coverage", "recent_interventions", "provenance", "contract"}, srsRouteKeys...) {
 			if _, ok := raw[k]; !ok {
 				t.Errorf("the degraded payload dropped the %q key", k)
 			}
 		}
+		srsAssertRouteBlocksFilled(t, doc, raw)
 	})
 }
 

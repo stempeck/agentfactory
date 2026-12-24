@@ -460,6 +460,9 @@ func runConfigModelsSet(cmd *cobra.Command, _ []string) error {
 	if err := rejectUnusableProfileNames(&cfg); err != nil {
 		return err
 	}
+	if err := rejectUnknownHaikuSubagentAgents(root, &cfg); err != nil {
+		return err
+	}
 
 	// Read for the attestation sweep below. It has to happen before the write, because after it
 	// there is nothing left to compare against.
@@ -652,6 +655,24 @@ func checkContentPrecondition(cmd *cobra.Command, path string) error {
 		// actually there cannot tell a stale read from a mistyped flag.
 		return fmt.Errorf("%w: --%s is %s but %s is currently %s — it changed since you read it; re-read the file, re-apply your edit, and retry",
 			config.ErrInvalidType, ifContentHashFlag, want, filepath.Base(path), got)
+	}
+	return nil
+}
+
+// rejectUnknownHaikuSubagentAgents refuses an opt-in naming an agent agents.json does not define: the
+// route keys on the launching agent's name, so a misspelled one would never route and say nothing.
+func rejectUnknownHaikuSubagentAgents(root string, cfg *config.ModelsConfig) error {
+	if len(cfg.HaikuSubagentSteps) == 0 {
+		return nil
+	}
+	agents, err := loadAgentsForCrossCheck(root)
+	if err != nil {
+		return err
+	}
+	for _, name := range sortedMapKeys(cfg.HaikuSubagentSteps) {
+		if _, ok := agents.Agents[name]; !ok {
+			return fmt.Errorf("%w: haiku_subagent_steps names agent %q, which agents.json does not define", config.ErrInvalidType, name)
+		}
 	}
 	return nil
 }

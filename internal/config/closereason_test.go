@@ -43,3 +43,24 @@ func TestResetCloseReasons_NeverEqualCompletion(t *testing.T) {
 		t.Errorf("CloseReasonResetDown = %q, want %q", CloseReasonResetDown, "reset by af down --reset")
 	}
 }
+
+// TestCloseReasonDecisionArchived_Distinct pins the reason af decision sweep
+// closes archived decision records with. It must never collide with the
+// completion reason or a reset reason, or an archive could read as one of them.
+func TestCloseReasonDecisionArchived_Distinct(t *testing.T) {
+	if CloseReasonDecisionArchived != "decision-archived" {
+		t.Errorf("CloseReasonDecisionArchived = %q, want %q", CloseReasonDecisionArchived, "decision-archived")
+	}
+	others := map[string]string{
+		"empty":                        "",
+		"CloseReasonFormulaComplete":   CloseReasonFormulaComplete,
+		"CloseReasonResetSling":        CloseReasonResetSling,
+		"CloseReasonResetFormulaSling": CloseReasonResetFormulaSling,
+		"CloseReasonResetDown":         CloseReasonResetDown,
+	}
+	for name, other := range others {
+		if CloseReasonDecisionArchived == other {
+			t.Errorf("CloseReasonDecisionArchived == %s (%q)", name, other)
+		}
+	}
+}

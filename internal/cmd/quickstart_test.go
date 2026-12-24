@@ -312,10 +312,14 @@ func TestQuickstartTelemetryProvisioning(t *testing.T) {
 	})
 
 	// O-3 — the seeded telemetry.json / secret are NOT tracked artifacts (design default: ignored).
+	// Ask git, not the filesystem: a checkout that ran quickstart's telemetry setup legitimately holds both files.
 	t.Run("seeded_config_not_committed", func(t *testing.T) {
 		for _, p := range []string{".agentfactory/telemetry.json", ".agentfactory/secrets/telemetry.auth"} {
-			if _, err := os.Stat(filepath.Join(root, p)); err == nil {
-				t.Errorf("%s must not be a committed artifact (O-3: telemetry.json/secrets stay machine-local, deliberately ignored)", p)
+			if exec.Command("git", "-C", root, "ls-files", "--error-unmatch", p).Run() == nil {
+				t.Errorf("%s is committed (O-3: telemetry.json/secrets stay machine-local, deliberately ignored)", p)
+			}
+			if exec.Command("git", "-C", root, "check-ignore", "-q", p).Run() != nil {
+				t.Errorf("%s is not ignored (O-3: .gitignore must keep telemetry.json/secrets machine-local)", p)
 			}
 		}
 	})

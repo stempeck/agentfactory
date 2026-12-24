@@ -94,9 +94,12 @@ ranking and the attacks ARE the decisions, and they happen before the work step 
 
     : > lineage-decisions.md
 
-`af memory status` DUE column: active notes with no expiry, older than 30 days
-(memory_nag.go memoryNagDue). That is the vault's own list of notes owing an
-answer, so start the factory-wide ranking there.
+`af memory status` DUE column: active notes with no expiry, older than 30 days.
+That is the vault's own list of notes owing an answer, so start the factory-wide
+ranking there. It prints counts, not ids, and `af memory list --json` has no expires
+or standing, so take the ids from each note's frontmatter: status active, expires
+empty, standing not true, now minus created over 30×24h as a duration (whole days
+drop a day's notes). Trust the list only when its total equals the column's sum.
 
 Write down, for each, three things:
 - the claim it makes
@@ -129,14 +132,20 @@ not against your checkout.
 
 Attempt to break it, not to confirm it. Re-run the command. Re-read the file at
 the cited line. Resolve the issue link. Check whether the file still exists.
-Looking for confirmation will find it every time and is worth nothing.
+Looking for confirmation will find it every time and is worth nothing. A claim about
+what a command reads, writes or does breaks only by running THAT command and watching
+it (trace the files it opens, or plant a broken copy where it might read); its source
+and a sibling command's output are confirmation.
 
 A verdict in your own earlier dispatch record or handoff is inherited too. Re-derive
 it before sending it again: a copied-forward verdict can tell an owner to expire a
 note that still holds.
 
 For each:
-- **Held under attack** → `af memory graduate <id> --to <where it now belongs>`
+- **Held under attack** → `af memory graduate <id> --to <where it now belongs>`. Search
+  the PR host's issues and the other vaults for the claim first: an earlier handoff may
+  have become an issue. No durable home → keep your own note active as its carrier and
+  report the defect in the handoff; leave another agent's alone, no mail.
 - **Evidence no longer resolves, note is YOURS** → `af memory expire <id>`, and name it
 - **Evidence no longer resolves, note is ANOTHER AGENT'S** → you have no standing to
   expire it. `af memory expire` takes no `--agent` and that is deliberate. But the
@@ -146,9 +155,8 @@ For each:
   af mail send <owning-agent> -s "stale notes: <n> of yours" --report-delivery -m "<body>"
   ```
 
-  Mail is re-injected in full on every prompt until acknowledged, so it taxes every
-  turn of that agent's next session. Send ONE mail per owning agent covering all of
-  its stale notes, because N mails tax it N times over. Keep each note to about 3 lines. For
+  Mail is re-injected on every prompt until acknowledged, so send ONE mail per owning
+  agent covering all of its stale notes, about 3 lines each. For
   each it must contain, and contain nothing else: the note id, its claim in one line,
   the exact check you ran, what it returned instead, and `af memory expire <id>` as
   the action. End with one explicit `af mail delete <id>` once done.
@@ -161,10 +169,8 @@ For each:
   mail included, so a stopped owner usually loses it unread. Judge whether an owner
   acted by its note's status in the vault, never by the mail.
 
-  State plainly that the agent should re-check before expiring. You may have tested
-  from the wrong worktree or branch, and it holds local context you do not. You are
-  handing over evidence, not a verdict — it is better placed than you to catch your
-  false positives.
+  State plainly that the agent should re-check before expiring: you may have tested
+  from the wrong worktree or branch, and you are handing over evidence, not a verdict.
 
   Then record the dispatch in your OWN vault, one entry per mail, so a later run can
   tell a first request from a fourth:

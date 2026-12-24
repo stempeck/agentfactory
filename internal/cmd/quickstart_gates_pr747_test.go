@@ -364,8 +364,7 @@ for a in "$@"; do
 	/*) echo "MUTATION ` + name + ` $*" >>"$CV_LOG"; exit 1 ;;
 	esac
 done
-exec '` + real + `' "$@"
-`
+` + execRealTool(real)
 }
 
 const qgSudoStub = `echo "sudo $*" >>"$CV_LOG"
@@ -495,7 +494,8 @@ func newQgGh(t *testing.T) *qgGh {
 		localGh: filepath.Join(s.home, ".local/bin/gh"),
 	}
 	g.harness = convergeHarness(t, s.src, "log_info", "log_success", "log_warn", "log_error", "log_step",
-		"command_exists", "_arch", "_record_row", "_quarantine_stale", "_converge", "_apt_get", "install_gh") +
+		"command_exists", "_arch", "_record_row", "_quarantine_stale", "_converge", "_apt_get", "install_gh",
+		"_pin_gh_expiring_credentials") +
 		qgRetireUnderSandbox(readQuickstart(t))
 	if err := os.MkdirAll(g.linkDir, 0o755); err != nil {
 		t.Fatal(err)
