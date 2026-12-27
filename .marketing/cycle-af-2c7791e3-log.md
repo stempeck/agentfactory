@@ -345,3 +345,13 @@ GATE-3 VERDICT: PASS
 - **Revision 3** of `cycle-af-2c7791e3-medium.md`: placeholder → figure 3, one caption sentence, header
   provenance, changes 8–10 enumerated, the af-ec2b8066 answer recorded verbatim in the form's review line.
   Paste vehicle re-rendered (26 blocks, 3 images, all load at 2800×2000, no literal markdown).
+- **2026-12-27T17:05:27Z — GATE 4 RESOLVED: READY.** The supervisor tracked revision 3's blank form as DOC decision
+  `af-73ff67de` (raised 16:50:12Z); the operator answered **READY** "Publish revision 3 as written" on the
+  Decisions page (via web), delivered by mail af-3346265b. Note, verbatim: "Published:
+  https://medium.com/@glennstempeck/a-factory-of-agents-need-you-to-decide-things-all-the-time-d4ebac7a9fee
+  We will not post LinkedIn this round, only Medium (as published). Proceed with release." Verified in
+  `af decision list --json` (answer.choice READY, by operator, not from mail alone). Form set to
+  `Decision: READY` with the note recorded. The operator already published; the live URL's slug suggests a
+  title change, which Phase 6 verifies against the approved copy. LinkedIn SKIP stands. Release: v0.8.0 when
+  #159 merges (af-dbd3b326). #161 was not addressed in the answer; it stays open and is noted at deliver.
+  Notify issue #160 closed.

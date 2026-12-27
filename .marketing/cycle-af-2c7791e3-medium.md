@@ -153,7 +153,7 @@ Learn it, Live it, Share it!
      Removed clause (#1): " - packages my agents run on while they hold my credentials" -->
 
 ## Operator Decision
-- Decision: ______
+- Decision: READY
   (READY to approve for publishing; EDITED — I changed the text, re-check mechanics only;
    SKIP to drop this piece this cycle.)
 - Review so far: EDITED-direction via three inline comments on PR #159 (ids 5067123914, 5067127626,
@@ -162,4 +162,8 @@ Learn it, Live it, Share it!
 - Revision 2 answer: EDITED-direction on the Decisions page (af-ec2b8066, via web, 2026-12-27T16:32:17Z):
   "I made a decision so that you can now capture the decision screenshot to include in the article. Include
   the screen as intended, and then we'll do one more cycle of feedback after I can review." Reconciled above
-  as revision 3. Your READY / EDITED / SKIP on revision 3 is still open.
+  as revision 3.
+- Revision 3 answer: READY on the Decisions page (af-73ff67de, via web, 2026-12-27T17:05:27Z; delivered by
+  mail af-3346265b), "Publish revision 3 as written", with the note verbatim: "Published:
+  https://medium.com/@glennstempeck/a-factory-of-agents-need-you-to-decide-things-all-the-time-d4ebac7a9fee
+  We will not post LinkedIn this round, only Medium (as published). Proceed with release."
