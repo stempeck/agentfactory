@@ -45,17 +45,21 @@ recreated rather than reported as "already running" (`internal/session/session.g
 
 ## Identity injection: `af prime`
 
-Agents do not carry their instructions in a long-lived prompt. On every session start, a
-Claude Code `SessionStart` hook runs:
+Agents do not carry their instructions in a long-lived prompt. The agent's identity is its
+`CLAUDE.md`, which Claude Code loads at every session start. On top of it, the `SessionStart`
+hook runs three separate entries:
 
 ```
-af prime --hook && af mail check --inject
+af prime --hook
+af mail check --inject
+af memory check --inject
 ```
 
-`af prime` outputs the agent's role template, session metadata, and — when a formula is
-hooked — the current step's directives. This is the mechanism that makes agents recoverable:
-identity and workflow state live on disk and in the issue store, not in the model's context
-window. See [the recovery model](recovery-model.md) for what happens on context compression.
+`af prime --hook` outputs session metadata and, when a formula is hooked, the current step's
+directives; `af mail check --inject` delivers mail this session has not seen; and
+`af memory check --inject` adds the agent's top notes from its learnings vault. This is the
+mechanism that makes agents recoverable: identity and workflow state live on disk and in the
+issue store, not in the model's context window. See [the recovery model](recovery-model.md) for what happens on context compression.
 
 ## The work loop: `af done`
 
@@ -74,15 +78,17 @@ gates, so a step that skipped its directives is caught before the workflow advan
 Agents coordinate through mail, not shared context:
 
 ```bash
-af mail send supervisor -s "Fix auth bug" -m "login.go is not checking token expiry"
+af mail send researcher -s "Fix auth bug" -m "login.go is not checking token expiry"
 af mail send @all -s "Status" -m "…"     # broadcast
 af mail inbox / read <id> / reply <id> -m "…" / delete <id>
 af mail check                            # exit 0/1 — is there new mail?
 ```
 
 Delivery is automatic: the `UserPromptSubmit` hook injects unread mail into the agent's
-context on every prompt, and `SessionStart` injects it at launch. A supervisor started with
-`af up supervisor` needs no operator attention — it picks up mail and works.
+context on every prompt, and `SessionStart` injects it at launch. An autonomous agent needs no
+operator attention: it picks up mail and works. When an agent needs you to decide something, the
+supervisor puts the question on the web console's Decisions page (see the
+[README](../README.md#6-answer-what-your-agents-ask-from-one-page)).
 
 ## Dispatch: `af sling`
 
