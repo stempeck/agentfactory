@@ -434,3 +434,23 @@ SELF-VERIFY VERDICT: PASS
 - Main health: `origin/main` = `6bebcd73` (#157), 0 commits ahead of the branch base; green at preflight (Step 5).
 - #161 ("Decided shows nothing when no decision is open") stays open; the operator approved revision 3 as written and
   said "Proceed with release". Noted again on the PR.
+- CI on `1eb8980a`: all 7 checks green (unit, web-unit, integration, regen, supply-chain-lint, toml-conformance,
+  advisory-decay); license/cla is the CLA bot.
+- **Merged** by the operator 17:27:34Z as `772c2862` (operator mail af-06d6c1aa, verified on GitHub).
+  `772c2862^{tree}` == `1eb8980a^{tree}` == `40e272bd`, so the PR-tested tree is exactly main; tagged at once.
+- Deliver record on #159 (issuecomment-8126218648); manager has the org record by af mail.
+- **v0.8.0 published:** https://github.com/stempeck/agentfactory/releases/tag/v0.8.0, `--target main` after
+  confirming `origin/main` == `772c2862`; tag resolves to `772c2862`; Latest, not draft or prerelease.
+  - Title: "v0.8.0 — answer what your agents ask from one page, Haiku for the sub-agent steps you choose, more than
+    one factory per repository, pins off known advisories".
+  - Notes: the CHANGELOG `## v0.8.0 — 2026-12-27` section at `772c2862` plus Downloads (`release-notes.sh`), with the
+    three relative links (USING_TOKENOMICS.md, ADR-030, USING_AGENTFACTORY.md) rewritten to `blob/v0.8.0/…`.
+    The heading was renamed before the merge, so no close-out rename is needed this cycle.
+  - Assets: `agentfactory_v0.8.0_linux_{amd64,arm64}.tar.gz` + `SHA256SUMS`, `release-build.sh v0.8.0 772c2862`,
+    Go 1.27.5 (= test.yml pin), `CGO_ENABLED=0`, `-trimpath`.
+  - amd64 `2f8e110a5f9d00153b67bbf2aa391993ccf2d7898196feaae601eccf48a562bc`
+  - arm64 `170984e08c0b8c021dbb9f2a617bf8718242a91dbced2d1845ad0558e04f5ba4`
+  - Verified from the published copy: `gh release download` → `sha256sum -c` OK for both; arm64 `af --version` →
+    `af version v0.8.0`.
+
+STEP-17 EXIT: PR merged; release cut because the decision was YES.
