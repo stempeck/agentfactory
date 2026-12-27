@@ -3,7 +3,7 @@
 Notable changes to agentfactory. The project began 2026-05-01; snapshot tags `V001`–`V012`
 mark pre-release checkpoints. `v0.1.0` is the first formal release.
 
-## Unreleased
+## v0.8.0 — 2026-12-27
 
 Every question your agents need you to answer is on one page in the web console, and the supervisor
 carries your answers back; the sub-agent steps you choose run on Haiku; one repository can have more

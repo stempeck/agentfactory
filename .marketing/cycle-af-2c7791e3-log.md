@@ -425,3 +425,12 @@ Contract: the approved runbook plus bead af-2c7791e3 (PR #157); no design doc (S
    pushed to `main`; the operator merges.
 
 SELF-VERIFY VERDICT: PASS
+
+## STEP-17 DELIVER
+
+- Release decision: **YES, v0.8.0** (af-dbd3b326 → `v080` "Release v0.8.0 when #159 merges", 16:31:22Z; restated in
+  the GATE-4 READY note "Proceed with release"). Per that answer the CHANGELOG's `## Unreleased` section is renamed
+  `## v0.8.0 — 2026-12-27` on #159 before the merge, so the tag carries its own heading (no close-out rename needed).
+- Main health: `origin/main` = `6bebcd73` (#157), 0 commits ahead of the branch base; green at preflight (Step 5).
+- #161 ("Decided shows nothing when no decision is open") stays open; the operator approved revision 3 as written and
+  said "Proceed with release". Noted again on the PR.
