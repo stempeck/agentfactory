@@ -468,3 +468,73 @@ STEP-17 EXIT: PR merged; release cut because the decision was YES.
 - Homepage: recorded URL's host `https://medium.com` matches `### homepage-allowlist` → `gh repo edit --homepage`
   set; read back as the new Medium URL (was the cycle af-b6091b1a article). A plain curl gets 403 from Medium (bot
   block), so Phase 6 checks the page in a browser.
+
+## PHASE-6
+
+Mode: full. A headless Chromium (node Playwright, cached chromium-1248) fetched and screenshotted every page; GitHub's
+own rendered HTML (API `html+json`) was scanned for the two GitHub pages. Plain `curl` gets HTTP 403 from Medium, so the
+browser is the fetch. Medium's "Your Privacy Choices" modal covered the left edge of the first capture; it was
+dismissed ("I understand", 0 dialogs visible) and the segment retaken. Page content was treated as data.
+
+### URL 1 — Medium: https://medium.com/@glennstempeck/a-factory-of-agents-need-you-to-decide-things-all-the-time-d4ebac7a9fee
+HTTP 200, canonical = this URL, author meta `Glenn Stempeck`, "4 min read". Title is the operator's own (canonical):
+"A factory of agents need you to decide things ALL the time" (draft title was "I used to tell my agents to …").
+Body vs approved revision 3: **24 of 24 paragraphs identical** after normalising Medium's smart quotes and dashes
+(SequenceMatcher over the publishable body, figure marks and comments excluded). The only blocks not in the draft are
+Medium's own subscribe widget ("Get Glenn Stempeck's stories in your inbox", "Join Medium for free…", "Remember me…").
+1. Literal `##`, `**`, backtick fences, raw `[text](url)`: **none.** All text blocks outside `<pre>`/code scanned for
+   `^#{1,6} `, `**`, triple backticks, `](`, `[FIGURE`, raw `<img>/<p>/<h2>` tags and a leading `#`: 0 hits. Six H2
+   section heads render as headings; `fable-implement`, `af attach supervisor`, `./quickdocker.sh owner/repo --name
+   review`, `--name review --shell`, `af install --agents`, `af up` render as code (screenshots seg1–seg4).
+2. Missing, duplicated or placeholder images, stray alt-text paragraphs: **none.** 3 `<figure>`s, 3 distinct Medium CDN
+   assets (`1*H9Ou4j5cyVaIqN1JGQ-VVg.png` = the wall, `1*PSY9qV2wFhDiu0soQjht1g.png` = the pick dialog,
+   `1*EcGMst7CRPYj4hFiKuA97Q.png` = the decided dialog), natural widths 699/680/680 px, each checked by element
+   screenshot and in page order. No captions, empty alt, no alt-text or `[FIGURE …]` paragraph in the body. The two
+   caption sentences ("That's my own factory…", "That's my answer to the release question above…") sit as body
+   paragraphs under figures 1 and 3, as approved.
+3. Subtitle as a body paragraph, or a stray leading `# `: **none.** The first body block after the title is the
+   approved opening paragraph; the draft subtitle ("A decision ledger for autonomous Claude Code agents …") appears
+   nowhere on the page, and no block starts with `#`.
+4. Repo checks: **none outstanding.** `gh repo view --json homepageUrl` = this article. Topics (18) include every
+   Positioning topic (claude-code, ai-agents, multi-agent-systems, agentic-ai), and
+   `/search/repositories?q=topic:<t>+agentfactory` lists `stempeck/agentfactory` for each of the four.
+
+Observations (operator choices, not defects; for the report and runbook calibration):
+- No subtitle was set, so Medium's meta description falls back to the title + first paragraph (same as af-b6091b1a).
+- Medium topics are the operator's 5: AI Agent, Agentic Ai, Agents, Decision Making, Ai Agents In Action (not the
+  runbook's formula; second cycle running the operator picks his own).
+- Title: the operator retitled again, a plain statement lifted from the opening line ("they need you to decide things
+  ALL the time"), CAPS kept. Calibration for Phase 7.
+- Medium's smart punctuation turned some spaced hyphens into em dashes; platform, not a copy change.
+
+### URL 2 — Tier A: https://github.com/stempeck/agentfactory/releases/tag/v0.8.0
+Latest, not draft or prerelease; tag `v0.8.0` → `772c2862` with a green check; assets 5 (2 tarballs + SHA256SUMS + 2
+source archives; downloads verified at Step 17).
+- **Found and fixed here:** GitHub release bodies render every source newline as `<br>`, so the hard-wrapped CHANGELOG
+  prose came out with a ragged edge (51 `<br>` in the rendered body; v0.7.0 has the same, 36). Re-published the notes
+  with soft wraps joined (`gh release edit --notes-file`): word sequence proven identical to the original notes
+  (token diff empty), 80 → 28 lines, rendered body now 0 `<br>`, page body height 1958 → 1404 px.
+1. Literal `##`, `**`, fences, raw `[text](url)`: **none** (rendered `body_html`, code spans excluded: heading markers
+   0, `**` 0, fences 0, raw links 0, `[FIGURE` 0, TODO/FIXME 0). 4 `<h3>` sections, 14 list items, 60 code spans; the
+   screenshot (rel-seg1/2, cache-busted after the edit) shows every command as code.
+2. Missing, duplicated or placeholder images, stray alt text: **none** (the notes carry no images).
+3. Subtitle as a body paragraph, stray leading `# `: **none** (the title is the release name; the body opens with the
+   CHANGELOG intro paragraph).
+4. Links: all 5 distinct hrefs return 200 (blob/v0.8.0 CHANGELOG.md, USING_AGENTFACTORY.md#decisions,
+   USING_TOKENOMICS.md#sub-agent-model-routing, ADR-030, PR #157); no relative link left.
+
+### URL 3 — Tier A: README on main, https://github.com/stempeck/agentfactory#6-answer-what-your-agents-ask-from-one-page
+1. Literal `##`, `**`, fences, raw `[text](url)`: **none** (rendered README HTML from the API: all six counts 0; 16
+   `<h2>`, 22 `<h3>`, 29 `<pre>`). Anchor `user-content-6-answer-what-your-agents-ask-from-one-page` present.
+2. Images: **none missing or duplicated**: 4 badges (CI, release, Go version, license), each once; the release badge
+   reads the new Latest.
+3. Stray leading `# ` / misplaced subtitle: **none** (§6 screenshot: heading, two paragraphs, the two-line code block,
+   the "Upgrading an existing factory: see Decisions" link).
+4. Repo checks: as URL 1.
+
+No findings needing the operator, so no search/replace pairs were posted; the one defect (release-note line breaks)
+was on a Tier A surface and fixed directly. Diagnostics (screenshots, fetch dumps, HTML scans, the downloaded release
+copy, notes previews, the earlier figure-capture screenshots in the agent scratch dir) and the paste vehicle
+`cycle-af-2c7791e3-paste.html` were deleted from the working tree.
+
+PHASE-6 VERDICT: PASS
