@@ -135,6 +135,16 @@ cd agentfactory
 This builds a container with all prerequisites, clones your target repo, and runs
 `quickstart.sh` inside it. When it finishes, the container is ready for `af up`.
 
+To run more than one factory on the same repository, name each container:
+
+```bash
+./quickdocker.sh <github-repo-path> --name review          # creates af_review
+./quickdocker.sh <github-repo-path> --name review --shell  # reaches it later (also --web, --codex-auth)
+```
+
+Factories on one repository share its issues, branches and pull requests, so list the repository in
+`repos` of only one factory's `.agentfactory/dispatch.json`.
+
 A clean install now also **reveals the web console before the shell**: when it finishes it
 prints the loopback URL `http://127.0.0.1:<HOSTPORT>/` (and opens your browser on macOS)
 immediately before dropping you into the interactive shell — so you no longer have to run
@@ -173,22 +183,19 @@ af install supervisor
 ### 2. Start agents
 
 ```bash
-af up manager           # launch manager in a tmux session
-af attach manager       # attach to interact with it
+af up                   # start the agents in .agentfactory/startup.json (the manager and the supervisor) and the watchdog
+af attach manager       # attach to interact with the manager
 ```
 
-Or start the supervisor for autonomous work:
-
-```bash
-af up supervisor        # runs independently, picks up mail
-```
+The supervisor is not a worker. It keeps your decisions: every question an agent needs you to answer
+lands on one page (see [section 6](#6-answer-what-your-agents-ask-from-one-page)).
 
 ### 3. Dispatch work to agents (the REAL value)
 
 From any context:
 
 ```bash
-af sling --agent supervisor "Fix the auth bug in login.go"
+af sling --agent rapid-implement "<issue URL>"
 ```
 
 Or talk to the manager directly after attaching:
@@ -198,11 +205,8 @@ af attach manager
 # now you're in the manager's Claude session — just talk to it
 ```
 
-The manager can sling agents or delegate to agents via mail:
-
-```bash
-af mail send supervisor -s "Fix auth bug" -m "The login handler in login.go is not checking token expiry."
-```
+The manager can sling agents for you and keep in touch with them by mail (see
+[Messaging](#messaging)).
 
 ### 4. Hand the factory a reviewed plan, get back a pull request
 
@@ -250,6 +254,30 @@ mode: the fidelity gate accepts a branch delivery, a dispatched workflow finishe
 does not need a pull request, and `af done` closes a delivering run's last step only once its commits are
 on origin. Run `on` and `off` from a host shell; agents can read the mode but cannot change it.
 
+### 6. Answer what your agents ask, from one page
+
+Open the [web console](#web-console-optional) and click **Decisions**. Every question an agent is waiting
+on you for, across all open work, is on one page, and the count in the navigation bar says how many are
+open. Each decision shows its question, its options and what each option implies, the pull request or
+branch it belongs to, and a meter that fills the longer an agent has been halted waiting on you. Pick an
+option and press **Send to supervisor**, or **Rephrase this** and the supervisor rewrites the question and
+puts it back. Under Decided, each answer shows where it landed: delivered to the waiting agent with its mail id, or
+written into the document with its commit. A waiting agent that had stopped is started again.
+
+The supervisor keeps this decision ledger. It finds the questions (agents' halt mail, open questions in
+design documents and plans on unmerged branches and pull requests, feedback gates, review threads) and
+carries your answers back. It takes no formula work, and a fresh factory starts it. Only you answer: an
+answer sent by mail is recorded as a note, and the question stays open. "Nothing needs you" appears only
+after the supervisor's last sweep found no open question, and the watchdog leaves an agent alone while it
+waits on you.
+
+```bash
+af attach supervisor        # ask it what needs deciding; it answers from the same ledger
+af decision list --json     # the ledger as one JSON document (always exits 0; branch on .state)
+```
+
+Upgrading an existing factory: see [Decisions](USING_AGENTFACTORY.md#decisions).
+
 ## Creating Custom Agents from Skills (the REAL value)
 
 This is the core workflow: turn a SKILL.md into an autonomous agent.
@@ -284,7 +312,7 @@ make install
 ```
 
 Required because `af prime` reads templates from the compiled binary (`go:embed`). Without
-this, the agent falls back to the generic supervisor template on context compression.
+this, the agent falls back to the generic autonomous template on context compression.
 
 ### 4. Start the agent
 
@@ -348,9 +376,11 @@ Thirteen skills are embedded and written to `.claude/skills/` during `af install
 Agentfactory ships an **optional** web console for managing the factory — the **Floor view** (a
 live skyline where every running agent is a lit sign showing its honest status, now including a
 context-fill bar and recovery badges so an exhausted or self-recovering agent is visibly distinct
-from a healthy one), slinging tasks, dispatch status, browser **formula authoring**, agent detail
-with operator mail, design prototypes, settings, and a **Telemetry** view (per-step timing plus
-token and cost usage; see [Observability](#observability)). A stopped agent that still has an open
+from a healthy one), slinging tasks, dispatch status, a **Decisions** page (every question your agents
+need you to answer, answered with one click; see [section 6](#6-answer-what-your-agents-ask-from-one-page)),
+browser **formula authoring**, agent detail with operator mail, design prototypes, settings, and a
+**Telemetry** view (per-step timing plus token and cost usage; see [Observability](#observability)). A
+stopped agent that still has an open
 formula step shows that step on its Floor card with an **Up** button that starts just that agent, which
 continues from that step, and an agent's session snapshot scrolls back through its earlier output. It is
 a separate Go module under `web/` and is **not** required to run `af`.
@@ -439,6 +469,14 @@ is **off by default** and **structurally inert on any profile that declares no b
 (so it can never refuse a launch on a cloud profile). See
 [USING_TOKENOMICS.md](USING_TOKENOMICS.md) for the full model.
 
+You choose which agent steps run their sub-agents on Haiku. List them under `haiku_subagent_steps` in
+`models.json` (agent name → step ids; any agent in `agents.json`, including your own and plugin-installed
+ones) and send the document with `af config models set`. While token economics is on, every sub-agent those
+steps launch runs on your profile's Haiku-class model, and main sessions keep their own model. The route
+never refuses a launch. `af tokenomics status` lists every opted-in step and each routed launch, and
+`"subagent_route": "off"` under `tokenomics` in `startup.json` switches the route off on its own. See
+[Sub-agent model routing](USING_TOKENOMICS.md#sub-agent-model-routing).
+
 The optional [web console](#web-console-optional) surfaces the same figures in a **Telemetry** view:
 each step's timing, tokens and list-price dollars, filtered by agent, run, model, step or time range
 and broken down by agent, model, run and step, plus session metrics — with a banner that reports
@@ -480,6 +518,7 @@ af mail send @all -s <subj> -m <msg>   # broadcast
 af mail inbox                           # list unread
 af mail read <id>                       # read message
 af mail reply <id> -m <msg>             # reply
+af decision list [--json]               # every decision waiting on you, and those already decided
 ```
 
 ### Agent & Formula execution

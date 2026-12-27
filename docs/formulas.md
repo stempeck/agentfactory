@@ -100,7 +100,7 @@ af formula agent-gen <name> --delete
 make install                       # required: af embeds role templates in the binary (go:embed)
 ```
 
-Without the rebuild, the new agent falls back to the generic supervisor template after
+Without the rebuild, the new agent falls back to the generic autonomous template after
 context compression — see [the recovery model](recovery-model.md).
 
 ## Running a formula

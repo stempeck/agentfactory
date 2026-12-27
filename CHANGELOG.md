@@ -3,6 +3,79 @@
 Notable changes to agentfactory. The project began 2026-05-01; snapshot tags `V001`–`V012`
 mark pre-release checkpoints. `v0.1.0` is the first formal release.
 
+## v0.8.0 — 2026-12-27
+
+Every question your agents need you to answer is on one page in the web console, and the supervisor
+carries your answers back; the sub-agent steps you choose run on Haiku; one repository can have more
+than one factory; and the GitHub CLI, OpenObserve and LiteLLM pins move off known advisories. (#157)
+
+### Answer what your agents ask, from the web console's Decisions tab
+
+- New **Decisions** page in the web console, between Dispatch and Prototypes. Every question an agent
+  is waiting on, across all open work, is on one page, with the open count in the navigation bar.
+  Each decision shows its question, its options and what each implies, the pull request or branch it
+  belongs to, and a meter that fills the longer an agent has been halted waiting on you. Filter to
+  Open, Rephrasing or Decided, to halted only, by source (mail, document, gate, review), or to
+  decisions on a pull request or on a branch only. (#157)
+- Pick an option and press **Send to supervisor**, or **Rephrase this** to have the supervisor rewrite
+  the question and put it back. Under Decided, each answer shows where it landed: delivered to the waiting agent with
+  its mail id, or written into the document with its commit. A waiting agent that had stopped is
+  started again. "Nothing needs you" appears only after the supervisor's last sweep found no open
+  question, and a ledger the page cannot read is reported as such, never shown as an empty list.
+  (#157)
+- The supervisor is now the decision facilitator. It finds the questions (agents' halt mail, open
+  questions in design documents and plans on unmerged branches and pull requests, feedback gates,
+  review threads), delivers your answers, and takes no formula work. A fresh factory's `startup.json`
+  starts the manager and the supervisor. Only you answer: an answer sent by mail is recorded as a
+  note, and the question stays open. `af attach supervisor` answers from the same ledger. (#157)
+- New `af decision` verbs keep the ledger in the issue store: `list`, `raise`, `track`, `answer`,
+  `rephrase`, `restate`, `note`, `withdraw`, `reopen`, `intake`, `sweep`, `deliver` and `form`.
+  `af decision list --json` is the one read and always exits 0 (branch on `.state`). Formulas raise
+  typed decisions with options (`af decision raise`), and the watchdog does not nudge an agent holding
+  on a blocking decision it raised. (#157)
+- An autonomous agent with no role template of its own now falls back to a new generic `autonomous`
+  template instead of the supervisor's. (#157)
+
+### Run the sub-agent steps you choose on Haiku
+
+- List agent steps under `haiku_subagent_steps` in `models.json` (any agent in `agents.json`,
+  including your own and plugin-installed ones), and while token economics is on, every sub-agent
+  those steps launch runs on your profile's Haiku-class model. Main sessions keep their own model.
+  The route never refuses a launch: it leaves the launch as written, and records why, when a host key
+  forces the model, when the profile's Haiku class is not served, or when coverage is unknown.
+  `af tokenomics status` lists every opted-in step and each routed launch. Switch the route off on
+  its own with `"subagent_route": "off"` under `tokenomics` in `startup.json`
+  ([Sub-agent model routing](USING_TOKENOMICS.md#sub-agent-model-routing)). This repository's factory
+  opts in the read-and-report steps of design-phase-impl, design-plan-impl, design-v7,
+  fable-implement, fable-increment, fable-review and ultra-review. (#157)
+
+### Also (#157)
+
+- Every web console write works at the first click: Decisions Send and Rephrase, Prototypes Send and
+  formula editor Save and Generate need no session token on the default loopback console, the same as
+  Send mail. A console bound to a non-loopback address still requires the token. (#157)
+- `quickdocker.sh <repo> --name <name>` creates another factory container for the same repository,
+  named `af_<name>`; pass the same `--name` with `--shell`, `--web` or `--codex-auth` to reach it.
+  Without `--name`, containers keep the names they get today. (#157)
+- [ADR-030](docs/architecture/adrs/ADR-030-pins-move-to-the-lowest-advisory-free-version-and-hold-while-they-meet-the-bar.md) is amended: a pin never moves below the version it already
+  holds, and every advisory-decay issue states the rule that way. The issue also describes the LiteLLM
+  gateway's pin as living in the gateway's hash lock. (#157)
+- Pins: GitHub CLI 2.108.0 (from 2.106.0), OpenObserve v1.2.0 (from v1.1.2) and litellm 1.114.1
+  (from 1.112.2), plus `a2a-sdk` 1.1.0, which the new proxy needs to start; orjson leaves the gateway
+  lock. OpenObserve v1.2.0 migrates your telemetry data directory on first start, and quickstart then
+  refuses to launch an older build on it. `make test` fails if any of these pins falls back, or if an
+  advisory exception excuses nothing. (#157)
+- fable-review drops its mutation-check phase, runs the head and base test suites in one background
+  runner, and uses your repository's own test command. improve-agent writes lessons that hold in any
+  repository. design-v7, design-plan-impl, fable-implement, lineage, rapid-soldesign-plan and
+  ultra-review pass long prompts and ground truth as files. (#157)
+- Upgrade: from your project root run `af install --agents` (add `--litellm` if you run the
+  gateway), then `af up`. To use the decision ledger in an existing factory, add `"supervisor"` to
+  `agents` in `.agentfactory/startup.json`, set the supervisor's `description` in
+  `.agentfactory/agents.json` to `Decision facilitator: keeps the operator's decision ledger and
+  delivers the operator's answers; takes no formula work`, run `af down --all` and `af up`, and open
+  **Decisions** ([USING_AGENTFACTORY.md](USING_AGENTFACTORY.md#decisions)). (#157)
+
 ## v0.7.0 — 2026-12-14
 
 One switch stops new pull requests factory-wide so agents deliver on branches; mergepatrol
