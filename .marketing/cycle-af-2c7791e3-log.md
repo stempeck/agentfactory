@@ -355,3 +355,33 @@ GATE-3 VERDICT: PASS
   title change, which Phase 6 verifies against the approved copy. LinkedIn SKIP stands. Release: v0.8.0 when
   #159 merges (af-dbd3b326). #161 was not addressed in the answer; it stays open and is noted at deliver.
   Notify issue #160 closed.
+
+## SELF-REVIEW
+
+Diff `origin/main...HEAD` (main still at `6bebcd73`, no drift): 8 commits, 13 files: README.md, CHANGELOG.md,
+docs/agent-lifecycle.md, docs/formulas.md, `.marketing/approach.md` (one verification-map row) and this cycle's
+`.marketing/` artifacts.
+
+1. **Privacy mode: committed.** `git check-ignore` does not match `.marketing/`, and the artifacts appear in the
+   diff next to the doc changes, as they should.
+2. **Links and anchors: all resolve.** ADR-030 file exists; `USING_AGENTFACTORY.md#decisions` (`## Decisions`,
+   l.827); `USING_TOKENOMICS.md#sub-agent-model-routing` (l.179); README `#6-answer-what-your-agents-ask-from-one-page`
+   (l.257), `#messaging` (l.513), `#web-console-optional` (l.374); docs' `../README.md#6-…` and `recovery-model.md`.
+3. **Stale claims reintroduced: none.** No sentence sends work to the supervisor; `af sling --agent rapid-implement`
+   names an installed formula (`internal/cmd/install_formulas/rapid-implement.formula.toml`); button labels are
+   the page's own ("Send to supervisor", "Rephrase this", `app.js:4472,4476`).
+4. **Known limit of one claim: #161.** "Under Decided, each answer shows where it landed" (README §6, CHANGELOG,
+   article) holds only while at least one decision is open. Flagged to the operator on #159 (issuecomment-8125288358)
+   before the READY; the answer approved revision 3 as written and said "Proceed with release". Not changed; #161 stays
+   open as the fix. Raised again at deliver.
+5. **Rendering: no difference on GitHub.** No literal markdown, no `[FIGURE` mark, no TODO/FIXME/"coming soon" in
+   added public lines. Two source lines in README §6 / CHANGELOG grew past the wrap width when revision 2 lengthened
+   the button labels, and one README web-console line breaks after "A"; both are soft wraps that render the same, so
+   they're left alone rather than churn approved text.
+6. **Cruft: none.** No debug files or scratch output in the repo. The three screenshots are the published article's
+   figures (committed-mode cycle record, as in earlier cycles). `cycle-af-2c7791e3-paste.html` is regenerable and
+   goes at Phase 6 per its own header.
+7. **Draft state:** `cycle-af-2c7791e3-medium.md` form is `Decision: READY` with the operator's note verbatim; the
+   live Medium URL's slug differs from the draft title, which Phase 6 checks against the approved copy.
+
+SELF-REVIEW VERDICT: PASS
