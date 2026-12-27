@@ -285,3 +285,17 @@ GATE-3 VERDICT: PASS
   2026-12-14T1255Z, with only the ALT map changed): 19 blocks (h2, p, ul, pre/code, one img by relative src).
   A headless-Chromium screenshot shows no literal `**`, backticks, `#` or `[FIGURE`, and the figure renders.
   There is no not-yet-live URL in the piece; the repo link is stable.
+
+## Step 13 — GATE 4 (draft approval) — HOLD
+
+- `cycle-af-2c7791e3-medium.md` ends with the untouched READY/EDITED/SKIP form. It is the only draft
+  (LinkedIn SKIP per #158).
+- Branch `af/marketing-cycle-171d54` pushed. Review PR **#159** opened
+  (https://github.com/stempeck/agentfactory/pull/159). It holds the Tier A summary, the draft inline exactly as it
+  would publish (figure via the branch raw URL, which returns 200 image/png 568144 bytes), the plan change
+  (no scratch-factory card; the guards stop an agent acting as the operator), the litellm correction, and the
+  three keywords.
+- Notify issue **#160** "MARKETING CYCLE af-2c7791e3: drafts awaiting your edit" points to #159.
+- HOLD: no `af done` until a real decision is recorded in the draft form. Watching #159 (issue comments,
+  reviews, inline review comments), #160 and the af inbox, counting only `stempeck` (CLAassistant comments on
+  every PR).
