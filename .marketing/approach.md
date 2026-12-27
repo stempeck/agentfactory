@@ -305,6 +305,9 @@ gate fails any undeclared file):
 - cycle-af-a6b105d1-screen-convergence.png (committed — cycle af-a6b105d1 Medium figure: real convergence.json render, to live-embed; delete at cleanup only if the operator SKIPs Medium at GATE 4)
 - cycle-af-b6091b1a-screen-sling.png (committed — cycle af-b6091b1a Medium figure, live-embedded: web console Sling screen with rapid-soldesign-engineer selected)
 - cycle-af-48b34859-screen-refusal.png (committed — cycle af-48b34859 Medium figure: real `af remoteonly` hook verdicts + status, captured in a scratch factory; the draft was SKIPped (not posted) and is kept for reuse as next cycle's top candidate)
+- cycle-af-2c7791e3-screen-wall.png (committed — cycle af-2c7791e3 Medium figure 1, live-embedded: the Decisions page in the operator's running console with two real open decisions)
+- cycle-af-2c7791e3-screen-pick.png (committed — cycle af-2c7791e3 Medium figure 2, live-embedded: the decision dialog for af-dbd3b326 with three options and what each implies)
+- cycle-af-2c7791e3-screen-decided.png (committed — cycle af-2c7791e3 Medium figure 3, live-embedded: the decided record for af-dbd3b326, answer → mail af-6e2a70ea → acknowledged)
   <!-- The 8 cycle-3 screenshots are real Playwright captures produced by Phase 4/6 (operator
        directed actual screens, #105) and embedded in the live Medium article; they're declared
        here only because the cleanup manifest gate's cycle-image pattern recognizes

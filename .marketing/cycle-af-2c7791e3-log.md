@@ -502,7 +502,7 @@ Medium's own subscribe widget ("Get Glenn Stempeck's stories in your inbox", "Jo
 Observations (operator choices, not defects; for the report and runbook calibration):
 - No subtitle was set, so Medium's meta description falls back to the title + first paragraph (same as af-b6091b1a).
 - Medium topics are the operator's 5: AI Agent, Agentic Ai, Agents, Decision Making, Ai Agents In Action (not the
-  runbook's formula; second cycle running the operator picks his own).
+  runbook's formula; second cycle running the operator picks their own).
 - Title: the operator retitled again, a plain statement lifted from the opening line ("they need you to decide things
   ALL the time"), CAPS kept. Calibration for Phase 7.
 - Medium's smart punctuation turned some spaced hyphens into em dashes; platform, not a copy change.
@@ -538,3 +538,23 @@ copy, notes previews, the earlier figure-capture screenshots in the agent scratc
 `cycle-af-2c7791e3-paste.html` were deleted from the working tree.
 
 PHASE-6 VERDICT: PASS
+
+## STEP-20 PHASE 7 — ledger and report (2026-12-27)
+
+- `announced-ledger.md` has three new rows: the Medium flagship (operator's title, published URL), the Tier A docs
+  refresh for #157 (PR #159) and the v0.8.0 release. There is also a cycle note (LinkedIn SKIP, operator's title, 5
+  topics of their choosing, no subtitle; which decisions came through the Decisions page and which through GitHub), and
+  "Untold backlog (updated cycle af-2c7791e3)" with the top 3. The previous backlog is kept as "Prior backlog (cycle
+  af-48b34859)". Two claims were corrected before commit: the story approval came as a #158 comment, not via the page,
+  and v0.4.0/v0.5.0 tags already carried their own headings, so "first release with its own heading" was dropped.
+- `cycle-af-2c7791e3-report.md` covers what shipped, what the operator published, what was skipped and why, the
+  operator-click items (optional Medium subtitle, no-API surfaces, #161), voice and channel calibration (title from the
+  opening line, topics as suggestion, answers via the ledger), process notes (heading renamed pre-merge, release-page
+  `<br>` fix, Medium verification, containment), the top 3 for next cycle, and a recrawl check around 2027-01-10.
+- Standing Assets: the three live-embedded figures `cycle-af-2c7791e3-screen-{wall,pick,decided}.png` are declared
+  in the runbook (the gate's cycle-image pattern covers `-diagram.png` only). Manifest gate prints
+  "MANIFEST: all files accounted for".
+- Persisted in committed mode. #159 had already merged, so the post-merge commits (deliver record, publish checklist,
+  Phase 6 + paste-vehicle removal, this ledger/report/runbook update) go on a short
+  `marketing/cycle-af-2c7791e3-state` branch off `main` `772c2862`, PR'd immediately. No CHANGELOG rename rides along
+  this time: it was done on #159.
