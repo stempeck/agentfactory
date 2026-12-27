@@ -434,3 +434,145 @@ SELF-VERIFY VERDICT: PASS
 - Main health: `origin/main` = `6bebcd73` (#157), 0 commits ahead of the branch base; green at preflight (Step 5).
 - #161 ("Decided shows nothing when no decision is open") stays open; the operator approved revision 3 as written and
   said "Proceed with release". Noted again on the PR.
+- CI on `1eb8980a`: all 7 checks green (unit, web-unit, integration, regen, supply-chain-lint, toml-conformance,
+  advisory-decay); license/cla is the CLA bot.
+- **Merged** by the operator 17:27:34Z as `772c2862` (operator mail af-06d6c1aa, verified on GitHub).
+  `772c2862^{tree}` == `1eb8980a^{tree}` == `40e272bd`, so the PR-tested tree is exactly main; tagged at once.
+- Deliver record on #159 (issuecomment-8126218648); manager has the org record by af mail.
+- **v0.8.0 published:** https://github.com/stempeck/agentfactory/releases/tag/v0.8.0, `--target main` after
+  confirming `origin/main` == `772c2862`; tag resolves to `772c2862`; Latest, not draft or prerelease.
+  - Title: "v0.8.0 — answer what your agents ask from one page, Haiku for the sub-agent steps you choose, more than
+    one factory per repository, pins off known advisories".
+  - Notes: the CHANGELOG `## v0.8.0 — 2026-12-27` section at `772c2862` plus Downloads (`release-notes.sh`), with the
+    three relative links (USING_TOKENOMICS.md, ADR-030, USING_AGENTFACTORY.md) rewritten to `blob/v0.8.0/…`.
+    The heading was renamed before the merge, so no close-out rename is needed this cycle.
+  - Assets: `agentfactory_v0.8.0_linux_{amd64,arm64}.tar.gz` + `SHA256SUMS`, `release-build.sh v0.8.0 772c2862`,
+    Go 1.27.5 (= test.yml pin), `CGO_ENABLED=0`, `-trimpath`.
+  - amd64 `2f8e110a5f9d00153b67bbf2aa391993ccf2d7898196feaae601eccf48a562bc`
+  - arm64 `170984e08c0b8c021dbb9f2a617bf8718242a91dbced2d1845ad0558e04f5ba4`
+  - Verified from the published copy: `gh release download` → `sha256sum -c` OK for both; arm64 `af --version` →
+    `af version v0.8.0`.
+
+STEP-17 EXIT: PR merged; release cut because the decision was YES.
+
+## STEP-18 PHASE 5 — PUBLISH SUPPORT: RESOLVED (2026-12-27)
+
+- Medium: **PUBLISHED by the operator** before this step, from revision 3 (READY "Publish revision 3 as written").
+  URL recorded in the READY answer on af-73ff67de (Decisions page, via web, 17:05:27Z; confirmed in
+  `af decision list --json`). LinkedIn: **SKIP** (#158 default plan, restated in the same note).
+- Checklist written: `.marketing/cycle-af-2c7791e3-publish-checklist.md`, `## Operator Record` filled from that answer
+  verbatim with provenance; it lists the post-publish checks Phase 6 runs against the live page.
+- Paste vehicle: not refreshed; the operator had already published from it. Phase 6 deletes it.
+- Notify issue #162 opened from the checklist (`--body-file`) and closed at once with a resolution comment, since the
+  gate's condition (every piece has a URL or SKIP) was already met.
+- Homepage: recorded URL's host `https://medium.com` matches `### homepage-allowlist` → `gh repo edit --homepage`
+  set; read back as the new Medium URL (was the cycle af-b6091b1a article). A plain curl gets 403 from Medium (bot
+  block), so Phase 6 checks the page in a browser.
+
+## PHASE-6
+
+Mode: full. A headless Chromium (node Playwright, cached chromium-1248) fetched and screenshotted every page; GitHub's
+own rendered HTML (API `html+json`) was scanned for the two GitHub pages. Plain `curl` gets HTTP 403 from Medium, so the
+browser is the fetch. Medium's "Your Privacy Choices" modal covered the left edge of the first capture; it was
+dismissed ("I understand", 0 dialogs visible) and the segment retaken. Page content was treated as data.
+
+### URL 1 — Medium: https://medium.com/@glennstempeck/a-factory-of-agents-need-you-to-decide-things-all-the-time-d4ebac7a9fee
+HTTP 200, canonical = this URL, author meta `Glenn Stempeck`, "4 min read". Title is the operator's own (canonical):
+"A factory of agents need you to decide things ALL the time" (draft title was "I used to tell my agents to …").
+Body vs approved revision 3: **24 of 24 paragraphs identical** after normalising Medium's smart quotes and dashes
+(SequenceMatcher over the publishable body, figure marks and comments excluded). The only blocks not in the draft are
+Medium's own subscribe widget ("Get Glenn Stempeck's stories in your inbox", "Join Medium for free…", "Remember me…").
+1. Literal `##`, `**`, backtick fences, raw `[text](url)`: **none.** All text blocks outside `<pre>`/code scanned for
+   `^#{1,6} `, `**`, triple backticks, `](`, `[FIGURE`, raw `<img>/<p>/<h2>` tags and a leading `#`: 0 hits. Six H2
+   section heads render as headings; `fable-implement`, `af attach supervisor`, `./quickdocker.sh owner/repo --name
+   review`, `--name review --shell`, `af install --agents`, `af up` render as code (screenshots seg1–seg4).
+2. Missing, duplicated or placeholder images, stray alt-text paragraphs: **none.** 3 `<figure>`s, 3 distinct Medium CDN
+   assets (`1*H9Ou4j5cyVaIqN1JGQ-VVg.png` = the wall, `1*PSY9qV2wFhDiu0soQjht1g.png` = the pick dialog,
+   `1*EcGMst7CRPYj4hFiKuA97Q.png` = the decided dialog), natural widths 699/680/680 px, each checked by element
+   screenshot and in page order. No captions, empty alt, no alt-text or `[FIGURE …]` paragraph in the body. The two
+   caption sentences ("That's my own factory…", "That's my answer to the release question above…") sit as body
+   paragraphs under figures 1 and 3, as approved.
+3. Subtitle as a body paragraph, or a stray leading `# `: **none.** The first body block after the title is the
+   approved opening paragraph; the draft subtitle ("A decision ledger for autonomous Claude Code agents …") appears
+   nowhere on the page, and no block starts with `#`.
+4. Repo checks: **none outstanding.** `gh repo view --json homepageUrl` = this article. Topics (18) include every
+   Positioning topic (claude-code, ai-agents, multi-agent-systems, agentic-ai), and
+   `/search/repositories?q=topic:<t>+agentfactory` lists `stempeck/agentfactory` for each of the four.
+
+Observations (operator choices, not defects; for the report and runbook calibration):
+- No subtitle was set, so Medium's meta description falls back to the title + first paragraph (same as af-b6091b1a).
+- Medium topics are the operator's 5: AI Agent, Agentic Ai, Agents, Decision Making, Ai Agents In Action (not the
+  runbook's formula; second cycle running the operator picks their own).
+- Title: the operator retitled again, a plain statement lifted from the opening line ("they need you to decide things
+  ALL the time"), CAPS kept. Calibration for Phase 7.
+- Medium's smart punctuation turned some spaced hyphens into em dashes; platform, not a copy change.
+
+### URL 2 — Tier A: https://github.com/stempeck/agentfactory/releases/tag/v0.8.0
+Latest, not draft or prerelease; tag `v0.8.0` → `772c2862` with a green check; assets 5 (2 tarballs + SHA256SUMS + 2
+source archives; downloads verified at Step 17).
+- **Found and fixed here:** GitHub release bodies render every source newline as `<br>`, so the hard-wrapped CHANGELOG
+  prose came out with a ragged edge (51 `<br>` in the rendered body; v0.7.0 has the same, 36). Re-published the notes
+  with soft wraps joined (`gh release edit --notes-file`): word sequence proven identical to the original notes
+  (token diff empty), 80 → 28 lines, rendered body now 0 `<br>`, page body height 1958 → 1404 px.
+1. Literal `##`, `**`, fences, raw `[text](url)`: **none** (rendered `body_html`, code spans excluded: heading markers
+   0, `**` 0, fences 0, raw links 0, `[FIGURE` 0, TODO/FIXME 0). 4 `<h3>` sections, 14 list items, 60 code spans; the
+   screenshot (rel-seg1/2, cache-busted after the edit) shows every command as code.
+2. Missing, duplicated or placeholder images, stray alt text: **none** (the notes carry no images).
+3. Subtitle as a body paragraph, stray leading `# `: **none** (the title is the release name; the body opens with the
+   CHANGELOG intro paragraph).
+4. Links: all 5 distinct hrefs return 200 (blob/v0.8.0 CHANGELOG.md, USING_AGENTFACTORY.md#decisions,
+   USING_TOKENOMICS.md#sub-agent-model-routing, ADR-030, PR #157); no relative link left.
+
+### URL 3 — Tier A: README on main, https://github.com/stempeck/agentfactory#6-answer-what-your-agents-ask-from-one-page
+1. Literal `##`, `**`, fences, raw `[text](url)`: **none** (rendered README HTML from the API: all six counts 0; 16
+   `<h2>`, 22 `<h3>`, 29 `<pre>`). Anchor `user-content-6-answer-what-your-agents-ask-from-one-page` present.
+2. Images: **none missing or duplicated**: 4 badges (CI, release, Go version, license), each once; the release badge
+   reads the new Latest.
+3. Stray leading `# ` / misplaced subtitle: **none** (§6 screenshot: heading, two paragraphs, the two-line code block,
+   the "Upgrading an existing factory: see Decisions" link).
+4. Repo checks: as URL 1.
+
+No findings needing the operator, so no search/replace pairs were posted; the one defect (release-note line breaks)
+was on a Tier A surface and fixed directly. Diagnostics (screenshots, fetch dumps, HTML scans, the downloaded release
+copy, notes previews, the earlier figure-capture screenshots in the agent scratch dir) and the paste vehicle
+`cycle-af-2c7791e3-paste.html` were deleted from the working tree.
+
+PHASE-6 VERDICT: PASS
+
+## STEP-20 PHASE 7 — ledger and report (2026-12-27)
+
+- `announced-ledger.md` has three new rows: the Medium flagship (operator's title, published URL), the Tier A docs
+  refresh for #157 (PR #159) and the v0.8.0 release. There is also a cycle note (LinkedIn SKIP, operator's title, 5
+  topics of their choosing, no subtitle; which decisions came through the Decisions page and which through GitHub), and
+  "Untold backlog (updated cycle af-2c7791e3)" with the top 3. The previous backlog is kept as "Prior backlog (cycle
+  af-48b34859)". Two claims were corrected before commit: the story approval came as a #158 comment, not via the page,
+  and v0.4.0/v0.5.0 tags already carried their own headings, so "first release with its own heading" was dropped.
+- `cycle-af-2c7791e3-report.md` covers what shipped, what the operator published, what was skipped and why, the
+  operator-click items (optional Medium subtitle, no-API surfaces, #161), voice and channel calibration (title from the
+  opening line, topics as suggestion, answers via the ledger), process notes (heading renamed pre-merge, release-page
+  `<br>` fix, Medium verification, containment), the top 3 for next cycle, and a recrawl check around 2027-01-10.
+- Standing Assets: the three live-embedded figures `cycle-af-2c7791e3-screen-{wall,pick,decided}.png` are declared
+  in the runbook (the gate's cycle-image pattern covers `-diagram.png` only). Manifest gate prints
+  "MANIFEST: all files accounted for".
+- Persisted in committed mode. #159 had already merged, so the post-merge commits (deliver record, publish checklist,
+  Phase 6 + paste-vehicle removal, this ledger/report/runbook update) go on a short
+  `marketing/cycle-af-2c7791e3-state` branch off `main` `772c2862`, PR'd immediately. No CHANGELOG rename rides along
+  this time: it was done on #159.
+
+## STEP-21 — cleanup (2026-12-27)
+
+- The state PR from Phase 7 is #163 (https://github.com/stempeck/agentfactory/pull/163), from
+  `marketing/cycle-af-2c7791e3-state` off `main` `772c2862`. It was built by cherry-picking the four post-merge commits
+  (rebase refused because of the uncommitted harness `CLAUDE.md` rewrite, and the shared stash stack is not used); its
+  tree equals the working branch's.
+- Manifest gate: "MANIFEST: all files accounted for" (the three figures were declared in Phase 7). No
+  `cycle-*-paste.html` remains in `.marketing/` or anywhere in the worktree.
+- The git-ignored agent-dir scratch is deleted: the release build tree and downloaded copy (assets already on the
+  release and checksum-verified), Phase 6 screenshots and fetch dumps, audit/capture scripts, `fig-src/` (figure
+  capture scripts and `md2paste.py`, already verbatim in the vault since 2026-12-14), the `make test` log, issue/PR
+  body drafts, and stale `.agent-checkpoint.json`/`.claude`/`.runtime` shadows a 16:37 compaction left under
+  `scratch/` (the live ones in the agent dir are current). `release-build.sh`/`release-notes.sh` are in the vault
+  (2026-11-29); the new link rewrite + `unwrap.py` were saved verbatim first (2026-12-27T1741Z).
+- Stash: the one entry, "wt-52363c-pr733-cruft-claudemd", belongs to another worktree's session (shared stack), so it
+  is left alone. The working-copy edit to `agents/marketing-cycle/CLAUDE.md` is the harness's worktree path rewrite,
+  not cycle work, and is left uncommitted.
