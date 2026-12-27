@@ -129,8 +129,8 @@ STALE with fixes, STORY-WORTHY). Findings in brief:
    orchestration CLI for Claude Code — declarative TOML workflows, autonomous agents,
    context-compression recovery, inter-agent mail."; topics=18; release v0.7.0 2026-12-14T12:50:03Z;
    homepage the cycle af-b6091b1a Medium URL. Audit snapshot: "Topics: 18 …", "Latest release:
-   **v0.7.0**, published 2026-12-14T12:50:03Z", "Homepage: https://medium.com/@glennstempeck/my-factory-
-   could-already-take-a-github-issue-…" — identical.
+   **v0.7.0**, published 2026-12-14T12:50:03Z", and the same Homepage URL (ending
+   `…-aaa59c59175e`) — identical.
 4. **gh calls skipped for auth/scope — none.** `gh api user` (→ `stempeck`), `gh repo view`,
    `gh api graphql` pinnedItems, `gh pr view 157`, `gh run list`, `gh run view --log-failed` and
    `gh release view v0.7.0` all returned data. No scope hint appeared.
@@ -209,3 +209,44 @@ issues, so they don't appear on the new Decisions page (only `fable-implement` c
 Release decision for deliver-tier-a (noted, not executed): #157 is merged (`6bebcd73`) and unreleased. A new
 operator surface, a changed supervisor role and pins off known advisories is a meaningful boundary for
 **v0.8.0**. Main is green (push run 51685237963 and three scheduled runs). The operator decides at deliver.
+
+## GATE-3
+
+Scope: `git diff origin/main...HEAD` (commits `4c9b5fa2`, `73f40781`: README.md, CHANGELOG.md,
+docs/agent-lifecycle.md, docs/formulas.md, .marketing/approach.md and this cycle's audit, story and log).
+
+1. **Unproven commands, flags or subcommands — none.** Every `af`/`quickdocker.sh` command extracted from
+   the public-doc added lines was proven this session: `af up` and `af attach manager|supervisor`
+   (`af up --help`, `af attach --help`); `af sling --agent` (`af sling --help`); `af decision`,
+   `af decision list [--json]`, `af decision raise` and the 13 verbs listed in the CHANGELOG
+   (`af decision --help`; `af decision list` run in both modes, exit 0); `af config models set`
+   ("Replace models.json from a JSON document on stdin"); `af tokenomics status` (run, lists the 24
+   opted-in steps); `af mail check --inject`, `af memory check --inject`, `af prime --hook` (each
+   `--help` shows the flag); `af down --all`, `af install --agents` / `--litellm`
+   (`--help`); `./quickdocker.sh <repo> --name <name> [--shell|--web|--codex-auth]`
+   (`quickdocker.sh:12,346–349`). Config keys: `haiku_subagent_steps` (`.agentfactory/models.json`),
+   `tokenomics.subagent_route` (`internal/config/startup.go:153`), `repos` (`internal/config/dispatch.go:20`).
+   Flags in the added lines: `--agent --agents --all --codex-auth --hook --inject --json --litellm --name
+   --shell --web`, all shown above.
+2. **Unrecounted counts — none.** Public docs: "three separate entries" (SessionStart) recounted with
+   `jq '.hooks.SessionStart[0].hooks|length'` → 3 in both `settings-autonomous.json` and
+   `settings-interactive.json`. "One page" / "one factory" are descriptions, not counts. The CHANGELOG
+   names the verbs and formulas instead of counting them. Records: 28 formulas and 13 skills (`ls` in
+   Step 6), 24 opted-in steps (`jq '[.haiku_subagent_steps[]|length]|add'` → 24), eight red scheduled runs
+   (`gh run list`, 2026-12-17 → 12-24), 307 files (`git diff --stat 4117dc12 6bebcd73`), 18 topics
+   (`gh repo view`, re-taken 14:58:24Z), "7 of the 9" stale claims (STALE 1–7 from the supervisor role
+   change; 8 from #104; 9 the missing CHANGELOG entry).
+3. **Unverified URLs — none.** `https://github.com/stempeck/agentfactory/issues/158` and its comment
+   `#issuecomment-8123454331` (created/read with `gh` this session); `.../pull/157` (`gh pr view 157`);
+   `https://medium.com` (runbook homepage-allowlist prefix); the Medium homepage URL (verbatim from
+   `gh repo view --json homepageUrl`). A line-wrapped fragment of the Medium URL in the GATE-1 quote was
+   replaced with a non-link reference before this verdict. Relative links added: `#6-answer-what-your-
+   agents-ask-from-one-page`, `#messaging`, `#web-console-optional`, `USING_AGENTFACTORY.md#decisions`,
+   `USING_TOKENOMICS.md#sub-agent-model-routing`, `../README.md#6-answer-what-your-agents-ask-from-one-page`,
+   and the ADR-030 file path (`ls docs/architecture/adrs/`); each target heading or file exists.
+4. **Unshipped promises outside a Roadmap — none.** `grep -inE 'coming soon|soon|will (be|ship|land)|planned|
+   upcoming|in a future'` over the public-doc added lines → no match. Every added sentence describes code
+   on `main` at `6bebcd73`. Position claim "between Dispatch and Prototypes" checked against the nav order in
+   `index.html` (floor, sling, dispatch, decisions, prototypes, …).
+
+GATE-3 VERDICT: PASS
