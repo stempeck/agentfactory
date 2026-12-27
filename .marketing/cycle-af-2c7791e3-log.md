@@ -1,0 +1,211 @@
+# Cycle af-2c7791e3 — Execution Log
+
+## Assignment (bead af-2c7791e3, urgent)
+
+Bead text, verbatim: "https://github.com/stempeck/agentfactory/pull/157"
+
+Reading applied to this cycle: a full marketing cycle whose subject is the work merged in PR #157
+(resolves #156). PR #157 merged 2026-12-24T23:19:37Z as `6bebcd73`. It has no PR comments that narrow
+the scope, and no `flagship_hint` was passed, so the story is ranked, proposed and held for approval at
+GATE 2.
+
+## Step 1 — Load context and verify assignment
+
+- Authenticated identity: `gh api user -q .login` → `stempeck`. This matches the runbook `## Operator`
+  section (GitHub `stempeck`). No mismatch.
+- Repository: `gh repo view` → `stempeck/agentfactory`, description "Multi-agent orchestration CLI for
+  Claude Code — declarative TOML workflows, autonomous agents, context-compression recovery, inter-agent
+  mail."
+- Runbook: `.marketing/approach.md` is present and was read in full. It has `Runbook-Decision: APPROVED`
+  and `Privacy-Decision: COMMITTED`.
+- Ledger: `.marketing/announced-ledger.md` is present. The last row is the v0.7.0 release (2026-12-14,
+  tag → `346c1df8`). Cycle af-48b34859's state PR #155 has since merged (`4117dc12`).
+- Delta since v0.7.0 (`git log v0.7.0..origin/main`): two commits.
+  - `4117dc12` (#155): marketing close-out state for cycle af-48b34859. It is not a product change.
+  - `6bebcd73` (#157, resolves #156): the supervisor keeps an operator decision ledger (`af decision`
+    verbs, Decisions page in the web console, started by default); models.json `haiku_subagent_steps`
+    routes opted-in steps' sub-agents to Haiku under token economics; console writes need no session
+    token on loopback; `quickdocker.sh --name` for more containers per repo; advisory issues state
+    ADR-030's amended pin rule; gh 2.108.0, OpenObserve v1.2.0, litellm 1.114.1; fable-review and
+    formula refinements.
+- Remote-only mode for this factory: `af remoteonly status` → `remoteonly: off`. This cycle may open
+  pull requests as the runbook requires.
+- Artifact location: `af root` resolves to this worktree
+  (`/home/dev/af/agentfactory/.agentfactory/worktrees/wt-171d54`), so `$(af root)/.marketing/` is the
+  worktree's committed `.marketing/`. All cycle artifacts are written there.
+- Mail: `af mail inbox` → no unread messages.
+
+## Step 2 — Bootstrap runbook
+
+Runbook present and approved: `grep '^Runbook-Decision: APPROVED$'` matches, and
+`grep -E '^Privacy-Decision: (COMMITTED|PRIVATE)$'` matches (COMMITTED).
+`git check-ignore --no-index -v .marketing/approach.md` prints nothing (exit 1), so git agrees with
+committed mode. No interview needed.
+
+## Step 3 — Working branch
+
+Worktree mode: stayed on the worktree's own branch `af/marketing-cycle-171d54`. A worktree is pinned to its
+branch, so no `marketing/cycle-*` branch was created. `git fetch origin` then `git rebase origin/main` →
+"up to date"; HEAD = origin/main = `6bebcd73`. The one dirty file at start was the launch-regenerated
+`.agentfactory/agents/marketing-cycle/CLAUDE.md` (a one-line Working-directory path rewrite). It was
+restored with `git checkout --` so it cannot ride a PR. The only stash entry
+(`wt-52363c-pr733-cruft-claudemd`) belongs to another session on the shared stash stack and was left
+alone. The remaining change is this log, which is a cycle artifact.
+
+## Step 4 — Design contract
+
+`ls .designs/af-2c7791e3/design-doc.md` → no design contract found. The runbook is the contract, together
+with the assignment in bead af-2c7791e3 (PR #157). Verification points for self-verify:
+1. Story subject: the work merged in PR #157 (resolves #156): the operator decision ledger (`af decision`
+   verbs, the web console Decisions page), `haiku_subagent_steps` routing opted-in steps' sub-agents to
+   Haiku, loopback console writes without a session token, `quickdocker.sh --name`, the amended ADR-030
+   pin rule in advisory issues, and the gh / OpenObserve / litellm pins. Lead with what an operator can DO
+   and the outcome they get. No limits, gotchas or "worth saying plainly" asides (Voice calibration
+   2026-11-01). Security implications first where the story touches them (pins off known advisories).
+2. Every command, flag, count and agent name in public copy is checked against source before it is
+   written (runbook "Honesty"; Claim Verification Map). Anything that can't be verified is omitted and
+   flagged.
+3. Tier B is draft-only: the operator posts. Drafts are presented inline in a GitHub PR, never as a
+   worktree path (runbook §0 review surface).
+4. Branch → PR; only the operator merges; never push to `main` (runbook §0).
+5. Operator voice: spaced hyphens " - ", no em dashes in his copy, no self-congratulatory emotion, show
+   real output, no operator-facing diagnostic commands. Short LinkedIn (~140 words, two-link footer).
+
+## Step 5 — Tests on main
+
+HEAD = origin/main = `6bebcd73`, so no checkout or stash was needed. `make test` (root module,
+`go test ./...`) → every package `ok`, exit 0 (`internal/cmd` 228.956s). Main is green.
+
+Main CI (`gh run list --branch main --workflow test`): the push run on `6bebcd73` (51685237963) and the
+scheduled runs on 2026-12-25, 12-26 and 12-27 all succeeded. Before #157, the scheduled runs on
+`4117dc12` failed every day from 2026-12-17 to 2026-12-24 (eight red runs). Each was the
+`advisory-decay` job (the other jobs were skipped). Run 51516977901 lists UNEXCUSED advisories against
+`cli/cli 2.106.0` (GHSA-jxhj-jfw3-9f2v) and `openobserve/openobserve v1.1.2` (GHSA-w566-g8gq-53q4 and
+more). #157 moved gh to 2.108.0 and OpenObserve to v1.2.0, and main went green on the merge. No failure to
+file. Nothing blocks a release.
+
+## Step 6 — Phase 1 audit
+
+Wrote `.marketing/cycle-af-2c7791e3-audit.md` (Snapshot, Development, NEW, claim-verification table,
+STALE with fixes, STORY-WORTHY). Findings in brief:
+- Surface unchanged since last cycle (description, 18 topics, pinned repos, homepage). Latest release
+  v0.7.0; no release contains #157.
+- #157 (307 files) touched neither README.md nor CHANGELOG.md, so all of it is untold.
+- STALE, 9 items, each with a fix: #157 made the supervisor the decision facilitator ("never takes a
+  formula and is never slung one", `supervisor.md.tmpl:5`) and the template fallback `autonomous`
+  (`identity.go:28`). README §2/§3 still send work to the supervisor and README:287 /
+  docs/formulas.md:103 still say "generic supervisor template". docs/agent-lifecycle.md repeats the
+  supervisor-as-worker wording and has a SessionStart description stale since #104. CHANGELOG has no
+  #157 entry.
+- VERIFIED: 28 formulas, 13 skills, every Command Reference verb and flag, release binaries,
+  `--no-telemetry`, web/README multiple factories.
+- Claim Verification Map extended in `approach.md` with a row for agent-role and template-fallback
+  claims.
+- STORY-WORTHY: (1) the Decisions tab; (2) the daily audit caught it, the pins moved, a second time;
+  (3) Haiku sub-agent routing (no routed launch on record yet).
+
+## GATE-1
+
+1. **STALE claims backed by Claim Verification Map evidence, not memory — yes.** Every STALE row in the
+   audit cites a file:line or command output. Quoted from `cycle-af-2c7791e3-audit.md`:
+   - README:180–184 → "`supervisor.md.tmpl:5` "You are not a worker. The supervisor never takes a formula
+     and is never slung one"; USING_AGENTFACTORY.md:84–86"
+   - README:286–287 → "`internal/templates/identity.go:28` `templateRole = entry.Type` →
+     `autonomous.md.tmpl`; USING_AGENTFACTORY.md:727, :795"
+   - docs/agent-lifecycle.md:51–58 → "`internal/claude/config/settings-autonomous.json:81–96` declares
+     three separate entries … `internal/cmd/prime.go:280–281` "a hook prime delivers no identity""
+   - CHANGELOG.md → "no entry for #157; top section is `## v0.7.0 — 2026-12-14`"
+   The cited USING_AGENTFACTORY.md lines (57, 94, 104, 393, 496, 606, 727, 795) were re-checked with
+   `grep -n` before this gate. The map lacked a row for agent-role / template-fallback claims; that row
+   was added to `approach.md` `## Claim Verification Map` in Step 6.
+2. **NEW features absent from `announced-ledger.md` — yes, checked.** `grep -c -i` on the ledger for
+   `af decision`, `Decisions`, `decision ledger`, `haiku_subagent`, `Haiku`, `--name`, `first click`,
+   `session token`, `pin never`, `backwards`, `2.108`, `v1.2.0`, `1.114.1`, `a2a-sdk`, `mutation`,
+   `improve-agent`, `perfeval`, `ADR-007`, `autonomous.md` → 0 for every term. The only `decision`
+   matches (ledger lines 27, 35, 49, 53) are prose about operator choices ("by operator decision"), not
+   the feature. Audit: "All of #157 is untold. Nothing from it is in the README, the CHANGELOG or any
+   release."
+3. **Snapshot is current — yes.** Re-taken at 2026-12-27T14:58:24Z: description "Multi-agent
+   orchestration CLI for Claude Code — declarative TOML workflows, autonomous agents,
+   context-compression recovery, inter-agent mail."; topics=18; release v0.7.0 2026-12-14T12:50:03Z;
+   homepage the cycle af-b6091b1a Medium URL. Audit snapshot: "Topics: 18 …", "Latest release:
+   **v0.7.0**, published 2026-12-14T12:50:03Z", "Homepage: https://medium.com/@glennstempeck/my-factory-
+   could-already-take-a-github-issue-…" — identical.
+4. **gh calls skipped for auth/scope — none.** `gh api user` (→ `stempeck`), `gh repo view`,
+   `gh api graphql` pinnedItems, `gh pr view 157`, `gh run list`, `gh run view --log-failed` and
+   `gh release view v0.7.0` all returned data. No scope hint appeared.
+
+GATE-1 VERDICT: PASS
+
+## Step 8 — Phase 2 story proposal
+
+`flagship_hint` is empty, so the NEW list was ranked on the runbook's four criteria. Wrote
+`.marketing/cycle-af-2c7791e3-story.md` with the pick, a six-row ranking table, the rationale, SHOW-IT
+plan, supporting Tier A list, the release flag (v0.8.0 is the operator's call at deliver), the channel
+default, and an untouched `## Operator Decision` form.
+
+- Pick: **the Decisions tab and the decision ledger** (#157 headline). HIGH on pain, demo, fit and reach.
+- Supporting: the pins moving off advisories again (rank 2); Haiku sub-agent routing (rank 3, README and
+  release notes only, as the operator set token economics aside as a social story on #125); `--name`,
+  first-click console writes, fable-review (release notes).
+- Angle claims were checked against the shipped page: `index.html:554` (halt meter), `:564` ("Halted
+  only"), `:616–617` ("Nothing needs you" after the last sweep), `app.js` (51 `rephrase` matches), and
+  `supervisor.md.tmpl` (restart of a stopped raiser after delivery).
+- SHOW IT: a scratch-factory Playwright capture of the real Decisions page. This factory's ledger is empty,
+  so the piece claims no decision from a real run.
+- Channel default: Medium draft only (the operator chose Medium only on #144 and #151).
+
+## Step 9 — GATE 2 (story approval) — HOLD
+
+- `cycle-af-2c7791e3-story.md` ends with the untouched `## Operator Decision` form (Decision/Notes blank).
+- Operator notified on GitHub: **#158** "MARKETING CYCLE af-2c7791e3: story pick awaiting approval"
+  (https://github.com/stempeck/agentfactory/issues/158), 2026-12-27. The proposal is inline in the issue
+  (pick, angle, why, SHOW-IT plan, supporting beats, ranking, Tier A list, v0.8.0 heads-up, channels, the
+  three keywords). No af-mail fallback was needed.
+- HOLD: no `af done` until a real decision is recorded in the story form. Watching #158 comments and the
+  af inbox (cycle af-48b34859's decision arrived by web-console mail, not on GitHub).
+- **Resolved 2026-12-27T15:10:35Z:** #158 comment by `stempeck` (OWNER, not via an app): "APPROVE"
+  (https://github.com/stempeck/agentfactory/issues/158#issuecomment-8123454331). Accepted as the operator:
+  no agent was tasked to answer #158, no relay mail exists, and it is the operator's terse register. No
+  notes, so the proposal defaults hold (Medium draft only, scratch-factory figure, angle as written).
+  Recorded verbatim in the story form; acknowledged on #158 and the issue closed. `af mail inbox` → no
+  unread messages.
+
+## Step 10 — Phase 3 Tier A refresh
+
+All nine STALE claims fixed, plus the flagship and supporting features documented:
+- README §2: `af up` (starts the startup.json agents — manager and supervisor — and the watchdog;
+  `af up --help`), and "The supervisor is not a worker" with a link to §6. §3: dispatch example is
+  `af sling --agent rapid-implement "<issue URL>"` (USING_AGENTFACTORY.md:94); the supervisor mail example is
+  gone. Custom-agents step 3: "generic autonomous template" (`identity.go:28`). [STALE 1–4]
+- docs/formulas.md:103 "generic autonomous template". docs/agent-lifecycle.md: mail example to
+  `researcher`; "An autonomous agent needs no operator attention…" plus the Decisions pointer; SessionStart
+  described as three entries (`settings-autonomous.json:81–96`), identity from `CLAUDE.md`
+  (`prime.go:280–281`). [STALE 5–8]
+- CHANGELOG `## Unreleased` for #157 (intro, Decisions, Haiku routing, Also). [STALE 9]
+- README additions: new **§6 "Answer what your agents ask, from one page"**; Decisions in the Web Console
+  list plus "every write works at the first click" on loopback; `af decision list [--json]` in the
+  Messaging command block; a `haiku_subagent_steps` paragraph in Observability; `--name` in the Docker
+  install section.
+
+Verification of the new text (Claim Verification Map + the new roles row): `af up --help` (startup.json,
+watchdog); `af decision list` (human and `--json`, exit 0); `af decision --help` (13 verbs);
+`index.html:25,554,559–575,616–617` (nav count, halt meter, Open/Rephrasing/Decided, Halted only, Source
+Mail/Doc/Gate/Review, Location On a PR/Branch only, "Nothing needs you"); `supervisor.md.tmpl` (finds the
+questions, delivers, restarts a stopped raiser, never answers for the operator); `watchdog.go:814,957`
+(no nudge while holding on a blocking decision); `startup.go:153` (`subagent_route`); `USING_TOKENOMICS.md:179`
+anchor; `quickdocker.sh:12,346–349` (`--name`, `af_<name>`, `--web/--shell/--codex-auth`);
+`internal/config/dispatch.go:20` (`repos`); `server.go:202,442` + `afweb/main.go:134` (token only off
+loopback, still printed at startup); `quickstart.sh:75,87,844` (OpenObserve v1.2.0, gh 2.108.0, downgrade
+refusal); `py/litellm-requirements.txt:9,1543` (a2a-sdk 1.1.0, litellm 1.114.1); ADR-030:134 (amendment);
+`advisory_decay_test.go` (exception excuses nothing / pin falls back). Anchors checked:
+`#6-answer-what-your-agents-ask-from-one-page`, `#messaging`, `USING_AGENTFACTORY.md#decisions`,
+`USING_TOKENOMICS.md#sub-agent-model-routing`.
+
+Issues: none filed. No real product gap was found beyond the docs this branch fixes. A formula-improvement
+candidate goes in the report instead: marketing-cycle still sends its operator decisions only as GitHub
+issues, so they don't appear on the new Decisions page (only `fable-implement` calls `af decision raise`).
+
+Release decision for deliver-tier-a (noted, not executed): #157 is merged (`6bebcd73`) and unreleased. A new
+operator surface, a changed supervisor role and pins off known advisories is a meaningful boundary for
+**v0.8.0**. Main is green (push run 51685237963 and three scheduled runs). The operator decides at deliver.

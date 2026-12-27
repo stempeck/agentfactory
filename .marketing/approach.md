@@ -251,6 +251,9 @@ calibration — 2026-11-01". New calibration source: cycle-af-a6b105d1-medium.md
 ## Claim Verification Map
 Commands/flags: grep `internal/cmd/`. Shipped formulas: count `internal/cmd/install_formulas/`.
 Skills: `.claude/skills/`. Test command: `make test` (never `make test-integration` locally).
+Agent roles and template fallback (what an agent is for, what it falls back to):
+`internal/templates/roles/<role>.md.tmpl`, `internal/templates/identity.go` (RenderIdentity),
+`internal/cmd/seed_configs.go` (builtinRoleEntries), `.agentfactory/startup.json` `agents`.
 Build: `go build ./...`.
 
 ## Verification Capability
