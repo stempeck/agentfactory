@@ -385,3 +385,11 @@ docs/agent-lifecycle.md, docs/formulas.md, `.marketing/approach.md` (one verific
    live Medium URL's slug differs from the draft title, which Phase 6 checks against the approved copy.
 
 SELF-REVIEW VERDICT: PASS
+
+## Step 15 — tests and build
+
+- `make build` (runbook build) → exit 0, `./af` built from `cce0ee3f`.
+- `make test` (runbook test command; never test-integration locally) → exit 0, 24 packages `ok`, no FAIL.
+- Branch is docs and `.marketing/` only (no `.go`, no `web/`), so the web module is untouched; CI `web-unit` covers it.
+- PR #159 CI on `1622aeb3` at 17:08Z: advisory-decay, regen, toml-conformance, unit (5m18s), web-unit,
+  supply-chain-lint pass; integration pending; license/cla pending as on every PR (shared login).
