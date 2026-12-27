@@ -454,3 +454,17 @@ SELF-VERIFY VERDICT: PASS
     `af version v0.8.0`.
 
 STEP-17 EXIT: PR merged; release cut because the decision was YES.
+
+## STEP-18 PHASE 5 — PUBLISH SUPPORT: RESOLVED (2026-12-27)
+
+- Medium: **PUBLISHED by the operator** before this step, from revision 3 (READY "Publish revision 3 as written").
+  URL recorded in the READY answer on af-73ff67de (Decisions page, via web, 17:05:27Z; confirmed in
+  `af decision list --json`). LinkedIn: **SKIP** (#158 default plan, restated in the same note).
+- Checklist written: `.marketing/cycle-af-2c7791e3-publish-checklist.md`, `## Operator Record` filled from that answer
+  verbatim with provenance; it lists the post-publish checks Phase 6 runs against the live page.
+- Paste vehicle: not refreshed; the operator had already published from it. Phase 6 deletes it.
+- Notify issue #162 opened from the checklist (`--body-file`) and closed at once with a resolution comment, since the
+  gate's condition (every piece has a URL or SKIP) was already met.
+- Homepage: recorded URL's host `https://medium.com` matches `### homepage-allowlist` → `gh repo edit --homepage`
+  set; read back as the new Medium URL (was the cycle af-b6091b1a article). A plain curl gets 403 from Medium (bot
+  block), so Phase 6 checks the page in a browser.
