@@ -323,3 +323,25 @@ GATE-3 VERDICT: PASS
     this" (`app.js:4472,4476`).
   - paste vehicle re-rendered (25 blocks, 2 images, the placeholder in red dashes); headless screenshot shows
     no literal markdown.
+- **2026-12-27T16:31–16:32Z — operator answers on the Decisions page (web):**
+  - `af-dbd3b326` "Release v0.8.0 for #157?" → **v080** "Release v0.8.0 when #159 merges" (16:31:22Z; delivered by
+    mail af-6e2a70ea, acknowledged). Step 17 therefore renames the CHANGELOG's Unreleased section to v0.8.0 on
+    #159 before the merge, then tags the merge commit and publishes the release with binaries and SHA256SUMS.
+  - `af-ec2b8066` (the supervisor's DOC decision for revision 2's form) → **EDITED** (16:32:17Z; mail af-4353b421),
+    verbatim: "I made a decision so that you can now capture the decision screenshot to include in the article.
+    Include the screen as intended, and then we'll do one more cycle of feedback after I can review." Direction,
+    not text; and it asks for another review round, so the form's Decision stays blank and the HOLD continues.
+- **Figure 3 captured (16:36Z):** `cycle-af-2c7791e3-screen-decided.png`, the decided dialog for af-dbd3b326
+  (ACKNOWLEDGED; the answer; "Answer mailed to marketing-cycle. Acknowledged by marketing-cycle."; Raised →
+  Answered · web → Delivering → Delivered mail af-6e2a70ea → Acknowledged). Read-only: the Playwright script
+  aborts every non-GET request; the ledger thread for af-dbd3b326 shows no entry after the 16:32:33Z delivery.
+- **Bug found while capturing → issue #161:** with 0 open decisions, the Decided segment and the quiet card's
+  "Review the 3 decided" button show no signs (`app.js:3226` sets `ledgerState='empty'`; `dcRenderBands`
+  returns at `app.js:3592` unless the state is ok/offline). So figure 3 was opened through the route a sign
+  click takes (`AppViewModel.navigate('decisions/<id>')`, `app.js:3072`): the same dialog, reached without the
+  missing sign. The claim "Under Decided, each answer shows where it landed" (article, README §6,
+  USING_AGENTFACTORY.md, CHANGELOG) holds only while something is open; flagged to the operator on #159, not
+  changed on my own.
+- **Revision 3** of `cycle-af-2c7791e3-medium.md`: placeholder → figure 3, one caption sentence, header
+  provenance, changes 8–10 enumerated, the af-ec2b8066 answer recorded verbatim in the form's review line.
+  Paste vehicle re-rendered (26 blocks, 3 images, all load at 2800×2000, no literal markdown).

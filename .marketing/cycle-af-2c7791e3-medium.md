@@ -1,17 +1,23 @@
 <!-- DRAFT — cycle af-2c7791e3 flagship: the Decisions tab and the decision ledger (#157, resolves #156).
      Long-form / Medium ONLY. LinkedIn is SKIP: you approved the default "Medium draft only" plan on #158.
-     REVISION 2 — reconciled with your three inline review comments on PR #159 (2026-12-27 15:48–15:49Z).
-     Every change is enumerated at the bottom; my revision-1 text is kept under REFERENCE ONLY.
+     REVISION 3 — adds the Decided figure you made possible by answering the release question on the page
+     (your EDITED answer on af-ec2b8066, 2026-12-27 16:32Z). Revision 2 reconciled your three inline review
+     comments on PR #159 (15:48–15:49Z). Every change is enumerated at the bottom; my revision-1 text is kept
+     under REFERENCE ONLY.
      Voice calibrated against your newest finals: the live cycle af-b6091b1a article (your title), your
      reconciled PR #129 text (cycle-af-a6b105d1-medium.md), and the cycle-1 LinkedIn hook.
      Rules held to: lead with what you DO and the outcome; no self-congratulatory emotion; no limits, gotchas
      or "worth saying plainly" asides; no operator-facing diagnostic commands; no detail that isn't the story
      (your "tmi" and session-token comments); spaced hyphens " - ", CAPS, Q&A rhythm, first person.
-     Both figures are real, read-only screenshots of YOUR running console (webui pid 3751) at 15:53Z: the
-     capture script only clicked the Decisions tab and one decision sign, and blocked every non-GET request
-     (none was attempted). The two decisions on them are real: af-dbd3b326 (the v0.8.0 release question this
+     All three figures are real, read-only screenshots of YOUR running console (webui pid 3751); every capture
+     script blocked every non-GET request. Figures 1 and 2 (15:53Z): the script only clicked the Decisions tab
+     and one decision sign. The two decisions on them are real: af-dbd3b326 (the v0.8.0 release question this
      cycle needs at its deliver step, raised with af decision raise) and af-9850fa4d (this article's own
-     READY/EDITED/SKIP form, which the supervisor found on PR #159 by itself). Nobody answered either.
+     READY/EDITED/SKIP form, which the supervisor found on PR #159 by itself); neither was answered then.
+     Figure 3 (16:36Z): af-dbd3b326 after YOU answered it on the page (16:31Z, "Release v0.8.0 when #159
+     merges"). Nothing was open at that moment, and the Decided wall then shows no signs (a bug, filed as
+     #161), so the script opened the dialog through the same route a click on its sign takes
+     (app.js:3072, AppViewModel.navigate('decisions/af-dbd3b326')). The dialog is exactly what a click opens.
      Tier B: YOU publish by pasting into Medium. I never post. Your edits are canonical.
      The italic line under the title goes in Medium's SUBTITLE field, not the body. -->
 
@@ -43,7 +49,9 @@ The question, and the options with what each one IMPLIES - so I'm choosing betwe
 
 Under **Decided**, every answer shows where it went = delivered to the waiting agent with its mail id, or written into the document with its commit. And an agent that had stopped while it waited on you gets started again.
 
-[FIGURE: Decided view — NOT YET CAPTURED. It exists once you answer the release question on the page (Send to supervisor) and the supervisor delivers it; I then capture the Decided sign showing where your answer landed, with its mail id, and embed it here. If you'd rather not answer there, this mark and its sentence come out.]
+[FIGURE: cycle-af-2c7791e3-screen-decided.png — CAPTURED. The decided dialog for af-dbd3b326 "Release v0.8.0 for #157?" in the same console, 2026-12-27 16:36Z: ACKNOWLEDGED, answered 5m ago via web, PR #159 and branch af/marketing-cycle-171d54, THE ANSWER "Release v0.8.0 when #159 merges / Answered here, on the web", WHERE IT WENT "Answer mailed to marketing-cycle. Acknowledged by marketing-cycle.", WHAT HAPPENED Raised 44m ago → Answered 5m ago · web → Delivering → Delivered mail af-6e2a70ea → Acknowledged 4m ago, "This decision is closed and kept as a record. To reopen it, ask the supervisor.", History · 4, Back to the wall. Embedded in cycle-af-2c7791e3-paste.html.]
+
+That's my answer to the release question above = mailed to the marketing agent, delivered with its mail id, and acknowledged.
 
 When it's quiet, the page says "Nothing needs you" - but only after the supervisor's last sweep actually found no open question. If the page can't read the ledger, it tells you so, instead of showing an empty list that looks like good news.
 
@@ -74,8 +82,25 @@ Learn it, Live it, Share it!
      - "Every question my AI agents need me to answer, on one page."
      - "My agents ask. The supervisor collects. I answer once." -->
 
-<!-- Every change made to reconcile your PR #159 review (voice law). Your comments were direction, not
-     replacement prose, so there is no text of yours to lift verbatim:
+<!-- REVISION 3 — every change made for your EDITED answer on af-ec2b8066 (Decisions page, 2026-12-27
+     16:32:17Z), verbatim: "I made a decision so that you can now capture the decision screenshot to include in
+     the article. Include the screen as intended, and then we'll do one more cycle of feedback after I can
+     review." Direction, not replacement prose, so there is no text of yours to lift verbatim:
+
+     8. The "Did it land?" placeholder (revision-2 change 5) is replaced by the captured figure 3
+        (cycle-af-2c7791e3-screen-decided.png): the decided dialog for af-dbd3b326 with your answer, where it
+        went, and the Raised → Acknowledged timeline with mail id af-6e2a70ea.
+     9. One sentence added under figure 3, in the same pattern as the line under figure 1: "That's my answer
+        to the release question above = mailed to the marketing agent, delivered with its mail id, and
+        acknowledged."
+     10. Header comment: revision 3, and the provenance of figure 3 (including how it was opened, see #161).
+
+     Not changed, and yours to decide: "Under **Decided**, every answer shows where it went" holds only while at
+     least one decision is still open. With nothing open, the Decided wall shows no signs (#161). The README,
+     USING_AGENTFACTORY.md and CHANGELOG on PR #159 say the same thing. -->
+
+<!-- REVISION 2 — every change made to reconcile your PR #159 review (voice law). Your comments were
+     direction, not replacement prose, so there is no text of yours to lift verbatim:
 
      YOUR CUTS:
      1. Comment 5067123914 ("tmi"): removed " - packages my agents run on while they hold my credentials"
@@ -133,5 +158,8 @@ Learn it, Live it, Share it!
    SKIP to drop this piece this cycle.)
 - Review so far: EDITED-direction via three inline comments on PR #159 (ids 5067123914, 5067127626,
   5067131350, by `stempeck`, OWNER, 2026-12-27T15:48–15:49Z), relayed by your web-console mail af-20b57de7
-  ("See my unresolved comments on the PR and please address them"). Reconciled above as revision 2; your
-  READY / EDITED / SKIP on revision 2 is still open.
+  ("See my unresolved comments on the PR and please address them"). Reconciled above as revision 2.
+- Revision 2 answer: EDITED-direction on the Decisions page (af-ec2b8066, via web, 2026-12-27T16:32:17Z):
+  "I made a decision so that you can now capture the decision screenshot to include in the article. Include
+  the screen as intended, and then we'll do one more cycle of feedback after I can review." Reconciled above
+  as revision 3. Your READY / EDITED / SKIP on revision 3 is still open.
