@@ -17,8 +17,8 @@ than one factory; and the GitHub CLI, OpenObserve and LiteLLM pins move off know
   belongs to, and a meter that fills the longer an agent has been halted waiting on you. Filter to
   Open, Rephrasing or Decided, to halted only, by source (mail, document, gate, review), or to
   decisions on a pull request or on a branch only. (#157)
-- Pick an option and press **Send**, or **Rephrase** to have the supervisor rewrite the question and
-  put it back. Under Decided, each answer shows where it landed: delivered to the waiting agent with
+- Pick an option and press **Send to supervisor**, or **Rephrase this** to have the supervisor rewrite
+  the question and put it back. Under Decided, each answer shows where it landed: delivered to the waiting agent with
   its mail id, or written into the document with its commit. A waiting agent that had stopped is
   started again. "Nothing needs you" appears only after the supervisor's last sweep found no open
   question, and a ledger the page cannot read is reported as such, never shown as an empty list.

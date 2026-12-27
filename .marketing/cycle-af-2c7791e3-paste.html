@@ -6,8 +6,7 @@
      Title (type into Medium's title):   I used to tell my agents to &quot;just make a reasonable decision.&quot; Now every question they have is on one page.
      Subtitle (small-T style; also Google's meta description):
        A decision ledger for autonomous Claude Code agents - multi-agent orchestration where agents ask, a supervisor collects, and you answer once.
-     Images load from the relative src beside this file (.marketing/). The repo link is stable; there is no
-     not-yet-live URL in this piece. Regenerable; deleted at Phase 6. -->
+     Images load from the relative src beside this file (.marketing/). The repo link is stable; one figure (the Decided view) is NOT YET CAPTURED and shows as a red dashed placeholder until it is. Regenerable; deleted at Phase 6. -->
 <style>body{max-width:720px;margin:40px auto;font:18px/1.6 Georgia,serif;color:#222}pre{background:#f4f4f4;padding:12px;overflow:auto;font-size:14px}code{font-family:Menlo,monospace;font-size:.9em}img{max-width:100%}</style>
 </head><body>
 
@@ -17,21 +16,33 @@
 
 <h2>One page, every question</h2>
 
-<p>Open the web console and click <strong>Decisions</strong>. The count in the nav tells you how many are open. Every question any agent is waiting on, across all open work, is a sign on that page = the question, the options, what each option implies, and the pull request or branch it belongs to. Its light-bar is a halt meter: it fills the longer an agent has been waiting on you (amber when an agent is halted on it, cyan when it was found in a doc or a review).</p>
+<p>Open the web console and click <strong>Decisions</strong>. The count in the nav tells you how many are open. Every question any agent is waiting on, across all open work, is a sign on that page = the question, the pull request or branch it belongs to, who raised it and how long it's been open. Its light-bar is a halt meter: it fills the longer an agent has been waiting on you (amber when an agent is halted on it, cyan when it was found in a doc or a review).</p>
 
-<p>Pick an option and press <strong>Send</strong>. No token, no terminal, no command. Question confusing? <strong>Rephrase</strong> - say what's unclear, and the supervisor rewrites the question and its options and puts it back on the page.</p>
+<img src="cycle-af-2c7791e3-screen-wall.png" alt="The agentfactory Decisions page with two open decisions: one the supervisor found in a draft on pull request 159 (publish, edit or skip?), and one an agent raised (Release v0.8.0 for #157?)">
 
-<p>Did it land? Under <strong>Decided</strong>, every answer shows where it went = delivered to the waiting agent with its mail id, or written into the document with its commit. And an agent that had stopped while it waited on you gets started again.</p>
+<p>That's my own factory while this article was waiting on me. Both questions come from the agent that runs this repo's marketing cycle. The one on the right it raised itself = should this release go out as v0.8.0? The one on the left NOBODY raised. The agent had asked me, in the draft on its pull request, whether this very article is READY, EDITED or SKIP - and the supervisor found that question during its sweep and put it on the page, options and all.</p>
 
-<img src="cycle-af-2c7791e3-screen-decisions.png" alt="The agentfactory web console Decisions page: Nothing needs you, the supervisor online and swept minutes ago, 0 open, 0 halted, 0 decided, with the Open, Rephrasing and Decided filters, Halted only, Source and Location filters, and the halt-meter legend">
+<h2>Pick an answer</h2>
 
-<p>That's my own factory between runs. And it only says "Nothing needs you" after the supervisor's last sweep actually found no open question. If the page can't read the ledger, it tells you so, instead of showing an empty list that looks like good news.</p>
+<p>Click a sign and you get the whole decision:</p>
+
+<img src="cycle-af-2c7791e3-screen-pick.png" alt="The decision dialog for Release v0.8.0 for #157?: three options, each with what it implies, an optional note, where the answer goes, and the Rephrase this and Send to supervisor buttons">
+
+<p>The question, and the options with what each one IMPLIES - so I'm choosing between consequences, not guessing what "option 2" means. Pick one, add a note if the agent should know why, and the dialog tells you where your answer goes before you send it. Press <strong>Send to supervisor</strong>. No token, no terminal, no command. Question confusing? <strong>Rephrase this</strong> - say what's unclear, and the supervisor rewrites the question and its options and puts it back on the page.</p>
+
+<h2>Did it land?</h2>
+
+<p>Under <strong>Decided</strong>, every answer shows where it went = delivered to the waiting agent with its mail id, or written into the document with its commit. And an agent that had stopped while it waited on you gets started again.</p>
+
+<p style="border:2px dashed #c00;padding:8px;color:#c00">FIGURE: Decided view — NOT YET CAPTURED. It exists once you answer the release question on the page (Send to supervisor) and the supervisor delivers it; I then capture the Decided sign showing where your answer landed, with its mail id, and embed it here. If you&#x27;d rather not answer there, this mark and its sentence come out.</p>
+
+<p>When it's quiet, the page says "Nothing needs you" - but only after the supervisor's last sweep actually found no open question. If the page can't read the ledger, it tells you so, instead of showing an empty list that looks like good news.</p>
 
 <h2>Who finds the questions?</h2>
 
 <p>The supervisor. It has one job now: it's the decision facilitator. It sweeps the agents' halt mail, open questions in design docs and plans on unmerged branches and pull requests, feedback gates and review threads, tracks every one of them into a decision ledger, and carries your answers back. It takes no formula work, and a fresh factory starts it for you.</p>
 
-<p>An agent's formula can raise its question as a typed decision with options (<code>fable-implement</code> does), so it shows up ready to answer instead of as a paragraph you have to decode. And the watchdog leaves an agent alone while it's holding on a question for you - waiting on you isn't stalling.</p>
+<p>An agent can also raise its question directly, as a typed decision with options (<code>fable-implement</code> does, and so did my marketing agent for the release question above), so it shows up ready to answer instead of as a paragraph you have to decode. And the watchdog leaves an agent alone while it's holding on a question for you - waiting on you isn't stalling.</p>
 
 <p>Only YOU answer. The supervisor never answers for you, and an answer that shows up by mail (signed by you, or from another agent trying to be helpful) is recorded as a note while the question stays open. "A reasonable decision" isn't something an agent gets to make on my behalf anymore.</p>
 
@@ -40,9 +51,8 @@
 <h2>Also landed with it</h2>
 
 <ul>
-<li><strong>Every web console write works at the first click</strong> - Send, Rephrase, and the formula editor's Save and Generate no longer ask for a session token on the default loopback console.</li>
 <li><strong>More than one factory per repo</strong> - <code>./quickdocker.sh owner/repo --name review</code> creates a second container for the same repository, and <code>--name review --shell</code> gets you back into it.</li>
-<li><strong>The daily audit caught it, the pins moved.</strong> From December 17 to December 24 the daily advisory audit on main was red on advisories against LiteLLM, the GitHub CLI and OpenObserve - packages my agents run on while they hold my credentials. This change moves gh to 2.108.0, OpenObserve to v1.2.0 and LiteLLM to 1.114.1, and main went green on the merge.</li>
+<li><strong>The daily audit caught it, the pins moved.</strong> From December 17 to December 24 the daily advisory audit on main was red on advisories against LiteLLM, the GitHub CLI and OpenObserve. This change moves gh to 2.108.0, OpenObserve to v1.2.0 and LiteLLM to 1.114.1, and main went green on the merge.</li>
 </ul>
 
 <h2>Get it</h2>

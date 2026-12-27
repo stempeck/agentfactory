@@ -299,3 +299,27 @@ GATE-3 VERDICT: PASS
 - HOLD: no `af done` until a real decision is recorded in the draft form. Watching #159 (issue comments,
   reviews, inline review comments), #160 and the af inbox, counting only `stempeck` (CLAassistant comments on
   every PR).
+- **2026-12-27T15:48–15:49Z — operator review (EDITED direction):** three inline comments on PR #159 by
+  `stempeck` (OWNER): 5067123914 ("…while they hold my credentials." is tmi, remove it), 5067127626 (no point
+  mentioning a session token nobody used; a bug/fix introduced while adding the Decisions UI, not article
+  material), 5067131350 (capture a screenshot with a decision on it, plus a second of the decision-selection
+  screen with multiple options; "let's tell the entire story!"). Relayed by web-console mail af-20b57de7.
+  Reconciled as revision 2 of `cycle-af-2c7791e3-medium.md`, every change enumerated in the file and the
+  revision-1 text kept under REFERENCE ONLY:
+  - cuts applied: the credentials clause, and the first-click/session-token bullet (also removed from the
+    README web-console paragraph; the CHANGELOG keeps its line because v0.7.0's formula-editor Save did prompt
+    for the token: v0.7.0 `server.go:1189` guardWrite, `app.js:37` prompt).
+  - figures: raised the real release question this cycle needs at deliver, `af decision raise` →
+    **af-dbd3b326** "Release v0.8.0 for #157?" (three options with implications, non-blocking). The supervisor
+    had already tracked **af-9850fa4d** by itself (kind DOC, detected scan, source PR #159 Medium draft form).
+    Captured read-only from the operator's console (pid 3751) with a Playwright script that blocks every
+    non-GET request (none attempted): `cycle-af-2c7791e3-screen-wall.png` (2 open decisions) and
+    `cycle-af-2c7791e3-screen-pick.png` (the dialog for af-dbd3b326: 3 options + implications, note, "Where it
+    goes: Will be mailed to marketing-cycle, which is online.", Rephrase this / Send to supervisor). Nothing was
+    selected or sent. The "Nothing needs you" figure was removed (`git rm`).
+  - story told end to end: new "Pick an answer" and "Did it land?" sections; a third figure mark (Decided
+    view) NOT YET CAPTURED, which exists only once the operator answers af-dbd3b326 on the page.
+  - button labels made exact everywhere (article, README §6, CHANGELOG): "Send to supervisor", "Rephrase
+    this" (`app.js:4472,4476`).
+  - paste vehicle re-rendered (25 blocks, 2 images, the placeholder in red dashes); headless screenshot shows
+    no literal markdown.

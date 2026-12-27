@@ -260,8 +260,8 @@ Open the [web console](#web-console-optional) and click **Decisions**. Every que
 on you for, across all open work, is on one page, and the count in the navigation bar says how many are
 open. Each decision shows its question, its options and what each option implies, the pull request or
 branch it belongs to, and a meter that fills the longer an agent has been halted waiting on you. Pick an
-option and press **Send**, or ask for a **Rephrase** and the supervisor rewrites the question and puts it
-back. Under Decided, each answer shows where it landed: delivered to the waiting agent with its mail id, or
+option and press **Send to supervisor**, or **Rephrase this** and the supervisor rewrites the question and
+puts it back. Under Decided, each answer shows where it landed: delivered to the waiting agent with its mail id, or
 written into the document with its commit. A waiting agent that had stopped is started again.
 
 The supervisor keeps this decision ledger. It finds the questions (agents' halt mail, open questions in
@@ -379,8 +379,8 @@ context-fill bar and recovery badges so an exhausted or self-recovering agent is
 from a healthy one), slinging tasks, dispatch status, a **Decisions** page (every question your agents
 need you to answer, answered with one click; see [section 6](#6-answer-what-your-agents-ask-from-one-page)),
 browser **formula authoring**, agent detail with operator mail, design prototypes, settings, and a
-**Telemetry** view (per-step timing plus token and cost usage; see [Observability](#observability)). On
-the default loopback console every write works at the first click. A stopped agent that still has an open
+**Telemetry** view (per-step timing plus token and cost usage; see [Observability](#observability)). A
+stopped agent that still has an open
 formula step shows that step on its Floor card with an **Up** button that starts just that agent, which
 continues from that step, and an agent's session snapshot scrolls back through its earlier output. It is
 a separate Go module under `web/` and is **not** required to run `af`.
