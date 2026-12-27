@@ -25,6 +25,9 @@ audit, story, Tier A, Tier B drafts and publish support. The subject is the work
   (2026-12-24) lists `UNEXCUSED` advisories against `cli/cli 2.106.0` (GHSA-jxhj-jfw3-9f2v) and
   `openobserve/openobserve v1.1.2` (GHSA-w566-g8gq-53q4, GHSA-4pxj-j4h7-jv5f, GHSA-rfwh-rhf9-rpjf and
   more). #157 moved gh to 2.108.0 and OpenObserve to v1.2.0.
+  *Corrected in Phase 4:* the same run also lists 27 UNEXCUSED advisories against `BerriAI/litellm
+  1.112.2` (and 15 against OpenObserve, 1 against gh). The first red run, 49983085413 (2026-12-17), lists
+  22 against litellm and 1 against gh. #157 also moved litellm to 1.114.1.
 - This factory: `af decision list --json` → `state: ok`, supervisor `running: true`, last sweep
   2026-12-27T14:53:53Z `complete: true`, `open: []`, `decided: []`. `af tokenomics status` → tokenomics
   on, sub-agent model routing on, 24 eligible steps from `models.json` `haiku_subagent_steps`,
@@ -165,7 +168,8 @@ Reference; `haiku_subagent_steps` in Observability; `--name` in the Docker insta
    (`af decision raise` → page → Send → Decided shows the mail id). Fit: multi-agent orchestration,
    autonomous agents. Reach: every operator running more than one agent.
 2. **The daily audit caught it, the pins moved — twice** (#157 + #150): eight red scheduled runs
-   2026-12-17 → 12-24 on gh 2.106.0 / OpenObserve v1.1.2 advisories, green at the #157 merge; ADR-030 now
+   2026-12-17 → 12-24 on litellm 1.112.2 / gh 2.106.0 / OpenObserve v1.1.2 advisories (litellm added in
+   Phase 4), green at the #157 merge; ADR-030 now
    says a pin never moves backwards. Fits the security positioning the operator set on #125. Real CI
    output is the figure.
 3. **Run the sub-agent steps you choose on Haiku** (`haiku_subagent_steps`). Demonstrable from

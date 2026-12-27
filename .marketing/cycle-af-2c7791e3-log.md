@@ -81,7 +81,9 @@ scheduled runs on 2026-12-25, 12-26 and 12-27 all succeeded. Before #157, the sc
 `4117dc12` failed every day from 2026-12-17 to 2026-12-24 (eight red runs). Each was the
 `advisory-decay` job (the other jobs were skipped). Run 51516977901 lists UNEXCUSED advisories against
 `cli/cli 2.106.0` (GHSA-jxhj-jfw3-9f2v) and `openobserve/openobserve v1.1.2` (GHSA-w566-g8gq-53q4 and
-more). #157 moved gh to 2.108.0 and OpenObserve to v1.2.0, and main went green on the merge. No failure to
+more). *Corrected in Phase 4:* the same run lists 27 UNEXCUSED advisories against `BerriAI/litellm 1.112.2`
+too, and the first red run (49983085413, 2026-12-17) lists 22 against litellm and 1 against gh. #157 moved
+gh to 2.108.0, OpenObserve to v1.2.0 and litellm to 1.114.1, and main went green on the merge. No failure to
 file. Nothing blocks a release.
 
 ## Step 6 — Phase 1 audit
@@ -250,3 +252,36 @@ docs/agent-lifecycle.md, docs/formulas.md, .marketing/approach.md and this cycle
    `index.html` (floor, sling, dispatch, decisions, prototypes, …).
 
 GATE-3 VERDICT: PASS
+
+## Step 12 — Phase 4 Tier B drafts
+
+- Voice recalibrated first: runbook §1 voice law and the 2026-09-22 / 2026-11-01 calibrations, `## Voice`,
+  cycle-1-linkedin.md top block, cycle-af-50cdad6b-linkedin.md (operator's short edit),
+  cycle-af-a6b105d1-medium.md (operator-reconciled text), and cycle-af-48b34859-medium.md (last approved shape).
+- **Long-form:** `.marketing/cycle-af-2c7791e3-medium.md`, with a DRAFT header, title, subtitle (search phrases:
+  autonomous Claude Code agents, multi-agent orchestration), hook (questions scattered → "just make a
+  reasonable decision") → what shipped (Decisions page, Send / Rephrase / Decided, the supervisor as decision
+  facilitator, only the operator answers, the chat door) → "Also landed with it" (first-click console writes,
+  `--name`, pins off advisories) → repo link → question close + motto. No limits set piece (runbook
+  2026-11-01). The title claims no number. The feedback form is untouched.
+- **Short-form:** not written. The operator approved "Medium draft only, no LinkedIn" on #158 (proposal
+  default), as on #144 and #151.
+- **Figure:** `.marketing/cycle-af-2c7791e3-screen-decisions.png`, a real screenshot of the Decisions page in
+  this factory's own running console (webui pid 3751, `127.0.0.1:44677`), taken read-only. A Playwright script
+  clicked `#nav-decisions` and logged no non-GET request. It shows "Nothing needs you", the supervisor online
+  and swept 7m ago, 0/0/0, every filter, and the halt-meter legend.
+  - Plan change vs. the story: the proposal said the figure would come from decisions raised and answered in a
+    scratch factory. That cannot be done honestly. The console's launch guard (K19,
+    `web/internal/rendezvous/agentsession.go`) refuses to start inside an agent session, and an agent-session
+    `af decision answer` is refused (`decision_authority.go`). Getting around either means scrubbing
+    `AF_ROLE`/`TMUX` to pass as the operator, which is exactly what the guard exists to stop. So there is no
+    open-decision card in the figure. The GATE-4 PR tells the operator this and offers to capture the next
+    real decision in his factory.
+- **Correction found while drafting:** the red advisory runs also flagged `BerriAI/litellm 1.112.2` (22
+  UNEXCUSED on 2026-12-17, 27 on 2026-12-24), not only gh and OpenObserve. The article names all three. The
+  audit, story and Step 5 entries carry a marked correction, and #158 got a correction comment
+  (issuecomment-8123625470).
+- **Paste vehicle:** `.marketing/cycle-af-2c7791e3-paste.html`, rendered by md2paste.py (from memory note
+  2026-12-14T1255Z, with only the ALT map changed): 19 blocks (h2, p, ul, pre/code, one img by relative src).
+  A headless-Chromium screenshot shows no literal `**`, backticks, `#` or `[FIGURE`, and the figure renders.
+  There is no not-yet-live URL in the piece; the repo link is stable.
