@@ -393,3 +393,35 @@ SELF-REVIEW VERDICT: PASS
 - Branch is docs and `.marketing/` only (no `.go`, no `web/`), so the web module is untouched; CI `web-unit` covers it.
 - PR #159 CI on `1622aeb3` at 17:08Z: advisory-decay, regen, toml-conformance, unit (5m18s), web-unit,
   supply-chain-lint pass; integration pending; license/cla pending as on every PR (shared login).
+
+## SELF-VERIFY
+
+Contract: the approved runbook plus bead af-2c7791e3 (PR #157); no design doc (Step 4, points 1–5).
+
+1. **Tier A: every STALE audit claim has its fix in the diff.** Audit STALE 1 README §2 → `af up` + "The supervisor is
+   not a worker"; 2 README §3 → `af sling --agent rapid-implement "<issue URL>"`; 3 README §3 mail → "sling agents …
+   keep in touch with them by mail (see Messaging)"; 4 README custom agents → "generic autonomous template"; 5
+   docs/formulas.md:103 → same; 6 docs/agent-lifecycle.md:77 → `af mail send researcher`; 7 agent-lifecycle.md:84–85 →
+   autonomous agent + Decisions link; 8 agent-lifecycle.md:51–58 → three SessionStart entries, identity from
+   `CLAUDE.md`; 9 CHANGELOG → `## Unreleased` for #157 (renamed v0.8.0 at deliver per af-dbd3b326). The NEW additions
+   (README §6, web-console list, `af decision list`, `haiku_subagent_steps`, `--name`) are all present. **No
+   unverified claim entered:** GATE-3 PASS (every command, flag, count, URL checked against source); revision 2–3
+   edits were checked against `app.js` (button labels l.4472/4476; decided dialog text from the live capture). The one
+   known edge, "Under Decided …" with 0 open (#161), was disclosed to the operator before READY (see SELF-REVIEW 4).
+2. **Tier B: every draft operator-resolved, none self-approved.** Medium: READY on revision 3 by the operator
+   (af-73ff67de, Decisions page, via web, 17:05:27Z; confirmed in the ledger, not from mail alone). LinkedIn: SKIP by
+   the operator (#158 default plan; restated 17:05Z "We will not post LinkedIn this round, only Medium").
+3. **Tier law: zero external posts by me.** Everything I did was on GitHub (issues #158, #160, #161, PR #159 body and
+   comments) or the factory's own ledger (`af decision raise` af-dbd3b326). The operator published the Medium article
+   himself (URL in his READY note). Nothing scheduled.
+4. **Voice law: changes enumerated.** Both EDITED rounds were direction-only (no operator prose to lift); every change
+   is enumerated in `cycle-af-2c7791e3-medium.md` (revision 2: items 1–7; revision 3: items 8–10) with replaced text
+   under REFERENCE ONLY. Publishable body has 0 em dashes. **Deviation fixed here:** the EDITED rule "note it in the
+   runbook's Voice section" had not been done; `approach.md` now has §1 "Voice calibration — 2026-12-27" and a
+   matching `## Voice` update.
+5. **Privacy mode: committed, matches.** `.marketing/` is not git-ignored and appears in the diff next to the docs
+   (SELF-REVIEW 1).
+6. **Process points (Step 4 #3, #4):** the draft was reviewed inline on PR #159, never as a worktree path; nothing
+   pushed to `main`; the operator merges.
+
+SELF-VERIFY VERDICT: PASS

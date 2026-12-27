@@ -86,6 +86,19 @@ Standing rules:
   can't be verified), not disclaimers. Supersedes the 2026-09-22 "state a genuine limit once, inline"
   allowance and the "honest limitations" beat in Step 4.
 
+**Voice calibration — 2026-12-27 (PR #159 review and Decisions-page answers, cycle af-2c7791e3).** Glenn
+answered EDITED twice with direction, not replacement text (three inline comments, then a Decisions-page
+answer), and READY on revision 3. Standing rules:
+- TELL THE ENTIRE STORY, WITH REAL STATE. An empty-state screenshot isn't the story. Show each step of the
+  flow with real data (here: the page with real open decisions, the dialog with several options, the
+  decided record). When a figure needs real state only he can create, ask him for it ("I made a decision so
+  that you can now capture the decision screenshot") and never stage it.
+- NO fixes to bugs introduced while building the same feature (a session token "no one ever used"). Not
+  article material. The CHANGELOG may keep a line that is a real change since the last release.
+- SECURITY FRAMING ONLY WHERE SECURITY IS THE STORY. "packages my agents run on while they hold my
+  credentials" on a pin bump in a feature article was "tmi". The 2026-11-01 "security implications first"
+  rule applies when security is the flagship.
+
 **Honesty:** verify every URL, flag, command, and number against code or a live fetch before it
 enters content; omit and flag what you can't verify. State limitations plainly. Be precise, not
 harsh, about other tools ("no workflow-aware crash recovery", not "no crash recovery" — Claude
@@ -247,6 +260,12 @@ security implications first (stale packages, CVEs), his review prose lifted verb
 operator-facing diagnostic commands (`--check` is manager-level; `af install --agents` is the win), no
 limits/gotchas/"worth saying plainly" asides — focus on what people CAN DO. Full rules in §1 "Voice
 calibration — 2026-11-01". New calibration source: cycle-af-a6b105d1-medium.md (his reconciled text).
+
+Cycle af-2c7791e3 calibration update (2026-12-27): EDITED by direction (PR #159 inline review, then a
+Decisions-page answer), READY on revision 3: tell the entire story with real screenshots of real state at
+each step, no in-feature bug fixes in articles, security framing only when security is the story. Full rules
+in §1 "Voice calibration — 2026-12-27". New calibration source: cycle-af-2c7791e3-medium.md revision 3, and
+the live article, whose title he changed at publish (recorded at Phase 6).
 
 ## Claim Verification Map
 Commands/flags: grep `internal/cmd/`. Shipped formulas: count `internal/cmd/install_formulas/`.
