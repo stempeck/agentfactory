@@ -558,3 +558,21 @@ PHASE-6 VERDICT: PASS
   Phase 6 + paste-vehicle removal, this ledger/report/runbook update) go on a short
   `marketing/cycle-af-2c7791e3-state` branch off `main` `772c2862`, PR'd immediately. No CHANGELOG rename rides along
   this time: it was done on #159.
+
+## STEP-21 — cleanup (2026-12-27)
+
+- The state PR from Phase 7 is #163 (https://github.com/stempeck/agentfactory/pull/163), from
+  `marketing/cycle-af-2c7791e3-state` off `main` `772c2862`. It was built by cherry-picking the four post-merge commits
+  (rebase refused because of the uncommitted harness `CLAUDE.md` rewrite, and the shared stash stack is not used); its
+  tree equals the working branch's.
+- Manifest gate: "MANIFEST: all files accounted for" (the three figures were declared in Phase 7). No
+  `cycle-*-paste.html` remains in `.marketing/` or anywhere in the worktree.
+- The git-ignored agent-dir scratch is deleted: the release build tree and downloaded copy (assets already on the
+  release and checksum-verified), Phase 6 screenshots and fetch dumps, audit/capture scripts, `fig-src/` (figure
+  capture scripts and `md2paste.py`, already verbatim in the vault since 2026-12-14), the `make test` log, issue/PR
+  body drafts, and stale `.agent-checkpoint.json`/`.claude`/`.runtime` shadows a 16:37 compaction left under
+  `scratch/` (the live ones in the agent dir are current). `release-build.sh`/`release-notes.sh` are in the vault
+  (2026-11-29); the new link rewrite + `unwrap.py` were saved verbatim first (2026-12-27T1741Z).
+- Stash: the one entry, "wt-52363c-pr733-cruft-claudemd", belongs to another worktree's session (shared stack), so it
+  is left alone. The working-copy edit to `agents/marketing-cycle/CLAUDE.md` is the harness's worktree path rewrite,
+  not cycle work, and is left uncommitted.
