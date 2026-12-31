@@ -89,9 +89,9 @@ stop paying for a LiteLLM import; and a new factory dispatches at once. (#165)
   `gpt-6-luna` and route every `claude-*` alias to the newest model of its size family, and the shipped
   `codex-subscription` profile moves to those models. The advisory audit reports `models-behind` when a
   harness pin cannot use a model a newer advisory-free release adds ([ADR-030](docs/architecture/adrs/ADR-030-pins-move-to-the-lowest-advisory-free-version-and-hold-while-they-meet-the-bar.md)). (#165)
-- A test process's private tmux server ends with that process, however it ends; a passing
-  `internal/cmd` run used to leave about 408 behind. Nine stub-only test files run once, in the unit job.
-  (#165)
+- A test process's private tmux server ends with that process, however it ends, so test runs no longer
+  leave tmux servers piling up in a long-lived container. Test files that use only stubs and fakes run
+  once, in the unit job, instead of in both jobs. (#165)
 - `recovering` ends when the recovery stops counting; fable-implement's GATE 6 follows the test runner's
   exit status; `af prime`'s pre-flight lists only real missing commands; fable-secure keeps its findings
   at the factory root and out of git. fable-increment, fable-review, rapid-soldesign-engineer, design-v7,
