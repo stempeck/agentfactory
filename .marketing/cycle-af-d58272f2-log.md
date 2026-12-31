@@ -208,3 +208,15 @@ GATE-3 VERDICT: PASS
   memory-note copy, adapted to read `![alt](src)` images and show each pending figure as a red dashed
   "FIGURE PENDING - do not paste this box" block; the repo link is an `<a>`). Checked with a headless-Chromium
   screenshot: headings, code, figure 1, both pending boxes, links and list render.
+
+## GATE 4 — HOLD for operator draft approval
+
+- Branch pushed: `af/marketing-cycle-ec6488` at `41fbd5e9`.
+- Review PR: **#167** https://github.com/stempeck/agentfactory/pull/167. Tier A summary, then the Medium draft
+  revision 1 inline (figure 1 by `blob/af/marketing-cycle-ec6488/…?raw=true`, HTTP 200 image/png), the four
+  commands that start the real singularity cycle, the "prove only" alternative, the circle-origin question,
+  and READY / EDITED / SKIP. Signed `[agent: marketing-cycle]`.
+- Notify issue: **#168** https://github.com/stempeck/agentfactory/issues/168 (points to #167).
+- HOLD: `af done --phase-complete --gate` is not run until the medium draft's `## Operator Decision` form
+  carries READY, EDITED-and-reconciled, or SKIP. Under the approved plan, READY also needs figures 2 and 3
+  from a real singularity cycle, or the operator's "prove only".
