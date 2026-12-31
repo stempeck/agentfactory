@@ -308,6 +308,7 @@ gate fails any undeclared file):
 - cycle-af-2c7791e3-screen-wall.png (committed — cycle af-2c7791e3 Medium figure 1, live-embedded: the Decisions page in the operator's running console with two real open decisions)
 - cycle-af-2c7791e3-screen-pick.png (committed — cycle af-2c7791e3 Medium figure 2, live-embedded: the decision dialog for af-dbd3b326 with three options and what each implies)
 - cycle-af-2c7791e3-screen-decided.png (committed — cycle af-2c7791e3 Medium figure 3, live-embedded: the decided record for af-dbd3b326, answer → mail af-6e2a70ea → acknowledged)
+- cycle-af-d58272f2-screen-prove.png (committed — cycle af-d58272f2 Medium figure 1: the real output of `singularity.py --state ../ledger prove | tail -25`, run from a throwaway git repo, ending "92 of 92 known cases judged correctly. Ruler d1d03b9ffb43.")
   <!-- The 8 cycle-3 screenshots are real Playwright captures produced by Phase 4/6 (operator
        directed actual screens, #105) and embedded in the live Medium article; they're declared
        here only because the cleanup manifest gate's cycle-image pattern recognizes

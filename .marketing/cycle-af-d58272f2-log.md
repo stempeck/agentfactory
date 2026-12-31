@@ -139,3 +139,72 @@ Issues filed: none. The audit found no real gap beyond the stale claims fixed he
 Release decision (noted, not executed): #165 is merged at `50565df2`, unreleased, and main is green. A new
 agent, the teardown guard and PR-reply settlement is a meaningful boundary for **v0.9.0**. Asked at the
 deliver gate.
+
+## GATE-3
+
+Diff checked: `git diff origin/main...HEAD` at `4144b910` (public docs: README.md, CHANGELOG.md,
+docs/agent-lifecycle.md; plus this cycle's `.marketing` records). Added lines were extracted mechanically
+(`grep '^+'`) and every command, flag, count and link was pulled out with `grep -oE`.
+
+1. **Commands, flags or subcommands not proven this session: none.** Every one was checked with `--help` on
+   an `af` built from this tree: `af config dispatch set`, `af config startup set`, `af decision reopen`,
+   `af decision track`, `af gateway auth status --json`, `af install --agents`, `af install --litellm`,
+   `af root`, `af up`, `af down`, `af down --all`, `af sling --agent`, `af prime` → all "ok". `af up
+   singularity` / `af down singularity` / `af up supervisor` / `af down supervisor` are `af up|down
+   <agent>` (`af up [agents...]`, `af down [agent...]`). `singularity.py status` / `loop` are subcommands
+   in `singularity.py --help` ("status  the scoreboard…", "loop  which links of the self-improvement loop
+   are closed…"). `jq '.start_dispatch = false' …` is verbatim from USING_AGENTFACTORY.md:843; the
+   `jq '.workflows += …'` line and `gh label create pr-review-increment-workflow` are verbatim from the #165
+   body and #164, and the label is the formula default (`singularity.formula.toml:142`).
+2. **Counts not recounted: none.** "Twenty-nine formulas" ← `ls internal/cmd/install_formulas/*.formula.toml
+   | wc -l` → 29. "Fourteen skills" ← `ls -d internal/cmd/install_skills/*/ | wc -l` → 14. "three runs of
+   three" ← `PROBE_RUNS = 3`. "Three fresh sub-agents … Two of the three" ← formula:590–595 and `tally`
+   `need = len(side) // 2 + 1`. "scores 10" ← `quality()` `10 - …`. "ten decided pull requests" ←
+   `WINDOW = 10`. "exits 3" ← `internal/cmd/root.go:30`. "120 seconds" ← `gateway_backend.go:100`. Codex
+   "0.180.0 (from 0.164.0)" ← `quickstart.sh:100` and `git show 50565df2^:quickstart.sh`. Two counts that
+   could not be recounted from the tree ("about 408" tmux servers, "Nine" stub-only test files, both from
+   the #165 body) were **removed** in `4144b910`; `grep -cE '408|Nine'` on the added lines → 0.
+3. **URLs not fetched or built from a verified pattern: none.** The public docs diff adds no absolute URL
+   (`grep -oE 'https?://…'` → empty). Its relative links are all tracked files (`git ls-files
+   --error-unmatch`): `.claude/skills/singularity/SKILL.md`, `USING_LITELLM.md`, `docs/formulas.md`,
+   ADR-021, ADR-030 and ADR-033 at their exact paths. The anchor
+   `USING_AGENTFACTORY.md#dispatch-commands--configuration` is GitHub's slug for the heading
+   `### Dispatch Commands & Configuration` (present once). The `.marketing` records' URLs come from gh
+   output this session: #166 and its comment (`gh issue create`, `gh api …/comments/8267173498`), PR #165
+   (the bead), and the homepage (`gh repo view`).
+4. **Unshipped promises outside a Roadmap: none.** `grep -niE 'soon|coming|planned|future|will (be|ship|land|add)|upcoming|roadmap'`
+   on the added lines → no match (exit 1).
+
+GATE-3 VERDICT: PASS
+
+## Step 12 — Phase 4 Tier B drafts
+
+- Voice recalibrated first: runbook §1 Voice (2026-09-22, 2026-11-01 and 2026-12-27 calibrations) and §Voice;
+  the newest final `cycle-af-2c7791e3-medium.md` revision 3 (read in full, incl. revision notes) and the live
+  article's operator title "A factory of agents need you to decide things ALL the time".
+- **Long-form (Medium):** `.marketing/cycle-af-d58272f2-medium.md`, revision 1, with a DRAFT header and the
+  GATE-4 feedback form. Title "Every agent in my factory waits for me to hand it work. This one finds its own -
+  and has to PROVE it." Subtitle (131 chars) carries "Claude Code", "multi-agent orchestration",
+  "self-improving". Body: hook (who hands out work nobody noticed? better according to whom?) → claim before
+  build → ruler + `prove` → blind judges → one change, one PR → my merge is the score → also landed (teardown
+  guard with the operator's #164 words; PR-reply settlement) → get it → question + "Happy to help." + motto.
+  No limitations set piece and no token-cost line (runbook Step 4 and the 2026-11-01 calibration; both stay in
+  the README and SKILL.md).
+- Claims added in Phase 4, verified: `STEP, HIGH = 5, 9` (five answers averaging 9+); `FOUND` blocker 3 /
+  should-fix 1, `SAID` change 2 / question 1 / overrule 0; `quality()` 0 for an unlanded PR; role template
+  "In agentfactory's own repository, you improve agentfactory: the formulas, the binary, the other agents and
+  yourself."; issue #164 Objective quote "The GOAL is to PREVENT the agents, not to recover or inform.
+  PREVENTION." (operator).
+- **Figure 1 captured:** `.marketing/cycle-af-d58272f2-screen-prove.png` (1760×1352, 2× render of a terminal
+  HTML built verbatim from the command's output). The command was run from the throwaway repo `sgrepo/`:
+  `python3 -B "$S" --state ../ledger prove | tail -25` → exit 0; the output is byte-identical to an earlier
+  `--state ../sgstate` run (`diff` → IDENTICAL). Declared in the runbook's Standing Assets.
+- **Figures 2 and 3 not captured, noted at their marks:** `-screen-pr.png` (singularity's first real PR) and
+  `-screen-status.png` (the real `status` scoreboard after the operator answers). Both wait for the real
+  singularity cycle the operator approved waiting for (#166). As of this step the factory has no
+  `pr-review-increment-workflow` label and `singularity` is `stopped` in `af agents list --json`.
+- **Short-form (LinkedIn): SKIP**, by the approved default "Medium draft only" (#166). No draft written.
+- **Paste vehicle:** `.marketing/cycle-af-d58272f2-paste.html` rendered from the draft by md2paste.py (the
+  memory-note copy, adapted to read `![alt](src)` images and show each pending figure as a red dashed
+  "FIGURE PENDING - do not paste this box" block; the repo link is an `<a>`). Checked with a headless-Chromium
+  screenshot: headings, code, figure 1, both pending boxes, links and list render.
