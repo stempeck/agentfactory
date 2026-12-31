@@ -142,8 +142,13 @@ To run more than one factory on the same repository, name each container:
 ./quickdocker.sh <github-repo-path> --name review --shell  # reaches it later (also --web, --codex-auth)
 ```
 
-Factories on one repository share its issues, branches and pull requests, so list the repository in
-`repos` of only one factory's `.agentfactory/dispatch.json`.
+Factories on one repository share its issues, branches and pull requests, and each one's install lists
+the repository in `repos`, so let only one of them dispatch. In every other factory, after
+`af install --agents` and before `af up`, turn its dispatcher off from the factory root:
+
+```bash
+jq '.start_dispatch = false' .agentfactory/startup.json | af config startup set
+```
 
 A clean install now also **reveals the web console before the shell**: when it finishes it
 prints the loopback URL `http://127.0.0.1:<HOSTPORT>/` (and opens your browser on macOS)
@@ -183,9 +188,13 @@ af install supervisor
 ### 2. Start agents
 
 ```bash
-af up                   # start the agents in .agentfactory/startup.json (the manager and the supervisor) and the watchdog
+af up                   # start the agents in .agentfactory/startup.json (the manager and the supervisor), the watchdog and the dispatcher
 af attach manager       # attach to interact with the manager
 ```
+
+The install fills `repos` in `.agentfactory/dispatch.json` with the GitHub repository your project's
+`origin` names, so the first `af up` starts the dispatcher with nothing to edit. Its labels must already
+exist on the repository (see [Dispatch](USING_AGENTFACTORY.md#dispatch-commands--configuration)).
 
 The supervisor is not a worker. It keeps your decisions: every question an agent needs you to answer
 lands on one page (see [section 6](#6-answer-what-your-agents-ask-from-one-page)).
@@ -271,12 +280,58 @@ answer sent by mail is recorded as a note, and the question stays open. "Nothing
 after the supervisor's last sweep found no open question, and the watchdog leaves an agent alone while it
 waits on you.
 
+A code-review question is answered once. Reply on its review thread and the supervisor reads the reply on its
+next check and takes the question off your list: the page shows it as "Settled on the pull request", with the
+reply and a link to it. An answer you give on the page or in the supervisor's chat outranks a reply, and
+`af decision reopen` undoes a settlement. Agents sign every comment they post on a pull request with an
+`[agent: <role>]` line, so their replies are not taken for yours.
+
 ```bash
 af attach supervisor        # ask it what needs deciding; it answers from the same ledger
 af decision list --json     # the ledger as one JSON document (always exits 0; branch on .state)
 ```
 
 Upgrading an existing factory: see [Decisions](USING_AGENTFACTORY.md#decisions).
+
+### 7. Let an agent improve your repository, one proven pull request at a time
+
+Every other agent works on what you hand it. `singularity` finds the work itself: it looks for something
+wrong or missing in the repository it lives in, and sends you only changes that measured better and that
+judges who were not told which version is new preferred.
+
+- **It proves before it builds.** Each cycle it registers one claim that is false today and a probe that
+  fails today. In clean clones, a ruler script it does not own checks that the probe fails on the old version
+  and passes on the new one, three runs of three, and that every check that was green stays green.
+- **It is judged blind.** Three fresh sub-agents compare the old and new versions without being told which
+  is new. Two of the three must choose it, and none may find a blocker.
+- **One change, one pull request.** A kept version goes out as one issue and one pull request that closes
+  it, cut from your default branch, with the ruler's evidence and the judges' own words. The dispatcher runs
+  `fable-review` and `fable-increment` on it.
+- **Your answer is the score.** A merge with nothing said scores 10; review findings, changes you ask for,
+  questions and closes cost points. What you keep taking decides where it looks next and how far from the
+  obvious. It never comments on, labels, merges or closes its own pull requests.
+
+`af install --agents` generates it with every other agent. Then:
+
+```bash
+af up singularity                                    # cycle after cycle, until af down singularity
+af sling --agent singularity "<what matters now>"    # one cycle, with that task as its assigned issue
+S="$(af root)/.claude/skills/singularity/scripts/singularity.py"
+python3 -B "$S" status                               # the scoreboard
+python3 -B "$S" loop                                 # which links of its loop are open, and how to close each
+```
+
+It needs `gh` logged in, Python 3, and a dispatch workflow that sends its pull requests through review, run
+by exactly one dispatcher:
+
+```bash
+jq '.workflows += [{"label":"pr-review-increment-workflow","phases":["pr-review","pr-iterate"]}]' .agentfactory/dispatch.json | af config dispatch set
+gh label create pr-review-increment-workflow
+```
+
+Leave its pull requests to you, not to `mergepatrol`, because your merge is its score, and keep remote-only
+delivery off so that its versions go out. Every cycle spends tokens, whether or not it keeps anything. The
+ruler also judges any change by hand: see the [singularity skill](.claude/skills/singularity/SKILL.md).
 
 ## Creating Custom Agents from Skills (the REAL value)
 
@@ -340,7 +395,7 @@ See `USING_AGENTFACTORY.md` for preconditions, data-safety, and `--no-build` not
 
 ## Included Formulas
 
-Twenty-eight formulas ship with the factory (see [docs/formulas.md](docs/formulas.md) for the format):
+Twenty-nine formulas ship with the factory (see [docs/formulas.md](docs/formulas.md) for the format):
 
 | Family | Formulas | Purpose |
 |---------|----------|---------|
@@ -349,11 +404,12 @@ Twenty-eight formulas ship with the factory (see [docs/formulas.md](docs/formula
 | Review | `mergepatrol`, `ultra-review`, `fable-review`, `fable-secure` | PR review, a merge workflow that resolves merge conflicts itself, deep multi-pass review, and security-program review |
 | Root cause | `rootcause-all`, `investigate` | Failure investigation and verified root-cause analysis |
 | Multi-provider | `gpt-fable-review`, `gpt-rootcause-all` | Review and root-cause variants that run on OpenAI models via the gateway (see `af config models`) |
+| Self-improvement | `singularity` | Finds its own work in the repository it lives in and sends one pull request at a time, each proven by a probe that failed before, measured in clean clones and chosen by blind judges; your merge is its score |
 | Utility | `factoryworker`, `minimalworker`, `gherkin-breakdown`, `github-issue`, `marketing-cycle`, `lineage` | General workers, scenario breakdown, issue authoring, a self-marketing cycle for the repo the factory serves, and `lineage` — an inheritance audit that tests the memory-vault notes an agent inherited before it acts on them, keeping or expiring each |
 
 ## Included Skills
 
-Thirteen skills are embedded and written to `.claude/skills/` during `af install`:
+Fourteen skills are embedded and written to `.claude/skills/` during `af install`:
 
 | Skill | Purpose |
 |-------|---------|
@@ -370,6 +426,7 @@ Thirteen skills are embedded and written to `.claude/skills/` during `af install
 | `/improve-agent` | Improve an agent's formula TOML from post-execution learnings |
 | `/improve-solution` | Propagate a design conversation's decisions into the derived design docs, then peer-review the result |
 | `/perfeval-agent` | Find an agent's single highest-impact performance cost from its telemetry and transcripts |
+| `/singularity` | Decide whether a change is really better: a probe that must fail today, clean-clone measurement, blind judges, and a score from what became of its pull request |
 
 ## Web Console (optional)
 
@@ -503,7 +560,7 @@ any backend degradation as data rather than hiding it.
 
 ```bash
 af up [agents...]                  # start agent tmux sessions
-af down [agents...] [--all]        # stop sessions (factory-wide teardown is operator-only)
+af down [agents...] [--all]        # stop this factory's sessions (factory-wide teardown is operator-only: an agent asking for it is refused)
 af attach <agent>                  # attach to a running session
 af install --init                  # initialize factory
 af install <role>                  # provision an agent
