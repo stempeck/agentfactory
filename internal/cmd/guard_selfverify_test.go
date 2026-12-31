@@ -275,8 +275,8 @@ func TestInterlockNeutralizesSpawnedBinary(t *testing.T) {
 		t.Fatalf("session %q not found on the private server (redirect/exec failed): %v", sess, err)
 	}
 	// No explicit kill-session cleanup (that literal would trip the source scan and
-	// require an allowlist entry): the throwaway server — and this session with it —
-	// is reaped by the package TestMain's tmuxisolation.Setup (kill-server).
+	// require an allowlist entry): the session ends with the private server when this
+	// test binary exits (tmuxisolation.Setup binds the server's life to the binary's).
 
 	// The operator's real socket is byte-for-byte unchanged: the spawned binary
 	// honored TMUX_TMPDIR and never reached the real socket.

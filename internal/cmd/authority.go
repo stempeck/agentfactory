@@ -1,8 +1,8 @@
 package cmd
 
 import (
-	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,18 +36,16 @@ func teardownRefusal(surface string) string {
 	return fmt.Sprintf(teardownRefusalFormat, surface)
 }
 
-// init wires the session-layer K9 interlock's ambient AF_ROLE reader at the cmd boundary.
-// internal/session must not read named env directly (env_hermetic_test.go, issue #98), so
-// the read lives here in the cmd layer and is injected into the session package.
-func init() {
-	session.SetAmbientCallerRole(func() string { return os.Getenv("AF_ROLE") })
-}
+// internal/session must not read named env (env_hermetic_test.go, issue #98), so the caller's
+// role is read here at the cmd boundary and injected into the session package.
+func init() { session.SetAmbientCallerRole(callerAgentRole) }
 
-// Authority is the caller class for a teardown-class operation. It is fail-closed:
-// AuthorityOperator is returned ONLY when no agent-context signal is observed, so an
-// ambiguous or unreadable state resolves toward AuthorityAgent (refusal). A false
-// positive (operator misread as agent) would break the operator's regeneration shell
-// fleet-wide (AC-3); a false negative (agent misread as operator) would re-open the
+// Authority is the caller class for a teardown-class operation. AuthorityOperator is returned
+// ONLY when no agent-context signal is observed. The ancestry signal fails open on purpose: an
+// ancestor whose environ cannot be read is skipped, and a status read error, a missing /proc or
+// the depth limit ends the walk as "no agent ancestor", leaving the two environment signals to
+// decide. A false positive (operator misread as agent) would break the operator's regeneration
+// shell fleet-wide (AC-3); a false negative (agent misread as operator) would re-open the
 // agent-initiated factory-wide teardown the issue closes (AC-1).
 type Authority int
 
@@ -56,8 +54,8 @@ const (
 	AuthorityAgent                     // any agent-context signal observed (fail-closed)
 )
 
-// callerAuthority classifies the calling process as Operator or Agent using two
-// independent ambient signals (security.md SEC-A2), returning Agent if EITHER fires:
+// callerAuthority classifies the calling process as Operator or Agent using three
+// independent ambient signals (security.md SEC-A2), returning Agent if ANY fires:
 //
 //	Signal 1 — AF_ROLE is set. The session manager exports it for every launched agent
 //	           (and its children inherit it), so this covers the ordinary case.
@@ -65,6 +63,8 @@ const (
 //	           survives `env -u AF_ROLE` because the name lives in the tmux server, not
 //	           the process env — it is what catches the incident vector (an af down
 //	           spawned inside an agent's pane after AF_ROLE was scrubbed).
+//	Signal 3 — an ancestor process carries AF_ROLE (readAgentLineage). This survives
+//	           scrubbing both AF_ROLE and $TMUX: no process can rewrite an ancestor's environ.
 //
 // Signal 2 is gated on $TMUX being set: `display-message -p '#S'` only reflects OUR
 // pane's session when we are actually inside one; consulting it from a bare host shell
@@ -81,7 +81,19 @@ func callerAuthority() Authority {
 			return AuthorityAgent
 		}
 	}
+	if readAgentLineage().Role != "" {
+		return AuthorityAgent
+	}
 	return AuthorityOperator
+}
+
+// callerAgentRole is the one fact about the caller the session layer can see: its own AF_ROLE,
+// else the role of the agent it descends from.
+func callerAgentRole() string {
+	if role := os.Getenv("AF_ROLE"); role != "" {
+		return role
+	}
+	return readAgentLineage().Role
 }
 
 // isAfProductionSession reimplements tmux.isProductionIdentity (tmux.go:731-733), which is
@@ -95,16 +107,37 @@ func isAfProductionSession(name string) bool {
 
 // requireOperatorTeardown is the single authority gate every teardown-class surface calls.
 // It returns nil (zero output — AC-3's byte-for-byte operator path) for an Operator, and a
-// non-nil error carrying the K1 refusal text for an Agent (cobra prints it and exits 1 —
-// api.md A4 rejected any silent / false-success shape). On the Agent branch it also appends
-// a best-effort forensic artifact (K4).
+// *teardownRefusedError carrying the K1 refusal text for an Agent (Execute prints it and exits
+// 3 — api.md A4 rejected any silent / false-success shape). On the Agent branch it also appends
+// a best-effort forensic artifact (K4) and the teardown record.
 func requireOperatorTeardown(surface string) error {
 	if callerAuthority() == AuthorityOperator {
 		return nil
 	}
 	writeTeardownRefusedArtifact(surface)
-	return errors.New(teardownRefusal(surface))
+	appendTeardownRecord(teardownRecord{Root: refusalRecordRoot(), Refused: true})
+	noteRefusalEffect(os.Args[1:], observedTeardownSignals())
+	return &teardownRefusedError{surface: surface}
 }
+
+// refusalRecordRoot resolves the root inside the gate because af dispatch stop refuses before it
+// resolves one; io.Discard keeps the refusal's stderr unchanged. Outside any factory it is "",
+// and nothing is recorded.
+func refusalRecordRoot() string {
+	wd, err := getWd()
+	if err != nil {
+		return ""
+	}
+	root, err := resolveInvokerRootWarn(wd, io.Discard)
+	if err != nil {
+		return ""
+	}
+	return root
+}
+
+type teardownRefusedError struct{ surface string }
+
+func (e *teardownRefusedError) Error() string { return teardownRefusal(e.surface) }
 
 // requireOperator gates the surfaces that change what third-party code agents run (af plugin
 // install of an integration batch, acquire, remove). Its text is deliberately not the teardown
@@ -285,24 +318,17 @@ func readDispatchProvenance(workDir string) string {
 // <agent-dir>/.runtime/teardown_refused (data.md DA3a). It is BEST-EFFORT — every error is
 // swallowed, because a refusal must never fail just because the breadcrumb could not be
 // written, and af never reads this file. It intentionally uses O_APPEND (not the truncating
-// done.go:639-640 idiom) so repeated refusals accumulate, and resolves the agent dir via the
-// worktree-aware resolveAgentDir. (The agent-dir .runtime is a REAL directory even inside a
-// worktree — worktree.go:598-602; only the worktree-ROOT .runtime is a symlink — so the
-// resolution matters for locating the right agent dir, not for symlink-following.)
+// done.go:639-640 idiom) so repeated refusals accumulate, and resolves the agent dir through
+// teardownArtifactDir, which ends in the worktree-aware resolveAgentDir. (The agent-dir .runtime
+// is a REAL directory even inside a worktree — worktree.go:598-602; only the worktree-ROOT
+// .runtime is a symlink — so the resolution matters for locating the right agent dir, not for
+// symlink-following.)
 func writeTeardownRefusedArtifact(surface string) {
-	wd, err := getWd()
-	if err != nil {
+	agentDir, ok := teardownArtifactDir()
+	if !ok {
 		return
 	}
-	root, err := config.FindLocalRoot(wd)
-	if err != nil {
-		return
-	}
-	name, err := resolveAgentName(wd, root)
-	if err != nil || name == "" {
-		return
-	}
-	runtimeDir := filepath.Join(resolveAgentDir(root, name), ".runtime")
+	runtimeDir := filepath.Join(agentDir, ".runtime")
 	if err := os.MkdirAll(runtimeDir, 0o755); err != nil {
 		return
 	}
@@ -319,25 +345,16 @@ func writeTeardownRefusedArtifact(surface string) {
 // C-5): when an agent-context scoped stop is GRANTED, it appends one forensic line to the caller's
 // own <agent-dir>/.runtime/teardown_granted recording which tier (self/dispatcher/manager) granted
 // the stop and the target. It shares the refusal writer's caller-dir resolution
-// (getWd → FindLocalRoot → resolveAgentName → resolveAgentDir), its best-effort O_APPEND idiom
-// (every error swallowed; af never reads the file), the same RFC3339-UTC stamp, and the same argv
-// TAIL (os.Args[1:], not the full argv). It lives at the af down gate allow-path (down.go), NOT
+// (teardownArtifactDir), its best-effort O_APPEND idiom (every error swallowed; af never reads
+// the file), the same RFC3339-UTC stamp, and the same argv TAIL (os.Args[1:], not the full argv). It lives at the af down gate allow-path (down.go), NOT
 // inside scopedStopAllowed — P5 also calls scopedStopAllowed per-target, so a write there would
 // misfire on a partially-allowed multi-target command (refused as a whole).
 func writeTeardownGrantedArtifact(tier, target string) {
-	wd, err := getWd()
-	if err != nil {
+	agentDir, ok := teardownArtifactDir()
+	if !ok {
 		return
 	}
-	root, err := config.FindLocalRoot(wd)
-	if err != nil {
-		return
-	}
-	name, err := resolveAgentName(wd, root)
-	if err != nil || name == "" {
-		return
-	}
-	runtimeDir := filepath.Join(resolveAgentDir(root, name), ".runtime")
+	runtimeDir := filepath.Join(agentDir, ".runtime")
 	if err := os.MkdirAll(runtimeDir, 0o755); err != nil {
 		return
 	}
@@ -348,6 +365,24 @@ func writeTeardownGrantedArtifact(tier, target string) {
 	defer f.Close()
 	fmt.Fprintf(f, "%s tier=%s target=%s argv=%q signals=%s\n",
 		time.Now().UTC().Format(time.RFC3339), tier, target, strings.Join(os.Args[1:], " "), observedTeardownSignals())
+}
+
+// teardownArtifactDir resolves the caller's own agent dir for the teardown breadcrumbs. The
+// caller's own identity (cwd, else its own AF_ROLE) wins over the agent ancestor's, because the
+// caller is that agent; the lineage only locates the dir when that chain names no agent, so an
+// agent recognised by its lineage alone, from a cwd outside any factory, still leaves a record.
+func teardownArtifactDir() (string, bool) {
+	if wd, err := getWd(); err == nil {
+		if root, err := config.FindLocalRoot(wd); err == nil {
+			if name, err := resolveAgentName(wd, root); err == nil && name != "" {
+				return resolveAgentDir(root, name), true
+			}
+		}
+	}
+	if l := readAgentLineage(); l.Role != "" && l.Root != "" {
+		return resolveAgentDir(l.Root, l.Role), true
+	}
+	return "", false
 }
 
 // observedTeardownSignals renders which agent-context signals fired, for the K4 breadcrumb
@@ -362,6 +397,9 @@ func observedTeardownSignals() string {
 		if name, err := newCmdTmux().CurrentSessionName(); err == nil && isAfProductionSession(name) {
 			parts = append(parts, "tmux="+name)
 		}
+	}
+	if l := readAgentLineage(); l.Role != "" {
+		parts = append(parts, "lineage="+l.Role)
 	}
 	return strings.Join(parts, ",")
 }

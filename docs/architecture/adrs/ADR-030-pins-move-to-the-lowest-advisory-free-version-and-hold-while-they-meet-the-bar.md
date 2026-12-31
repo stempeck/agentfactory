@@ -2,7 +2,7 @@
 
 **Status:** Accepted (operator decision, 2026-11-25)
 **Date:** 2026-11-25 (written against commit `411c5577`; the commit that adds this ADR is recorded when it lands)
-**Amended:** 2026-11-25 (a standalone tool moves to its newest release with no known advisory); 2026-12-19 (a pin never moves below the version it already holds)
+**Amended:** 2026-11-25 (a standalone tool moves to its newest release with no known advisory); 2026-12-19 (a pin never moves below the version it already holds); 2026-12-29 (an agent harness also moves when its newest release with no known advisory adds a model the pinned release cannot use)
 
 ## Context
 
@@ -152,6 +152,35 @@ What the terms mean:
 
 **Accepted cost.** A patched release on an older line is passed over, even when it is the smaller
 change for a factory that has not yet reached the current pin.
+
+## Amendment (2026-12-29): An agent harness also moves when its newest clean release adds models
+
+**Status:** Accepted (operator decision, 2026-12-29).
+
+**An agent harness also moves when the newest release on the channel its pin follows, with no known
+advisory against it, adds a model the pinned release cannot use. It moves to that release, and no
+exception holds it. The `models-behind` finding of `.github/advisory-audit.sh` names that release.**
+
+What the terms mean:
+
+- **An agent harness.** A standalone tool that runs the agents' model sessions: Claude Code and
+  Codex.
+- **The channel its pin follows.** Claude Code's stable channel, and Codex's releases without
+  prereleases. A release counts only once it is on that channel, however long that takes.
+- **A model the pinned release cannot use.** One the vendor's own release data ties to a release
+  newer than the pin: Codex's model catalog states the oldest client each model serves, and Claude
+  Code's changelog announces each model a release adds. A model the pinned release already names does
+  not count.
+- **Why the rule differs.** A harness that cannot use the models its vendor serves leaves every agent
+  on models the vendor is retiring, which is a cost no advisory measures. The move stays inside the
+  security bar: it goes only to a release with no known advisory, and never below the pin.
+- **What moves with it.** The gateway model lists that route to a model the release supersedes
+  gain a lane for the newer model of the same family, and their aliases route to it. The model
+  profiles in `.agentfactory/models.json` do not move: they stay where the operator puts them, so no
+  agent switches models until the operator moves its profile.
+
+**What it supersedes.** For agent harnesses, the Decision's earned property that pins change only
+when security or compatibility requires it.
 
 ## Corpus links
 

@@ -70,7 +70,8 @@ Use --interval to override the interval_seconds from dispatch.json.`,
 		Long: `Stop kills the af-dispatch tmux session, ending background polling.
 
 AUTHORITY: Stopping the dispatcher is a factory-wide teardown — an operator action.
-Inside an af-managed agent session this command refuses; run it from a host shell.`,
+Inside an af-managed agent session this command refuses; run it from a host shell.
+A stop acts only on the sessions of the factory it is run in.`,
 		RunE: runDispatchStop,
 	}
 	dispatchCmd.AddCommand(stopCmd)
@@ -668,7 +669,7 @@ func buildCronSlingArgs(cron config.CronSchedule, caller string) []string {
 // dispatchItem hardcodes buildSlingArgs, whose positional-itemURL shape a schedule cannot produce.
 //
 // The child environment is inherited, exactly as dispatchItem inherits it. `af sling --reset` only
-// admits the dispatcher through callerAuthority (authority.go:75-85), which reads TMUX to match
+// admits the dispatcher through callerAuthority (authority.go:75-88), which reads TMUX to match
 // the dispatch session; a scrubbed Env would drop it and turn every scheduled fire into an
 // operator-teardown refusal.
 //
@@ -1455,13 +1456,14 @@ func dispatchTargetState(root, agent string, running bool) string {
 	if !running {
 		return targetStateFree
 	}
-	switch recoveryStatus(loadRecoveryState(root, agent)) {
+	cfg, cfgErr := config.LoadStartupConfig(root)
+	switch recoveryStatus(loadRecoveryState(root, agent), recoveryAttemptWindow(cfg, cfgErr), time.Now()) {
 	case recoveryStatusHalted:
 		return targetStateHalted
 	case recoveryStatusRecovering:
 		return targetStateRecovering
 	}
-	if targetChannelDark(root, agent) {
+	if targetChannelDark(root, agent, cfg, cfgErr) {
 		return targetStateDark
 	}
 	return targetStateBusy
@@ -1472,9 +1474,8 @@ func dispatchTargetState(root, agent string, running bool) string {
 // false rather than manufacturing an outage the dispatcher has no way to confirm. Zero thresholds
 // in particular are not passed to the reader: they classify every channel as dark, which on an
 // unconfigured factory would report a factory-wide outage that is not happening.
-func targetChannelDark(root, agent string) bool {
-	cfg, err := config.LoadStartupConfig(root)
-	if err != nil {
+func targetChannelDark(root, agent string, cfg *config.StartupConfig, cfgErr error) bool {
+	if cfgErr != nil {
 		return false
 	}
 	staleness := time.Duration(cfg.Recovery.StalenessSecs) * time.Second
@@ -2280,10 +2281,10 @@ func launchDispatchSession(cmd *cobra.Command, root string, t cmdTmux, interval 
 		return fmt.Errorf("creating tmux session: %w", err)
 	}
 
-	// Bake AF_ROOT into the session env too (best-effort, mirrors agent sessions at
-	// session.go:379 and the watchdog at up.go:530). The inline export in loopCmd is
-	// the load-bearing half; this covers any pane tmux spawns fresh in the session.
-	_ = t.SetEnvironment(dispatchSessionName, "AF_ROOT", root)
+	if err := t.SetEnvironment(dispatchSessionName, "AF_ROOT", root); err != nil {
+		_ = unguardedTmux(t).KillSession(dispatchSessionName) //af:teardown:restorative
+		return fmt.Errorf("recording factory root on %s: %w", dispatchSessionName, err)
+	}
 
 	if err := t.SendKeys(dispatchSessionName, loopCmd); err != nil {
 		return fmt.Errorf("sending loop command: %w", err)
@@ -2295,9 +2296,11 @@ func launchDispatchSession(cmd *cobra.Command, root string, t cmdTmux, interval 
 
 // startDispatch starts the dispatcher if not already running, for the af-up
 // startup path. An already-running dispatcher is a benign no-op (distinct from
-// runDispatchStart's strict CLI error). An absent dispatch.json or the empty
-// install default skips with a friendly message; any other config error
-// (unreadable file, malformed JSON, invalid values) is surfaced as a warning.
+// runDispatchStart's strict CLI error). An absent or unfilled dispatch.json
+// skips with a friendly message naming what is missing; any other config error
+// (unreadable file, malformed JSON, invalid values) is surfaced as a warning. A
+// config whose cycles will fail (an unknown agent, an unreadable agents.json)
+// still launches, with a warning.
 // All config outcomes return nil, but a real launch failure from
 // launchDispatchSession (.runtime creation, tmux new-session, send-keys) IS
 // returned: the af-up call site folds it into allOK (warn + non-zero exit)
@@ -2310,9 +2313,12 @@ func startDispatch(cmd *cobra.Command, root string, t cmdTmux) error {
 	}
 
 	cfg, err := config.LoadDispatchConfig(root)
-	if errors.Is(err, config.ErrNotFound) || errors.Is(err, config.ErrMissingField) {
-		// Absent, or present but not yet filled in (the install default).
+	if errors.Is(err, config.ErrNotFound) {
 		fmt.Fprintf(cmd.OutOrStdout(), "skipping dispatch (dispatch.json not configured)\n")
+		return nil
+	}
+	if errors.Is(err, config.ErrMissingField) {
+		fmt.Fprintf(cmd.OutOrStdout(), "skipping dispatch (dispatch.json not configured: %v)\n", err)
 		return nil
 	}
 	if err != nil {
@@ -2320,8 +2326,22 @@ func startDispatch(cmd *cobra.Command, root string, t cmdTmux) error {
 		return nil
 	}
 
+	if err := dispatchCyclePreflight(root, cfg); err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: dispatch cycles will fail until this is fixed: %v\n", err)
+	}
+
 	interval := resolveDispatchInterval(dispatchStartInterval, cfg.IntervalSecs)
 	return launchDispatchSession(cmd, root, t, interval)
+}
+
+// dispatchCyclePreflight runs the agents cross-check each cycle runs, so af up reports a config
+// that will fail every cycle instead of starting a dispatcher that fails silently in its pane.
+func dispatchCyclePreflight(root string, cfg *config.DispatchConfig) error {
+	agents, err := config.LoadAgentConfig(config.AgentsConfigPath(root))
+	if err != nil {
+		return err
+	}
+	return config.ValidateDispatchConfig(cfg, agents, nil)
 }
 
 func runDispatchStop(cmd *cobra.Command, args []string) error {
@@ -2331,14 +2351,34 @@ func runDispatchStop(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	wd, err := getWd()
+	if err != nil {
+		return err
+	}
+	root, err := resolveInvokerRoot(wd)
+	if err != nil {
+		return err
+	}
+	var stopped, skipped []string
+	defer func() { appendTeardownRecord(teardownRecord{Root: root, Stopped: stopped, Skipped: skipped}) }()
+
 	t := newCmdTmux()
-	if running, _ := t.HasSession(dispatchSessionName); !running {
+	present, err := checkSessionOwner(cmd.ErrOrStderr(), t, dispatchSessionName, root)
+	if err != nil {
+		var foreign *session.ForeignSessionError
+		if errors.As(err, &foreign) {
+			skipped = append(skipped, skippedSession(foreign))
+		}
+		return fmt.Errorf("%w; not stopped", err)
+	}
+	if !present {
 		return fmt.Errorf("dispatcher is not running")
 	}
 
 	if err := t.KillSession(dispatchSessionName); err != nil { //af:teardown:dispatch
 		return fmt.Errorf("killing tmux session: %w", err)
 	}
+	stopped = append(stopped, dispatchSessionName)
 
 	fmt.Fprintf(cmd.OutOrStdout(), "Dispatcher stopped\n")
 	return nil
@@ -2471,11 +2511,12 @@ func computePhaseCompletion(ctx context.Context, root string, entries map[string
 // rather than as fine.
 func computeAgentRecovery(root string, entries map[string]dispatchEntry) map[string]string {
 	byAgent := make(map[string]string)
+	window := recoveryAttemptWindow(config.LoadStartupConfig(root))
 	for _, entry := range entries {
 		if _, seen := byAgent[entry.Agent]; seen || entry.RefusalClass != "" {
 			continue
 		}
-		status := recoveryStatus(loadRecoveryState(root, entry.Agent))
+		status := recoveryStatus(loadRecoveryState(root, entry.Agent), window, time.Now())
 		if status == recoveryStatusNone {
 			status = ""
 		}

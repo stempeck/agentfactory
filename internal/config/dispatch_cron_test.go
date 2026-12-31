@@ -8,8 +8,7 @@ import (
 	"testing"
 )
 
-// installSeedDispatchJSON is the body internal/cmd/install.go:193 seeds into a fresh factory.
-// Copied verbatim so that a future seed change which accidentally adds crons is caught here.
+// installSeedDispatchJSON is an unfilled dispatch.json: no repos, no mappings and no crons.
 const installSeedDispatchJSON = `{"repos":[],"trigger_label":"agentic","notify_on_complete":"manager","mappings":[],"interval_seconds":300,"retry_after_seconds":1800}`
 
 // TestDispatchCron_ConfigLoad covers the crons-only acceptance path and the conditional emptiness
@@ -144,7 +143,7 @@ func TestDispatchCron_ConfigLoad(t *testing.T) {
 	})
 
 	// HIGH-1's other half: a crons-only config that loads but cannot be WRITTEN is still broken,
-	// because `af config dispatch set` funnels through the same validator (dispatch.go:78).
+	// because `af config dispatch set` funnels through the same validator (SaveDispatchConfig).
 	t.Run("a crons-only config can be saved and re-loaded", func(t *testing.T) {
 		dir := writeDispatchJSON(t, `{"crons": [{"name": "a", "agent": "p", "every": "1h"}]}`)
 		cfg, err := LoadDispatchConfig(dir)
@@ -249,13 +248,13 @@ func TestDispatchCron_LegacyConfigUnchanged(t *testing.T) {
 		}
 	})
 
-	t.Run("the install seed is still rejected so af up keeps friendly-skipping", func(t *testing.T) {
+	t.Run("a config with no repos and no mappings is not configured", func(t *testing.T) {
 		_, err := LoadDispatchConfig(writeDispatchJSON(t, installSeedDispatchJSON))
 		if err == nil {
-			t.Fatal("the install seed must still fail validation, or a fresh factory stops friendly-skipping")
+			t.Fatal("a config with no repos, mappings or crons must fail validation, or af up stops friendly-skipping it")
 		}
 		if !errors.Is(err, ErrMissingField) {
-			t.Errorf("the seed rejection must wrap ErrMissingField; got: %v", err)
+			t.Errorf("the not-configured rejection must wrap ErrMissingField; got: %v", err)
 		}
 	})
 }
@@ -264,16 +263,16 @@ func TestDispatchCron_LegacyConfigUnchanged(t *testing.T) {
 // (cross-review CRITICAL-1, design AC-5).
 //
 // The load-bearing assertion is the NEGATIVE one: no cron-validation error may satisfy
-// errors.Is(err, ErrMissingField). startDispatch (internal/cmd/dispatch.go:1632-1637) reads that
+// errors.Is(err, ErrMissingField). startDispatch (internal/cmd/dispatch.go) reads that
 // sentinel as "dispatch not configured" and friendly-skips the WHOLE dispatcher, so a
 // sentinel-classed cron error would turn one hand-edited `every` value into a silent, total dispatch
-// outage. The sibling validateWorkflows wraps its empty-label check (dispatch.go:214) and emits a
-// plain error three lines later (:217); :217 is the model.
+// outage. The sibling validateWorkflows wraps its empty-label check and emits a plain error
+// three lines later; the plain one is the model.
 //
 // Cross-file classes (unknown agent, agent without a formula, unknown model) are NOT covered here:
 // the struct-level validator has no agents.json, and dependencies.md:61 build step 3 assigns those
 // to Phase 2's checkCronRefs in internal/cmd (the formula-bearing half cannot live in this package
-// at all — internal/formula imports internal/config; see the note at dispatch.go:148-154).
+// at all — internal/formula imports internal/config; see the note in ValidateDispatchConfig).
 func TestDispatchCron_Rejections(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -397,7 +396,7 @@ func TestDispatchCron_Rejections(t *testing.T) {
 			}
 			if errors.Is(err, ErrMissingField) {
 				t.Errorf("cron validation errors must NOT wrap ErrMissingField — startDispatch "+
-					"(internal/cmd/dispatch.go:1632-1637) reads that sentinel as \"dispatch not configured\" "+
+					"(internal/cmd/dispatch.go) reads that sentinel as \"dispatch not configured\" "+
 					"and friendly-skips the WHOLE dispatcher, so one bad schedule would silently kill items "+
 					"and crons alike; got: %v", err)
 			}
@@ -434,7 +433,7 @@ func TestDispatchCron_MultipleBadVarKeysReportDeterministically(t *testing.T) {
 }
 
 // A malformed schedule must be rejected on the WRITE path too, not only on load: `af config dispatch
-// set` funnels through the same struct-level validator (dispatch.go:78), so a bad schedule can never
+// set` funnels through the same struct-level validator (SaveDispatchConfig), so a bad schedule can never
 // be persisted for a later load to trip over.
 func TestDispatchCron_SaveRejectsMalformed(t *testing.T) {
 	dir := t.TempDir()

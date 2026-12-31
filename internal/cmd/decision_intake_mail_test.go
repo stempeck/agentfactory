@@ -830,6 +830,7 @@ func TestDecisionIntake_WritesNothing(t *testing.T) {
 		return []openPR{{Number: dlReviewPR, HeadRefName: "feat/doc", UpdatedAt: dimBase}}, nil
 	})
 	stubItemStates(t, func(string, int, string) (string, error) { return "OPEN", nil })
+	dp2EmptyDiscussions(t)
 
 	f.at(dimBase)
 	mailID := f.create(issuestore.CreateParams{Title: "DECISION NEEDED: cache key", Description: "body", Assignee: "supervisor",

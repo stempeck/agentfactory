@@ -1,3 +1,5 @@
+//go:build !integration
+
 package cmd
 
 import (
@@ -34,6 +36,7 @@ func dibSetup(t *testing.T, prs ...openPR) (*dlFix, *dp2Repo) {
 	t.Helper()
 	f := dlSetup(t)
 	dp2Seams(t)
+	dp2EmptyDiscussions(t)
 	r := dp2NewRepo(t, f)
 	dp2StubOpenPRs(t, func(string, int) ([]openPR, error) { return prs, nil })
 	return f, r
@@ -564,10 +567,14 @@ func TestDecisionIntake_ByteBudgetLargeBranch(t *testing.T) {
 	})
 
 	t.Run("prs yields before stale and agents", func(t *testing.T) {
-		listing := drfLongPRListing(200)
+		listing := drfLongPRListing(150)
 		f, _ := dibSetup(t, listing...)
 		ids := dyoMergedDecisions(t, f, 1001, 200)
-		prsLen := dyoLen(t, dyoPRItems(listing))
+		unlinked := make([]dp2PRUnlinked, 0, len(ids))
+		for i, id := range ids {
+			unlinked = append(unlinked, dp2PRUnlinked{Decision: id, PR: 1001 + i, Comments: []string{}})
+		}
+		prsLen := dyoLen(t, dyoPRItems(listing)) + dyoLen(t, unlinked)
 
 		got := dibIntake(t)
 		dyoAssertCut(t, "prs", got.doc.PRs.State, got.doc.PRs.Error, len(got.doc.PRs.Items))

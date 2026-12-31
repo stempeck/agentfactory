@@ -241,6 +241,9 @@ af prime
 ```
 NEVER close a skipped step with a bare `af done` — that falsely records work as
 performed. `af done --skip "<reason>"` records the truth: no work was done.
+Run each pair as its own command and let `af prime` print in full. A prime cut short by a reader
+that exits early (`head`, `grep -m1`) is not recorded, and three unrecorded closes within 30 seconds
+make `af done` refuse the next close as step-skipping.
 
 For each queued branch, verify it still exists:
 ```bash
@@ -255,13 +258,14 @@ If branch doesn't exist for a queued item:
 leaves the PR open with its label and MERGE_READY mail in place, so both sources rediscover it
 every cycle, and re-running process-branch against an unmoved head only re-derives the same
 escalation and files a duplicate bead. Resolving it requires a
-push, which moves the head, so for each remaining item check for an open conflict bead recorded
-against the current head:
+push, which moves the head, so for each remaining item check for a standing conflict bead recorded
+against the current head. A bead that a reset closed still stands: `--reset` closes every bead
+assigned to this agent with a close reason beginning `reset by af `, and that closure resolves nothing:
 ```bash
-af bead list --all --json | jq -r --arg pr "<pr-url>" --arg sha "$(git rev-parse origin/<agent-branch>)" '.[] | select(.status != "closed" and (.title | startswith("Resolve merge conflicts:")) and ((.description // "") | contains("Original PR: " + $pr + "\n")) and ((.description // "") | contains("Branch SHA: " + $sha + "\n"))) | .id' | head -1
+af bead list --all --json | jq -r --arg pr "<pr-url>" --arg sha "$(git rev-parse origin/<agent-branch>)" '.[] | select((.status != "closed" or ((.close_reason // "") | startswith("reset by af "))) and (.title | startswith("Resolve merge conflicts:")) and ((.description // "") | contains("Original PR: " + $pr + "\n")) and ((.description // "") | contains("Branch SHA: " + $sha + "\n"))) | .id' | head -1
 ```
 If that returns an id, remove the item from the queue and name the PR and bead in the cycle
-summary. If it returns nothing, keep it: a closed bead, or one recorded against an older head, means
+summary. If it returns nothing, keep it: a bead closed for any other reason, or one recorded against an older head, means
 the branch changed or the resolution was abandoned, so the PR is due a fresh attempt.
 
 If these removals leave the queue empty, take the empty-queue path above.
@@ -346,17 +350,20 @@ and then re-run the test suite the way run-tests runs it before continuing. That
 **Step 2: Check rebase result**
 
 The rebase exits with:
-- Exit code 0: Success - proceed to run-tests, unless the merge-commit check below prints non-zero
+- Exit code 0: Success - proceed to run-tests, unless the commit-count check below prints `DROPPED`
 - Exit code 1 (conflicts): Conflict detected - proceed to Step 3
 
-A rebase drops merge commits. A branch that carries one (Step 3's conflict resolution leaves one)
-holds part of its content in that commit, so a rebased `temp` that looks clean is not what the
-branch contains. Check before trusting exit code 0:
+A rebase drops two kinds of commit and still exits 0. It drops merge commits, and a branch that
+carries one (Step 3's conflict resolution leaves one) holds part of its content in that commit. It
+also drops a commit whose change `{{default_branch}}` already carries (git prints `skipped previously
+applied commit`), which GitHub's own rebase does not do, so GitHub refuses `--rebase` for a PR whose
+local rebase was clean. Either way the rebased `temp` is not what GitHub would land. Check before
+trusting exit code 0:
 ```bash
-git rev-list --merges --count origin/{{default_branch}}..origin/<agent-branch>
+test "$(git rev-list --count origin/{{default_branch}}..temp)" = "$(git rev-list --count origin/{{default_branch}}..origin/<agent-branch>)" && echo KEPT_ALL || echo DROPPED
 ```
-If it prints anything but `0`, do not take the rebase path: go to Step 3 sub-step 2 and build
-`temp` by merge, so the PR lands with `--merge`.
+On `DROPPED`, do not take the rebase path: go to Step 3 sub-step 2, whose merge check decides
+whether `temp` is built by merge (the PR lands with `--merge`) or the conflict needs resolving.
 
 To detect conflict state after rebase fails:
 ```bash
@@ -366,7 +373,7 @@ ls "$(git rev-parse --git-dir)/rebase-merge" >/dev/null 2>&1 && echo "CONFLICT_S
 
 **Step 3: Handle conflicts (if any)**
 
-If rebase SUCCEEDED (exit code 0) and Step 2's merge-commit check printed `0`:
+If rebase SUCCEEDED (exit code 0) and Step 2's commit-count check printed `KEPT_ALL`:
 - Skip to run-tests step (continue normal merge flow)
 
 If rebase FAILED with conflicts:
@@ -602,6 +609,9 @@ af done --skip "True conflict not resolved: task filed, manager mailed, branch p
 af prime
 ```
   Use `--skip` with a reason every time; NEVER a bare `af done` (it falsely logs work).
+  Run each pair as its own command and let `af prime` print in full. A prime cut short by a reader
+  that exits early (`head`, `grep -m1`) is not recorded, and three unrecorded closes within 30
+  seconds make `af done` refuse the next close as step-skipping.
 
 **CRITICAL**: Never delete a branch that has conflicts. The branch contains
 the original work and must be preserved for conflict resolution.
@@ -635,8 +645,10 @@ Never background the suite and end your turn to wait for it: the step then sits 
 driving it until someone nudges the patrol.
 
 A failure that reports the host instead of the code, for example no free space in a temp directory,
-is not a test result yet. Re-run the suite with that resource somewhere it fits (for example
-`TMPDIR` and `GOTMPDIR` on a larger disk) and record both runs: handle-failures classifies only
+or a test finding a shared host path changed that another process on the host wrote during the run
+(the path's mtime falls inside the run and its content names that process), is not a test result
+yet. Re-run the suite, with that resource somewhere it fits when it can be moved (for example
+the temp-directory variables pointed at a larger disk), and record both runs: handle-failures classifies only
 what still fails there.
 
 Track results: pass count, fail count, specific failures."""
@@ -964,10 +976,11 @@ description = """
 Check own context usage. Read it from the run's own telemetry, not from a guess: the step that
 closed last (generate-summary) carries your context as of now.
 ```bash
-af telemetry report --agent "$(basename "$PWD")" --json | jq -c '[.rows[] | select(.kind == "step")] | max_by(.end_ts) | {step_title, ctx_used_pct, ctx_tokens_end}'
+af telemetry report --agent "$(basename "$PWD")" --json | jq -c '{state, last: ([.rows[]? | select(.kind == "step")] | max_by(.end_ts) | {step_title, ctx_used_pct, ctx_tokens_end})}'
 ```
-A null `ctx_used_pct` (no rows: telemetry is off) means NOT MEASURED, never low. Say so, and judge
-by burn-or-loop's rule of thumb instead.
+A read that fails prints the same nulls as telemetry being off, so when `state` is `error` or
+`ctx_used_pct` is null, run the command once more before judging. A null `ctx_used_pct` on that second
+read means NOT MEASURED, never low. Say so, and judge by burn-or-loop's rule of thumb instead.
 
 If context is HIGH (>80%):
 - Write handoff summary

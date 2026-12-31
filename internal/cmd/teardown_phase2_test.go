@@ -36,6 +36,7 @@ func setupControlPlaneFactory(t *testing.T) (string, *fakeTmux) {
   "solver":{"type":"autonomous","description":"s","formula":"factoryworker"}}}`)
 	t.Chdir(root)
 	fake, _ := setupHermeticSessions(t)
+	fake.ownerRoot = root
 	return root, fake
 }
 

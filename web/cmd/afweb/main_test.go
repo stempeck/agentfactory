@@ -21,8 +21,9 @@ func TestMain_LaunchGuardBeforeEnsure(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("AF_ROOT", root)
-	// Blanked so a main that bypasses the insideAgentSession seam sees an operator shell and fails here,
-	// rather than passing on the ambient af-* pane the test happens to run in.
+	// Blanked so a main that bypasses the insideAgentSession seam cannot pass on the ambient af-* pane
+	// the test happens to run in: it sees no session at all, or (in an agent pane) only the ancestor's
+	// role, never the seam's af-alice that the assertion below looks for.
 	t.Setenv("TMUX", "")
 	t.Setenv("AF_ROLE", "")
 

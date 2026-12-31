@@ -163,11 +163,11 @@ func TestIncrementPR585_T4_FallThroughDecisionIsStated(t *testing.T) {
 
 // TestIncrementPR585_T5_RelaunchLaunchFlagOrderIsDocumented pins C1's ask.
 //
-// quickstart.sh writes `tmux new-session -s telemetry -d` while every other launch in the
-// file uses `-d -s`. Normalising it (verified: bash -n stays clean, behaviour identical)
-// makes telemetry_views_test.go:303's first-match strings.Index bind to this line instead of
-// the real launch, and TestQuickstartSeedsTelemetryViews fails with a message about view
-// seeding that points nowhere near the edit.
+// quickstart.sh's telemetry relaunch writer writes `tmux new-session -s telemetry -d` while
+// every other launch in the file uses `-d -s`. Normalising it (bash -n stays clean, behaviour
+// identical) puts a second detach-first spelling in the file, which
+// TestIncrementPR585_T5_TheOrderingAnchorStaysUnique forbids because
+// telemetry_views_test.go's first-match strings.Index anchors the real launch by that spelling.
 func TestIncrementPR585_T5_RelaunchLaunchFlagOrderIsDocumented(t *testing.T) {
 	content := repoFile(t, "quickstart.sh")
 

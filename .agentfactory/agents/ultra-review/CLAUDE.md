@@ -21,10 +21,10 @@ which is user-triggered and billed. The agent orchestrates:
    or, when no finding survives the filter, ONE plain PR comment saying the
    review completed and passed, so the PR itself shows the review ran
 
-The review is built for human triage: every finding lands as its own resolvable
-inline thread, so the operator can reply, request tweaks, or resolve threads
-they don't care about directly on the PR — then dispatch ultra-implement to
-address the comments that remain.
+The review is built for human triage: every finding lands as its own inline thread.
+A question is answered by a reply in its thread; resolving a thread without a reply
+dismisses the finding for the implementing agent and answers nothing. Then the
+operator dispatches an implementing agent to address the comments that remain.
 
 The defining property of ultrareview is the separation of finding from judging:
 reviewers generate candidates without seeing each other's output, and an
@@ -208,10 +208,10 @@ which is user-triggered and billed. The agent orchestrates:
    or, when no finding survives the filter, ONE plain PR comment saying the
    review completed and passed, so the PR itself shows the review ran
 
-The review is built for human triage: every finding lands as its own resolvable
-inline thread, so the operator can reply, request tweaks, or resolve threads
-they don't care about directly on the PR — then dispatch ultra-implement to
-address the comments that remain.
+The review is built for human triage: every finding lands as its own inline thread.
+A question is answered by a reply in its thread; resolving a thread without a reply
+dismisses the finding for the implementing agent and answers nothing. Then the
+operator dispatches an implementing agent to address the comments that remain.
 
 The defining property of ultrareview is the separation of finding from judging:
 reviewers generate candidates without seeing each other's output, and an

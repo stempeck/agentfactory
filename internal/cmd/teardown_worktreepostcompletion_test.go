@@ -46,6 +46,7 @@ func TestDown_DispatcherContext_AllowsDispatchedSpecialist_WorktreePostCompletio
   "solver":{"type":"autonomous","description":"target","formula":"factoryworker"}}}`)
 
 	fake, _ := setupHermeticSessions(t)
+	fake.ownerRoot = factoryRoot
 
 	// cwd inside the worktree makes callerDispatched read provenance from the worktree agent dir
 	// (where the real write landed). The caller resolves to AF_ROLE="planner": the worktree has no

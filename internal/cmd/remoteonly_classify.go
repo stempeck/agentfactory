@@ -48,6 +48,7 @@ type remoteonlyLexer struct {
 	nesting  int
 	heredocs []remoteonlyHeredoc
 	route    string
+	onGh     func(args []remoteonlyWord) // the reply-signature guard reads gh's words with their literalness
 }
 
 type remoteonlyHeredoc struct {
@@ -735,7 +736,7 @@ func (l *remoteonlyLexer) child(src string, rescans int) (*remoteonlyLexer, erro
 	if l.nesting >= remoteonlyMaxNesting {
 		return nil, fmt.Errorf("remoteonly classify: nested deeper than %d", remoteonlyMaxNesting)
 	}
-	return &remoteonlyLexer{src: src, rescans: rescans, nesting: l.nesting + 1}, nil
+	return &remoteonlyLexer{src: src, rescans: rescans, nesting: l.nesting + 1, onGh: l.onGh}, nil
 }
 
 func (l *remoteonlyLexer) unterminated(what string) error {
@@ -754,6 +755,9 @@ func (l *remoteonlyLexer) classify(argv []remoteonlyWord) error {
 		args := argv[1:]
 		switch name {
 		case "gh":
+			if l.onGh != nil {
+				l.onGh(args)
+			}
 			l.found(remoteonlyGhRoute(remoteonlyTexts(args)))
 			return nil
 		case "bash", "sh", "zsh", "dash":
@@ -976,6 +980,13 @@ func remoteonlyGhAPIRoute(args []string) string {
 // remoteonlyPullsCollection also matches the absolute URL gh api accepts for any host, GitHub
 // Enterprise's api/v3/ prefix included, so naming the server does not route around the refusal.
 func remoteonlyPullsCollection(endpoint string) bool {
+	parts := remoteonlyAPIPath(endpoint)
+	return len(parts) == 4 && parts[0] == "repos" && parts[1] != "" && parts[2] != "" && parts[3] == "pulls"
+}
+
+// remoteonlyAPIPath is the REST path of a gh api endpoint, split into segments, with any absolute URL's host and
+// GitHub Enterprise's api/v3/ prefix removed.
+func remoteonlyAPIPath(endpoint string) []string {
 	for _, scheme := range []string{"https://", "http://"} {
 		if rest, ok := strings.CutPrefix(endpoint, scheme); ok {
 			_, path, _ := strings.Cut(rest, "/")
@@ -983,15 +994,15 @@ func remoteonlyPullsCollection(endpoint string) bool {
 			break
 		}
 	}
-	parts := strings.Split(strings.TrimSuffix(endpoint, "/"), "/")
-	return len(parts) == 4 && parts[0] == "repos" && parts[1] != "" && parts[2] != "" && parts[3] == "pulls"
+	return strings.Split(strings.TrimSuffix(endpoint, "/"), "/")
 }
 
-// remoteonlyFlag is one flag occurrence as pflag reads it.
+// remoteonlyFlag is one flag occurrence as pflag reads it; word is the index of the argument its value came from.
 type remoteonlyFlag struct {
 	name     string
 	value    string
 	explicit bool
+	word     int
 }
 
 // on reads a boolean flag: bare is true, and a value pflag cannot parse is not true.
@@ -1019,12 +1030,12 @@ func remoteonlyPflags(args []string, takesValue func(string) bool) ([]remoteonly
 				i++
 				value, explicit = args[i], true
 			}
-			flags = append(flags, remoteonlyFlag{name, value, explicit})
+			flags = append(flags, remoteonlyFlag{name, value, explicit, i})
 		case len(a) > 1 && a[0] == '-':
 			for j := 1; j < len(a); j++ {
 				name, rest := "-"+a[j:j+1], a[j+1:]
 				if !takesValue(name) && !strings.HasPrefix(rest, "=") {
-					flags = append(flags, remoteonlyFlag{name: name})
+					flags = append(flags, remoteonlyFlag{name: name, word: i})
 					continue
 				}
 				if rest == "" && i+1 < len(args) {
@@ -1033,7 +1044,7 @@ func remoteonlyPflags(args []string, takesValue func(string) bool) ([]remoteonly
 				} else if strings.HasPrefix(rest, "=") {
 					rest = rest[1:]
 				}
-				flags = append(flags, remoteonlyFlag{name, rest, true})
+				flags = append(flags, remoteonlyFlag{name, rest, true, i})
 				break
 			}
 		default:

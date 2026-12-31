@@ -56,6 +56,36 @@ func TestADR028_RecordsConfigSeedSource(t *testing.T) {
 	}
 }
 
+// TestADR028_AmendmentAnswersADR026AndAcceptsR6 pins that the amendment which arms a seeded
+// dispatcher is reviewed against ADR-026 inside the Amendment section, and that the trigger-label
+// holder surface it opens is listed among the accepted costs.
+func TestADR028_AmendmentAnswersADR026AndAcceptsR6(t *testing.T) {
+	matches, err := filepath.Glob(filepath.Join(findModuleRoot(t), "docs", "architecture", "adrs", "ADR-028-*.md"))
+	if err != nil || len(matches) != 1 {
+		t.Fatalf("want exactly one ADR-028-*.md, got %v (%v)", matches, err)
+	}
+	raw, err := os.ReadFile(matches[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	section := func(heading string) string {
+		_, rest, ok := strings.Cut(string(raw), heading)
+		if !ok {
+			t.Fatalf("ADR-028 has no %q", heading)
+		}
+		if i := strings.Index(rest, "\n## "); i >= 0 {
+			rest = rest[:i]
+		}
+		return rest
+	}
+	if amendment := section("\n## Amendment"); !strings.Contains(amendment, "](ADR-026-most-secure-way-to-run-an-agent.md)") {
+		t.Errorf("the ADR-028 Amendment section must link ADR-026 and answer its question for the control it changes:\n%s", amendment)
+	}
+	if costs := section("**Accepted costs:**"); !strings.Contains(costs, "apply the trigger label") {
+		t.Errorf("ADR-028's accepted costs must list design risk R6 (whoever can apply the trigger label starts autonomous work):\n%s", costs)
+	}
+}
+
 // TestGitignore_TrackedConfigsAllowlisted pins that the three tracked seed configs are
 // allowlisted at the merge-clean spot, and O-3 no longer calls them ignored-tier.
 func TestGitignore_TrackedConfigsAllowlisted(t *testing.T) {

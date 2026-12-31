@@ -489,6 +489,20 @@ type dlItemJSON struct {
 		At     *string `json:"at"`
 		Note   string  `json:"note"`
 	} `json:"delivery"`
+	PR *struct {
+		Num     int    `json:"num"`
+		State   string `json:"state"`
+		Comment int64  `json:"comment"`
+	} `json:"pr"`
+	Settlement *struct {
+		Ref            string `json:"ref"`
+		Comment        int64  `json:"comment"`
+		Matched        string `json:"matched"`
+		Text           string `json:"text"`
+		Basis          string `json:"basis"`
+		ByFactoryLogin bool   `json:"by_factory_login"`
+		At             string `json:"at"`
+	} `json:"settlement"`
 }
 
 func (l dlListJSON) find(id string) (dlItemJSON, string, int) {
@@ -1669,6 +1683,12 @@ func dlSeedWall(f *dlFix) {
 	f.ev(reopened, decision.ReopenedEvent{Actor: "operator", Via: decisionViaCLI, Reason: "wrong option"})
 	next()
 	f.ev(reopened, decision.NoteEvent{Actor: "supervisor", Via: decisionViaChat, Text: "Waiting for a new answer."})
+	// Appended last, so every earlier record keeps the mem-N id the web tests pin.
+	settled := scan(decision.KindReview, "Settled on the pull request")
+	next()
+	f.ev(settled, decision.SettledEvent{Actor: "supervisor", Via: decisionViaChat,
+		Ref: "https://github.com/acme/widgets/pull/808#discussion_r3", Asked: 2, Matched: "a", Text: "Go with a.",
+		Basis: "first-eligible-reply", ByFactoryLogin: true, CommentAt: "2026-12-01T11:56:00Z", PRState: "merged"})
 }
 
 func dlSeedOffline(f *dlFix) {
@@ -1724,9 +1744,29 @@ func dlAssertWall(t *testing.T, l dlListJSON) {
 			t.Errorf("no delivery in state %q", s)
 		}
 	}
-	for _, s := range []string{"open", "rephrasing", "answered", "failed", "withdrawn"} {
+	for _, s := range []string{"open", "rephrasing", "answered", "failed", "withdrawn", "settled"} {
 		if !statuses[s] {
 			t.Errorf("no decision with status %q", s)
+		}
+	}
+	var settled []dlItemJSON
+	for _, it := range l.Decided {
+		if it.Status == "settled" {
+			settled = append(settled, it)
+		}
+	}
+	if len(settled) != 1 {
+		t.Errorf("decided holds %d settled decisions, want exactly 1", len(settled))
+	}
+	for _, it := range settled {
+		if it.Answer != nil || it.Delivery != nil || it.Settlement == nil {
+			t.Errorf("settled %s: answer %v, delivery %v, settlement %v; want no answer, no delivery and a settlement (a matched option is not an answer)",
+				it.ID, it.Answer, it.Delivery, it.Settlement)
+		}
+	}
+	for _, it := range l.Open {
+		if it.Settlement != nil {
+			t.Errorf("open %s carries a settlement %+v; only a settled decision does", it.ID, *it.Settlement)
 		}
 	}
 	if !original || !rephrase || !halted {

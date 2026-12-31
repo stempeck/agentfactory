@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -96,47 +97,57 @@ func TestExtractCommands_InlineBackticks(t *testing.T) {
 		},
 		{
 			name: "skip flag",
-			desc: "Pass `-f` for force",
+			desc: "Pass `-f value` for force",
 			want: nil,
 		},
 		{
 			name: "skip path dot slash",
-			desc: "Read `./script.sh`",
+			desc: "Run `./script.sh --x`",
 			want: nil,
 		},
 		{
 			name: "skip filename with dot",
-			desc: "See `issues.jsonl`",
+			desc: "See `issues.jsonl rows`",
 			want: nil,
 		},
 		{
 			name: "skip variable",
-			desc: "Use `$HOME` path",
+			desc: "Run `$cmd --flag` there",
 			want: nil,
 		},
 		{
 			name: "skip all caps",
-			desc: "Set `SPEC` value",
+			desc: "Set `SPEC value`",
 			want: nil,
 		},
 		{
 			name: "skip angle bracket",
-			desc: "Provide `<number>`",
+			desc: "Provide `<number> here`",
 			want: nil,
 		},
 		{
 			name: "skip bracket",
-			desc: "Check `[optional]`",
+			desc: "Check `[optional] flags`",
 			want: nil,
 		},
 		{
 			name: "skip slash path",
-			desc: "Read `/etc/hosts`",
+			desc: "Read `/etc/hosts file`",
 			want: nil,
 		},
 		{
 			name: "skip gt redirect",
-			desc: "Redirect `>output.txt`",
+			desc: "Redirect `>output file`",
+			want: nil,
+		},
+		{
+			name: "skip hash",
+			desc: "Tag it `#zzpf-tag value`",
+			want: nil,
+		},
+		{
+			name: "skip template variable",
+			desc: "Show `{{issue}} details`",
 			want: nil,
 		},
 	}
@@ -153,6 +164,36 @@ func TestExtractCommands_InlineBackticks(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The inline path also drops filenames, paths and all-caps words through isPlausibleCommand, so
+// only a direct call shows whether shouldSkipInlineToken itself still skips them.
+func TestShouldSkipInlineToken(t *testing.T) {
+	tests := []struct {
+		token string
+		want  bool
+	}{
+		{"", true},
+		{"-f", true},
+		{"#zzpf-tag", true},
+		{"$cmd", true},
+		{"./script.sh", true},
+		{"/etc/hosts", true},
+		{"<number>", true},
+		{">output", true},
+		{"[optional]", true},
+		{"{{issue}}", true},
+		{"issues.jsonl", true},
+		{"SPEC", true},
+		{"zzpf-cmd", false},
+		{"gh", false},
+	}
+
+	for _, tt := range tests {
+		if got := shouldSkipInlineToken(tt.token); got != tt.want {
+			t.Errorf("shouldSkipInlineToken(%q) = %v, want %v", tt.token, got, tt.want)
+		}
 	}
 }
 
@@ -259,6 +300,9 @@ func TestOutputCommandPreflight_MissingCommands(t *testing.T) {
 	}
 	if !strings.Contains(output, "best-effort") {
 		t.Error("output should contain 'best-effort' advisory text")
+	}
+	if !strings.Contains(output, "may miss commands") {
+		t.Error("output should say the scanner may miss commands")
 	}
 	if strings.Contains(output, "Action required") {
 		t.Error("output should NOT contain 'Action required' hard-stop language")
@@ -409,5 +453,107 @@ func TestExtractCommands_RealCommands(t *testing.T) {
 		if !found {
 			t.Errorf("extractCommands() should detect real command %q, got %v", exp, got)
 		}
+	}
+}
+
+func TestExtractCommands_SubstitutionPipesApostrophesAndFunctions(t *testing.T) {
+	tests := []struct {
+		name string
+		desc string
+		want []string
+	}{
+		{
+			name: "a pipe inside a double-quoted substitution",
+			desc: "```bash\nSNAP=\"$(zzpf-lister --json | zzpf-filter -r '.[] | select(.x)')\"\n```",
+			want: []string{"zzpf-filter", "zzpf-lister"},
+		},
+		{
+			name: "parentheses inside a double-quoted substitution",
+			desc: "```bash\nN=\"$(zzpf-ls | ( zzpf-sub ) | zzpf-wc -l)\"\n```",
+			want: []string{"zzpf-ls", "zzpf-wc"},
+		},
+		{
+			name: "an apostrophe no line closes does not hide the pipe after it",
+			desc: "```bash\n<the PR's tests> 2>&1 | zzpf-tee -a log\nzzpf-next\n```",
+			want: []string{"zzpf-next", "zzpf-tee"},
+		},
+		{
+			name: "the arguments after a closing quote",
+			desc: "```bash\nzzpf-x \"a\nb\" zzpf-arg | zzpf-y\n```",
+			want: []string{"zzpf-x", "zzpf-y"},
+		},
+		{
+			name: "an escaped quote on a line inside the string",
+			desc: "```bash\nzzpf-x \"a\nsay \\\"hi\\\" now\nzzpf-hidden\"\nzzpf-y\n```",
+			want: []string{"zzpf-x", "zzpf-y"},
+		},
+		{
+			name: "a here-document whose end is missing hides nothing",
+			desc: "```bash\nzzpf-cat <<EOF\nzzpf-z\n```",
+			want: []string{"zzpf-cat", "zzpf-z"},
+		},
+		{
+			name: "a substitution in a default value",
+			desc: "```bash\nOUT=\"${WT:-$(zzpf-sub rev-parse --show-toplevel)}/x\"\n```",
+			want: []string{"zzpf-sub"},
+		},
+		{
+			name: "arithmetic is not a command substitution",
+			desc: "```bash\nN=$((count+1)) zzpf-run\n```",
+			want: []string{"zzpf-run"},
+		},
+		{
+			name: "a comment holds no command",
+			desc: "```bash\nzzpf-a   # it's | zzpf-in-comment\nzzpf-b\n```",
+			want: []string{"zzpf-a", "zzpf-b"},
+		},
+		{
+			name: "one escaped quote keeps the string open",
+			desc: "```bash\nzzpf-say -m \"a \\\" b\nzzpf-hidden\"\n```",
+			want: []string{"zzpf-say"},
+		},
+		{
+			name: "a backslash does not escape inside single quotes",
+			desc: "```bash\nzzpf-a 'x\\' | zzpf-b\nzzpf-c 'y'\n```",
+			want: []string{"zzpf-a", "zzpf-b", "zzpf-c"},
+		},
+		{
+			name: "a substitution that spans lines",
+			desc: "```bash\nzzpf-mem -m \"$(zzpf-cat <<'D'\nzzpf-body \"x\n D\nD\n)\"\nzzpf-after \"a\"\nX=\"$(\nzzpf-inner arg\n)\"\nzzpf-next \"b\"\n```",
+			want: []string{"zzpf-after", "zzpf-inner", "zzpf-mem", "zzpf-next"},
+		},
+		{
+			name: "a function the step defines",
+			desc: "```bash\nzzpf-fn() { :; }\nfunction zzpf-fn2() { :; }\nX=$(zzpf-fn a)\nzzpf-fn2 b | zzpf-real\n```",
+			want: []string{"zzpf-real"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := extractCommands(tt.desc); strings.Join(got, " ") != strings.Join(tt.want, " ") {
+				t.Errorf("extractCommands() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestExtractCommands_WordsSplitAtEveryWhitespaceFieldsKnows(t *testing.T) {
+	tests := []struct {
+		name string
+		desc string
+		want []string
+	}{
+		{"a no-break space after a pipe", "```bash\nzzw-git log | \u00a0 zzw-head -5\n```", []string{"zzw-git", "zzw-head"}},
+		{"a no-break space after an assignment", "```bash\nLANG=C \u00a0 zzw-sort x\n```", []string{"zzw-sort"}},
+		{"a vertical tab, a form feed and a next line", "```bash\nX=1 \v\f\u0085 zzw-make build\n```", []string{"zzw-make"}},
+		{"a carriage return", "```bash\nzzw-tool a\r\n```", []string{"zzw-tool"}},
+		{"an apostrophe inside a word of an assignment", "```bash\nMSG=don't zzw-git commit\n```", []string{"zzw-git"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := extractCommands(tt.desc); !slices.Equal(got, tt.want) {
+				t.Errorf("extractCommands() = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }

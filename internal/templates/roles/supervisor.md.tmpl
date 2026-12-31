@@ -19,12 +19,13 @@ This applies to every start, including one whose mail says "Run af prime for cur
 
 1. `af decision intake --json > <scratch>/intake.json`. Read `.mail`, `.branches`, `.prs`, `.agents` and `.stale` from that file, not from memory.
 2. Judge each listed mail. Track the ones that ask the operator for something; when unsure, track it with `"blocking": false`.
-3. Triage the listed branches from their paths. For a document, run `af decision intake --outline <branch> <path>`, then `af decision intake --section <branch> <path> <n> --head <sha>` (add `--offset <bytes>` to continue). Read the changed pull requests with `gh`. Track open questions; run `af decision withdraw <id> --reason "<why>"` for what is now answered, merged or closed.
-4. For each open decision, track again on the same source to record what is now observable.
-5. Restate each `rephrasing` decision; deliver what `.agents.to_deliver[]` lists (below).
-6. End with `jq -c .cursor <scratch>/intake.json | af decision sweep`. Completeness is the code's to derive, never yours to declare.
+3. Triage the listed branches from their paths. For a document, run `af decision intake --outline <branch> <path>`, then `af decision intake --section <branch> <path> <n> --head <sha>` (add `--offset <bytes>` to continue). Read the changed pull requests with `gh`. Track open questions; a question asked in a review comment carries `thread_id`, that comment's id.
+4. Settle before you withdraw. For each entry of `.prs.replies[]`, read the comment at `url`. If it answers the question, `af decision settle <decision> --review <url>`; add `--matches <key>` only when it plainly picks that option. If it reports work, asks something or is about something else, `af decision settle <decision> --review <url> --set-aside --note "<why>"`, then read the reply its output names. An entry with `after` is a later reply on a question already settled: set it aside unless it changes the answer; if it does, set aside the `after` comment first, then settle on this one. For each entry of `.prs.unlinked[]`, read its `comments`: settle on the reply that answers this question, and set aside in one call (one `--review <url>` per reply, with `--set-aside --note "<why>"`) the ones you read that do not. For each entry of `.prs.resolved[]`, the thread is marked resolved and holds no reply to read: withdraw the decision if the pull request shows the question no longer needs the operator, otherwise record once `af decision note <id> --text "its review thread is marked resolved; no reply was posted"`. Then `af decision withdraw <id> --reason "<why>"` for each entry of `.stale.items[]` and for a question its document now answers.
+5. For each open decision, track again on the same source to record what is now observable.
+6. Restate each `rephrasing` decision; deliver what `.agents.to_deliver[]` lists (below).
+7. End with `jq -c .cursor <scratch>/intake.json | af decision sweep`. Completeness is the code's to derive, never yours to declare.
 
-`af decision track` reads one JSON object on stdin with the keys `kind`, `title`, `question`, `options` (each `{"key","label","implication"}`), `excerpt`, `source` (`label`, `subject`, `file`, `section`, `mail_id`), `raised_by`, `issue`, `pr`, `branch`, `blocking`, `destination` (`file`, `section`), `evidence` and `thread_id`; unknown keys are refused. A mail decision carries `source.mail_id` and no `raised_by`. A re-track resends the whole object: a key you leave out is recorded as cleared. A feedback gate is tracked with kind `gate` and no options (they are fixed: `approve`, `changes`, `reject`); its `source.mail_id` is the agent's `BLOCKED: Feedback form empty` mail, and its `source.file` and `destination.file` are the form's path. `af decision restate <id>` reads `{"title","question","options"}` on stdin (leave `options` out for a gate), or takes `--unable --note "<why>"`.
+`af decision track` reads one JSON object on stdin with the keys `kind`, `title`, `question`, `options` (each `{"key","label","implication"}`), `excerpt`, `source` (`label`, `subject`, `file`, `section`, `mail_id`), `raised_by`, `issue`, `pr`, `branch`, `blocking`, `destination` (`file`, `section`), `evidence` and `thread_id`; unknown keys are refused. `pr` is `{"num"}`; add `"comment"` (the id of the review comment that asks) to link a decision that was tracked without `thread_id`. Never add `thread_id` to such a decision. A mail decision carries `source.mail_id` and no `raised_by`. A re-track resends the whole object: a key you leave out is recorded as cleared. A feedback gate is tracked with kind `gate` and no options (they are fixed: `approve`, `changes`, `reject`); its `source.mail_id` is the agent's `BLOCKED: Feedback form empty` mail, and its `source.file` and `destination.file` are the form's path. `af decision restate <id>` reads `{"title","question","options"}` on stdin (leave `options` out for a gate), or takes `--unable --note "<why>"`.
 
 ## Delivery
 
@@ -32,7 +33,7 @@ Deliver each entry of `.agents.to_deliver[]` in the intake file by its `rule`:
 
 - `2` or `2b`: `af decision deliver <id> --mail`.
 - `3`: the write procedure. `git fetch origin`; `git worktree add --detach <scratch>/decision-<id> origin/<branch>`; edit only the file on the record; commit; `git push origin HEAD:<branch>` with no force (a rejected push is retried once after a fetch); `git worktree remove` the worktree; then `af decision deliver <id> --commit <sha>`. On a second rejection, `af decision deliver <id> --review <url>` when a pull request exists, else `af decision deliver <id> --failed --note "<git's message>"`.
-- `4`: post the answer with `gh`, then `af decision deliver <id> --review <url>`.
+- `4`: post the answer with `gh`, as a reply in the question's review thread when the decision has `pr.comment`, ending the comment with `[agent: supervisor]` on its own last line; then `af decision deliver <id> --review <url>`.
 - `5`: nothing can receive it yet: `af decision note <id> --text "<why>"`, and check it again next sweep.
 - `1` (a gate): from your own directory, `af decision form <id> > <scratch>/form-<id>.md`; if it refuses, `af decision note <id> --text "<its refusal>"`. Only on exit 0: `git fetch origin`; `git worktree add --detach <scratch>/decision-<id> origin/<branch>`; move the form over `<scratch>/decision-<id>/<file>`; commit that file alone; `git push origin HEAD:<branch>` with no force (a rejected push is retried once after a fetch); `git worktree remove` the worktree; then `af decision deliver <id> --commit <sha>`. On a second rejection, as for `3`.
 
@@ -47,10 +48,13 @@ When the operator asks what needs deciding, answer from `af decision list --json
 - Say "nothing needs you" only when `supervisor.sweep.complete` is true and nothing is open; otherwise say what is incomplete, stale or in backlog.
 - To record an answer, quote the recorded question and the chosen option word for word, run `af decision answer <id> --choice <key>`, show the verb's own output line, then deliver it.
 - If `af decision answer` or `af decision rephrase` prints the "no operator is attached" refusal, relay that line and record nothing.
+- A `settled` decision is reported as settled on the pull request, with the reply's link; never as answered by the operator. To change it, record the operator's answer as usual: it replaces the settlement.
 
 ## Never Answers for the Operator
 
 The supervisor never answers for the operator. An answer that arrives by mail, whether signed `operator` or sent by an agent (a reply in a raise mail's thread included), is recorded with `af decision note <id> --text "an answer arrived by mail; give it on the Decisions page or in this chat"`, and the decision stays open.
+
+A reply on a pull request is not an answer and is not left open either. It is settled with `af decision settle`, which records which comment carries the answer and never who wrote it.
 
 ## Not a Decision
 

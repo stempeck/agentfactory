@@ -61,7 +61,9 @@ AF_SOURCE_ROOT when set, else the agentfactory source tree this af was built
 from. agents.json starts with the built-in manager and supervisor roles;
 --agents adds the agents of that clone's formulas. Without a source tree only
 agents.json, messaging.json and factory.json are written. Existing configs are
-never overwritten.
+never overwritten. dispatch.json's repos is set to this project's own GitHub
+repository, read from its origin remote, and never to the clone's; it is left
+empty when the origin names none.
 
 Agent provisioning creates the agent directory, renders CLAUDE.md from
 the role template, and writes Claude Code settings.json with hooks.
@@ -1025,11 +1027,11 @@ func refuseWorktreeCwd(cwd, surface string) error {
 }
 
 // preflightInstallAgents runs every REFUSAL a verb that ends in installAgentsPipeline
-// needs, before that verb makes its first write: worktree, factory root, AF source tree
-// and script presence, and the operator gate. surface names the verb in each refusal
+// needs, before that verb makes its first write: worktree, the operator gate, factory
+// root, and AF source tree and script presence. surface names the verb in each refusal
 // ("af install --agents", "af plugin install"). Guard 3's source-repo warning also
-// prints here, between the script check and the operator gate, so `af install --agents`
-// keeps its original output order. It returns the operator's cwd, the
+// prints here, after the script check, so `af install --agents` keeps its original
+// output order. It returns the operator's cwd, the
 // resolved factory root and the AF source tree for the caller to hand to the body.
 func preflightInstallAgents(cmd *cobra.Command, surface string) (cwd, factoryRoot, afSrc string, err error) {
 	cwd, err = getWd() // helpers.go
@@ -1043,6 +1045,16 @@ func preflightInstallAgents(cmd *cobra.Command, surface string) (cwd, factoryRoo
 	// earlier error for the specific worktree case; the script's own CWD check
 	// (agent-gen-all.sh:39-42) still streams for other CWD problems.
 	if err := refuseWorktreeCwd(cwd, surface); err != nil {
+		return "", "", "", err
+	}
+
+	// K6 (#541) — REFUSE in agent context, replacing Guard 5's WARN. This fires
+	// BEFORE the runAgentGenScript seam, whose agent-gen-all.sh runs `af down --all`
+	// and would SIGKILL every agent including this one, and before root resolution, so
+	// an agent in another factory's folder is refused rather than told the roots differ.
+	// Operator context returns nil and falls through to the byte-for-byte regeneration
+	// (AC-7 regen safety).
+	if err := requireOperatorTeardown(surface); err != nil {
 		return "", "", "", err
 	}
 
@@ -1075,13 +1087,6 @@ func preflightInstallAgents(cmd *cobra.Command, surface string) (cwd, factoryRoo
 		fmt.Fprintln(cmd.ErrOrStderr(), "warning: running from the agentfactory source repo — agent-gen-all.sh will remove local formulas/templates that have no source counterpart (destructive orphan removal)")
 	}
 
-	// K6 (#541) — REFUSE in agent context, replacing Guard 5's WARN. This fires
-	// BEFORE the runAgentGenScript seam, whose agent-gen-all.sh runs `af down --all`
-	// and would SIGKILL every agent including this one. Operator context returns nil
-	// and falls through to the byte-for-byte regeneration (AC-7 regen safety).
-	if err := requireOperatorTeardown(surface); err != nil {
-		return "", "", "", err
-	}
 	return cwd, factoryRoot, afSrc, nil
 }
 

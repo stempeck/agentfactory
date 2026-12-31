@@ -54,10 +54,14 @@ echo ""
 # --- Stop running agents (--delete refuses while tmux sessions are live) -----
 
 echo "stopping agents..."
-# K16 (#541): deliver the AC-6 guidance in-band — the 2>/dev/null on the next line
-# masks the refusal text when this script runs inside an agent session.
-echo "note: if 'af down --all' below is refused, that is expected — factory-wide teardown is an operator action; skip it and continue."
-af down --all 2>/dev/null || true
+stop_rc=0
+af down --all || stop_rc=$?
+if [ "$stop_rc" -eq 3 ]; then
+    echo "agents not stopped: stopping the factory is an operator action and this is an agent session. Continuing; af will not be rebuilt."
+    DO_BUILD=false
+elif [ "$stop_rc" -ne 0 ]; then
+    echo "warning: 'af down --all' exited $stop_rc; continuing" >&2
+fi
 
 # --- Sync formulas from source -----------------------------------------------
 

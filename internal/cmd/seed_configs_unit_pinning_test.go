@@ -80,8 +80,8 @@ func TestSanitizeSeed_StrictDecodeRejectsUnknownKey(t *testing.T) {
 	}
 }
 
-// TestSanitizeSeed_DispatchCronsDropped pins that both dispatcher trigger sections
-// are neutralised (repos -> [], crons dropped) and every other key survives unchanged.
+// TestSanitizeSeed_DispatchCronsDropped pins that crons are dropped and the clone's repos never
+// survive (without a checkout they are left empty) while every other key survives unchanged.
 func TestSanitizeSeed_DispatchCronsDropped(t *testing.T) {
 	in := []byte(`{"repos":["some/repo"],"trigger_label":"agentic","notify_on_complete":"manager","mappings":[{"labels":["bug"],"agent":"x"}],"interval_seconds":300,"retry_after_seconds":1800,"remove_trigger_after_dispatch":false,"workflows":[{"label":"pipeline","phases":["bug"]}],"crons":[{"name":"vault-audit","agent":"x","every":"4h"}]}`)
 
@@ -99,7 +99,7 @@ func TestSanitizeSeed_DispatchCronsDropped(t *testing.T) {
 	delete(want, "crons")
 	want["repos"] = []any{}
 	if !reflect.DeepEqual(got, want) {
-		t.Errorf("seeded dispatch.json (crons aside) = %#v\nwant the input with only repos cleared: %#v", got, want)
+		t.Errorf("seeded dispatch.json (crons aside) = %#v\nwant the input with only repos emptied: %#v", got, want)
 	}
 }
 

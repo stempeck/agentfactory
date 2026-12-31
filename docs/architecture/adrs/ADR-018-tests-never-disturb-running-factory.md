@@ -2,6 +2,28 @@
 
 **Status:** Accepted
 **Date:** 2026-06-05
+**Amended:** 2026-06-07 (#317, ordering of controls); 2026-12-27 (#908, production-side defense by an ownership check — Proposed); 2026-12-30 (#938, the private test server's lifetime is bound to the process that owns it)
+
+## Amendment (2026-12-30 — issue #938)
+
+The `TMUX_TMPDIR` ISOLATE's claim that it "reaps at exit" was false. Since #936, `Setup` starts
+the private server in every test process (each re-exec'd helper copy included) and keeps it up
+with `exit-empty off`, and the only stop was a statement after `m.Run()` returned. Every process
+that ended any other way left its server and its directory behind — about 408 per passing
+`make test`, because the re-exec'd helper copies end with `os.Exit` inside a test — which filled
+a 16 GiB factory container in about 35 hours.
+
+**Decision:** the private server's end is a property of its owner's death, not of the owner's
+control flow. The server's first session is a holder whose shell reads a FIFO that only the
+owning test process holds open; the kernel closes that descriptor however the process ends, and
+the holder then removes the private directories and sends SIGTERM to its own server — only when
+the explicit socket and the pane's own `$TMUX` name the same pid. Every tmux command `Setup`
+issues names the server by an explicit `-S` socket under the private directory, never through
+`TMUX`/`TMUX_TMPDIR` (a `TMUX_TMPDIR` naming a missing directory falls back silently to the
+factory's socket). On a normal return `Setup` waits, bounded, until the server is gone, so a
+finished `go test` means no server is left. The private `HOME` and `exit-empty off` are kept.
+`internal/testsupport/tmuxisolation`'s `TestPrivateServerEndsWithOwner` and
+`TestPrivateHomeSurvivesTestSessionsClosing` pin every ending and the private `HOME`.
 
 ## Amendment (2026-06-07 — issue #317)
 
@@ -22,9 +44,11 @@ could still be bypassed. This is an **amendment, not a status reversal** — the
    no environment variable, and no per-test wiring required.
 2. **`TMUX_TMPDIR` ISOLATE.** Every package's `//go:build !integration` `TestMain` (via
    `internal/testsupport/tmuxisolation`) redirects `TMUX_TMPDIR` to a private throwaway
-   directory, unsets `$TMUX`, and reaps at exit — routing the whole test process tree's tmux
-   to a disposable server, so even a raw `exec.Command("tmux", …)` cannot reach the operator's
-   real socket.
+   directory, unsets `$TMUX`, and routes the whole test process tree's tmux to a disposable
+   server, so even a raw `exec.Command("tmux", …)` cannot reach the operator's real socket.
+   When `tmux` is on PATH, that server and its directory end with the test process however it
+   ends — normal return, a test's `os.Exit`, panic, timeout or any signal,
+   SIGKILL included, outside the window named under Consequences (Amendment 2026-12-30).
 
 Both are **env-free and build-tag-gated** — selected at compile time by `-tags=integration`,
 never read from the environment at runtime. That is precisely why they satisfy the ADR-004
@@ -54,6 +78,25 @@ longer the load-bearing interlock. The test file's own header comment carries th
   particular never wired to the fake. Because all ten route through `NewTmux()`, guarding the
   **constructor** covers every one of them automatically — the single chokepoint the new
   primary exploits.
+
+## Amendment (2026-12-27 — issue #908): Production-side defense by an ownership check; names stay
+
+**Status:** Proposed, with ADR-021's amendment of the same date; the operator ratifies both at
+merge. This is an amendment, not a status reversal — the ADR remains **Accepted**.
+
+The per-factory session name scheme was held in reserve "only if production-side
+defense-in-depth is ever required" (Alternatives, "Production per-factory-root namespace").
+It became required on 2026-12-26, when a stop run from one factory ended another factory's
+sessions. It is delivered without a rename: before any kill or respawn addressed by session
+name, af compares the factory root the session records in its tmux session environment
+(written when the session starts) with the caller's root and leaves another factory's session
+running (`internal/session/ownership.go:25`, `internal/cmd/helpers.go:627`; ADR-021 Amendment 2026-12-27). Session names stay
+`af-<agent>`; `names_test.go` and inter-agent addressing are untouched.
+
+The reserve stays a reserve. A rename would still not stop an older af binary from ending
+same-named sessions; only a tmux server per factory would, and that is a separate decision
+the operator has not taken (ADR-021 Amendment, OD-2b). The rejected per-test socket below is
+unchanged and decides nothing about a production socket.
 
 ## Context
 
@@ -155,7 +198,9 @@ agents at runtime — agents legitimately manage real sessions.
 
 - A developer or autonomous loop can run the full suite on a live-factory host without
   losing the operator's manager/watchdog/dispatch sessions or leaking helper processes
-  (#309 AC-1..AC-3).
+  (#309 AC-1..AC-3). Until #938 the private tmux servers did leak: every test process that
+  ended any way other than returning from `m.Run()` left its server running (about 408 per
+  passing `make test`); see Amendment 2026-12-30.
 - Production session naming and operator ergonomics are unchanged — isolation lives in the
   seam/test layer, not the name scheme (AC-5).
 - A new isolation test + source-scan lint fail CI if a future change lets a test reach real
@@ -163,9 +208,23 @@ agents at runtime — agents legitimately manage real sessions.
 - Cost: tmux-touching tests must use `setupHermeticSessions(t)`; the package-var seams are
   mutable, so seam-mutating tests must restore on `t.Cleanup` and must **not** `t.Parallel`.
 - Accepted residual: `t.Cleanup` does not run on SIGKILL (integration tests are quarantined
-  and reaped); `pkill -9 -f "claude…"` on an operator-run `af down --all` still reaps
-  co-tenants on a shared host (ADR-017-sanctioned for infra commands; made unreachable from
-  the default suite via a seam).
+  and reaped). Three residuals remain for the default suite's private tmux server and
+  directories. First, a test process SIGKILLed inside `tmuxisolation.Setup` after the server has
+  started but before its holder has opened the owner's FIFO: the holder then blocks on that open
+  and one server is left running.
+  The window is milliseconds long and closes before any test runs, so no test timeout, panic,
+  `os.Exit` or signal during the run falls in it.
+  Second, once the private directory is removed, a process that outlives its test
+  process, is not in a tmux pane and still runs raw `tmux` with `TMUX_TMPDIR` naming that
+  directory reaches the default socket, because tmux falls back to it for a missing directory.
+  This was already true on a normal return; no default-suite test leaves such a process.
+  Third, without tmux on PATH there is no server and no holder: the test process removes the
+  private directory and the directories it was asked to remove only on a normal return of the
+  tests, so a test process that ends by `os.Exit` (as every re-exec'd helper does), panic,
+  timeout or any signal leaves them behind. The operator-run `af down --all` orphan sweep signals only Claude launch
+  processes that record this factory's root, so it no longer reaps co-tenants on a shared host
+  (Amendment 2026-12-27); it stays unreachable from the default suite through the
+  `signalProcess` seam.
 
 ## Alternatives Considered (rejected)
 
@@ -186,7 +245,10 @@ agents at runtime — agents legitimately manage real sessions.
   runtime guard inside `internal/tmux`** still stands; #317's primary control reaches the same
   fail-closed goal by a **different, ADR-004-compliant mechanism**: an **env-free, server-free,
   build-tag-gated** constructor GUARD selected at compile time, which reads **no** environment
-  variable and adds **no** per-test tmux server. The rejection of the **per-test / library-package
+  variable and adds **no** per-test tmux server. *(Correction, Amendment 2026-12-30: the
+  `TMUX_TMPDIR` ISOLATE does start one private server per test process — #936 made that start
+  eager — and its lifetime is bound to that process, which is the self-exit pattern of Decision
+  bullet 5, not the orphan reaping rejected here.)* The rejection of the **per-test / library-package
   tmux-server socket** (and of library-package `os.Getenv` reads) is **NOT reversed** — only the
   *runtime env-guard* framing is superseded, and even then by a build-tag default rather than by
   the socket this ADR rejected.)*
@@ -195,7 +257,7 @@ agents at runtime — agents legitimately manage real sessions.
   `af-<agent>` inter-agent addressing scheme (commit `32af131`), and risks mis-addressing if
   a reader/writer resolve different roots. Held in reserve only if production-side
   defense-in-depth is ever required (seed derived from `FindFactoryRoot`, plumbed as a
-  parameter — never env-read).
+  parameter — never env-read). *(Amendment 2026-12-27: the production-side defense is delivered by an ownership check on the factory root each session already records; this reserve is not drawn.)*
 - **Build-tag-only gating / noexec-`/tmp`-dependent skipping.** Relies on the *accidental*
   safety that broke when the harness redirected `TMPDIR`/`GOTMPDIR` to an exec-allowed dir;
   not a real interlock.

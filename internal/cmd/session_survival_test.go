@@ -162,7 +162,7 @@ func TestProductionSessionsSurviveDefaultSuite(t *testing.T) {
 	preclean := exec.Command("tmux", "kill-session", "-t", "="+sentinel)
 	preclean.Env = realSocketEnv()
 	_ = preclean.Run()
-	create := exec.Command("tmux", "new-session", "-d", "-s", sentinel, "-c", root)
+	create := exec.Command("tmux", "new-session", "-d", "-s", sentinel, "-c", root, "exec sleep 3600")
 	create.Env = realSocketEnv()
 	if out, err := create.CombinedOutput(); err != nil {
 		t.Fatalf("creating sentinel %q on the real socket: %v\n%s", sentinel, err, out)
@@ -216,7 +216,7 @@ func TestProductionSessionsSurviveDefaultSuite(t *testing.T) {
 	// terminateSession on a production identity short-circuits at the read-only
 	// HasSession no-op → early return (no panic, no real op, no breadcrumb).
 	exercise("terminateSession", func() {
-		terminateSession(session.SessionName("manager"), t.TempDir())
+		terminateSession(session.SessionName("manager"), t.TempDir(), t.TempDir())
 	})
 
 	// launchWatchdog passes the HasSession no-op and reaches NewSession(af-watchdog)

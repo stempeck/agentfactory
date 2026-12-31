@@ -120,15 +120,43 @@ const (
 // in-window attempt count (Attempts, rewound to 0 ONLY on a confirmed recovery or window expiry).
 // Attempts therefore persists across a FAILED recovery, which is exactly the case an operator
 // needs to see before it latches.
-func recoveryStatus(st recoveryState) string {
+//
+// The window is judged here, at read time, because the breaker only rewinds an expired window at
+// its next attempt: without this check one unconfirmed attempt reads "recovering" until the agent
+// next recovers, long after it stopped counting toward the re-stall latch (max_attempts). The rate
+// cap still counts that attempt and is left out on purpose: tracking it would hold "recovering" for
+// a day after a recovery that worked.
+func recoveryStatus(st recoveryState, window time.Duration, now time.Time) string {
 	switch {
 	case st.Halted:
 		return recoveryStatusHalted
-	case st.PendingStepID != "" || st.Attempts > 0:
+	case st.PendingStepID != "":
+		return recoveryStatusRecovering
+	case st.Attempts > 0 && !attemptWindowExpired(st, window, now):
 		return recoveryStatusRecovering
 	default:
 		return recoveryStatusNone
 	}
+}
+
+// recoveryAttemptWindow is the attempt window a startup.json load yields. A startup.json that
+// cannot be read leaves the window unknown, and an unknown window never expires an attempt.
+func recoveryAttemptWindow(cfg *config.StartupConfig, err error) time.Duration {
+	if err != nil {
+		return 0
+	}
+	return time.Duration(cfg.Recovery.AttemptWindowSecs) * time.Second
+}
+
+// agentRecoveryStatus is recoveryStatus for one agent of the factory at root.
+func agentRecoveryStatus(root, agent string, now time.Time) string {
+	window := recoveryAttemptWindow(config.LoadStartupConfig(root))
+	return recoveryStatus(loadRecoveryState(root, agent), window, now)
+}
+
+func attemptWindowExpired(st recoveryState, window time.Duration, now time.Time) bool {
+	start, ok := parseRecoveryStamp(st.WindowStart)
+	return ok && window > 0 && now.Sub(start) > window
 }
 
 // --- K13: the operator reset verb ---------------------------------------------------------------
@@ -944,8 +972,7 @@ func noteRecoveryAttempt(st *recoveryState, trigger string, cfg config.RecoveryC
 		maxAttempts = 1
 	}
 	window := time.Duration(cfg.AttemptWindowSecs) * time.Second
-	start, ok := parseRecoveryStamp(st.WindowStart)
-	if !ok || (window > 0 && now.Sub(start) > window) {
+	if _, ok := parseRecoveryStamp(st.WindowStart); !ok || attemptWindowExpired(*st, window, now) {
 		st.WindowStart = recoveryStamp(now)
 		st.Attempts = 0
 	}
@@ -1998,6 +2025,11 @@ func recoverExhausted(root, agent string, entry config.AgentEntry, reading statu
 	if st.Halted {
 		return fmt.Errorf("refusing to recycle %s: breaker halted (%s)", agent, st.HaltReason)
 	}
+	// Before noteRecoveryAttempt, so another factory's pane never moves this factory's breaker.
+	present, err := checkSessionOwner(os.Stderr, newCmdTmux(), session.SessionName(agent), root)
+	if err != nil {
+		return fmt.Errorf("%w; not respawned", err)
+	}
 
 	if reason := noteRecoveryAttempt(&st, trigger, cfg, now); reason != "" {
 		haltRecovery(root, agent, &st, reason, cfg, now)
@@ -2052,7 +2084,7 @@ func recoverExhausted(root, agent string, entry config.AgentEntry, reading statu
 		FactoryRoot:  root,
 		AgentName:    agent,
 		AgentEntry:   entry,
-		PaneID:       session.SessionName(agent),
+		PaneID:       session.SessionName(agent), //af:teardown:owned
 		AgentWorkDir: agentDir,
 		Trigger:      trigger,
 		TriggerDetail: recycleDetail{
@@ -2067,6 +2099,13 @@ func recoverExhausted(root, agent string, entry config.AgentEntry, reading statu
 	if meta != nil {
 		opts.WorktreePath = absWtPath
 		opts.WorktreeID = meta.ID
+	}
+	// A by-name respawn runs respawn-pane -k, so a session the probe did not see is never
+	// respawned: a failed probe must not turn into a kill.
+	if !present {
+		err := fmt.Errorf("%s: session not found; not respawned", opts.PaneID)
+		fmt.Fprintf(os.Stderr, "recovery: %s: %v\n", agent, err)
+		return err
 	}
 	return doRespawn(opts)
 }

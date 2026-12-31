@@ -201,8 +201,46 @@ func TestDispatch_NonWorkflowSkipSitesUseTheSharedDecision(t *testing.T) {
 // field is omitempty, so an agent with nothing to report leaves the entry shape
 // byte-identical, and only a latched agent renders the key.
 func TestDispatchStatus_JSON_RecoveryFieldIsAdditive(t *testing.T) {
-	dir := t.TempDir()
-	realDir, err := filepath.EvalSymlinks(dir)
+	realDir := dispatchStatusFactory(t)
+
+	state := dispatchState{Dispatched: map[string]dispatchEntry{
+		"owner/repo#1": {Agent: "clean", ItemURL: "u1", Source: "issue", DispatchedAt: time.Now().UTC()},
+		"owner/repo#2": {Agent: "latched", ItemURL: "u2", Source: "issue", DispatchedAt: time.Now().UTC()},
+	}}
+	if err := saveDispatchState(realDir, &state); err != nil {
+		t.Fatalf("save dispatch state: %v", err)
+	}
+	if err := saveRecoveryState(realDir, "latched",
+		recoveryState{Halted: true, HaltReason: haltReasonRateCap}); err != nil {
+		t.Fatalf("plant breaker: %v", err)
+	}
+
+	entries := dispatchStatusEntries(t)
+	if len(entries) != 2 {
+		t.Fatalf("want 2 entries, got %d: %v", len(entries), entries)
+	}
+	// entries are sorted by issue key: #1 = clean, #2 = latched.
+	if _, ok := entries[0]["recovery"]; ok {
+		t.Errorf("an agent with no breaker must OMIT the recovery key (omitempty preserves "+
+			"the pinned 6-key non-workflow contract): %v", entries[0])
+	}
+	raw, ok := entries[1]["recovery"]
+	if !ok {
+		t.Fatalf("a latched agent must render the recovery key: %v", entries[1])
+	}
+	var recovery string
+	if err := json.Unmarshal(raw, &recovery); err != nil {
+		t.Fatalf("recovery is not a string: %v", err)
+	}
+	if recovery != "halted" {
+		t.Errorf("recovery = %q, want %q", recovery, "halted")
+	}
+}
+
+// dispatchStatusFactory is the smallest factory `af dispatch status` runs in, entered as the cwd.
+func dispatchStatusFactory(t *testing.T) string {
+	t.Helper()
+	realDir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatalf("eval symlinks: %v", err)
 	}
@@ -217,19 +255,11 @@ func TestDispatchStatus_JSON_RecoveryFieldIsAdditive(t *testing.T) {
 	t.Chdir(realDir)
 	installMemStore(t)
 	installFakeTmuxPresent(t)
+	return realDir
+}
 
-	state := dispatchState{Dispatched: map[string]dispatchEntry{
-		"owner/repo#1": {Agent: "clean", ItemURL: "u1", Source: "issue", DispatchedAt: time.Now().UTC()},
-		"owner/repo#2": {Agent: "latched", ItemURL: "u2", Source: "issue", DispatchedAt: time.Now().UTC()},
-	}}
-	if err := saveDispatchState(realDir, &state); err != nil {
-		t.Fatalf("save dispatch state: %v", err)
-	}
-	if err := saveRecoveryState(realDir, "latched",
-		recoveryState{Halted: true, HaltReason: haltReasonRateCap}); err != nil {
-		t.Fatalf("plant breaker: %v", err)
-	}
-
+func dispatchStatusEntries(t *testing.T) []map[string]json.RawMessage {
+	t.Helper()
 	cmd := &cobra.Command{}
 	cmd.Flags().Bool("json", false, "")
 	if err := cmd.Flags().Set("json", "true"); err != nil {
@@ -240,30 +270,57 @@ func TestDispatchStatus_JSON_RecoveryFieldIsAdditive(t *testing.T) {
 	if err := runDispatchStatus(cmd, nil); err != nil {
 		t.Fatalf("runDispatchStatus: %v", err)
 	}
-
 	var top struct {
 		Entries []map[string]json.RawMessage `json:"entries"`
 	}
 	if err := json.Unmarshal([]byte(strings.TrimSpace(buf.String())), &top); err != nil {
 		t.Fatalf("unmarshal %q: %v", buf.String(), err)
 	}
-	if len(top.Entries) != 2 {
-		t.Fatalf("want 2 entries, got %d: %s", len(top.Entries), buf.String())
+	return top.Entries
+}
+
+// One startup.json read decides both the window and the dark refinement of a running target, and
+// an unreadable file keeps each of its two fail-safes: an old attempt still reads recovering, and
+// a dark channel degrades to plain busy rather than a manufactured outage.
+func TestDispatchTargetState_WindowAndDarkShareOneConfig(t *testing.T) {
+	attemptAgo := func(d time.Duration) *recoveryState {
+		return &recoveryState{Attempts: 1, WindowStart: recoveryStamp(time.Now().Add(-d))}
 	}
-	// entries are sorted by issue key: #1 = clean, #2 = latched.
-	if _, ok := top.Entries[0]["recovery"]; ok {
-		t.Errorf("an agent with no breaker must OMIT the recovery key (omitempty preserves "+
-			"the pinned 6-key non-workflow contract): %s", buf.String())
+	cases := []struct {
+		name    string
+		startup string
+		breaker *recoveryState
+		dark    bool
+		want    string
+	}{
+		{"past a configured window and dark", "600", attemptAgo(11 * time.Minute), true, targetStateDark},
+		{"past a configured window, channel quiet", "600", attemptAgo(11 * time.Minute), false, targetStateBusy},
+		{"inside a configured window", "10800", attemptAgo(2 * time.Hour), true, targetStateRecovering},
+		{"old attempt, startup.json unreadable", unreadableStartup, attemptAgo(24 * time.Hour), true, targetStateRecovering},
+		{"dark channel, startup.json unreadable", unreadableStartup, nil, true, targetStateBusy},
 	}
-	raw, ok := top.Entries[1]["recovery"]
-	if !ok {
-		t.Fatalf("a latched agent must render the recovery key: %s", buf.String())
-	}
-	var recovery string
-	if err := json.Unmarshal(raw, &recovery); err != nil {
-		t.Fatalf("recovery is not a string: %v", err)
-	}
-	if recovery != "halted" {
-		t.Errorf("recovery = %q, want %q", recovery, "halted")
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatalf("eval symlinks: %v", err)
+			}
+			if err := os.MkdirAll(filepath.Join(root, ".agentfactory"), 0o755); err != nil {
+				t.Fatalf("mkdir .agentfactory: %v", err)
+			}
+			writeAttemptWindow(t, root, c.startup)
+			if c.breaker != nil {
+				if err := saveRecoveryState(root, "worker", *c.breaker); err != nil {
+					t.Fatalf("plant breaker: %v", err)
+				}
+			}
+			if c.dark {
+				now := time.Now()
+				plantSnapshot(t, root, "worker", "sess-dark", 40, now.Add(-2*time.Hour), now, testRecoveryConfig())
+			}
+			if got := dispatchTargetState(root, "worker", true); got != c.want {
+				t.Errorf("dispatchTargetState = %q, want %q", got, c.want)
+			}
+		})
 	}
 }

@@ -76,8 +76,10 @@ can be rerun anytime. It:
   for upstream. The 16 is a floor, not a rounding: a model routed through
   OpenAI's Responses API rejects a smaller `max_output_tokens` outright, and a
   rejected smoke test reads exactly like a model the gateway does not serve
-- installs a login-shell guard so the gateway relaunches after a container
-  restart (`.agentfactory/gateway-relaunch.sh`, mode-aware)
+- installs a login-shell guard that runs `.agentfactory/gateway-relaunch.sh`
+  (mode-aware). The gateway's tmux session ends with the container; it comes
+  back at the next login shell of the user who ran the bootstrap, at a bare
+  `af up`, and at a watchdog tick while a factory runs
 
 ## Subscription mode
 
@@ -93,7 +95,7 @@ completing the login interaction it presents:
    when it reports that version, reinstalled when it does not. Only a first
    install asks for consent —
    *"This will INSTALL the codex cli, are you sure? y/N"* — and installs
-   only on `y`/`Y`; declining exits loudly and installs nothing. The install packs `@openai/codex@0.164.0` and its
+   only on `y`/`Y`; declining exits loudly and installs nothing. The install packs `@openai/codex@0.180.0` and its
    platform package with `npm pack`, checks each tarball against its pinned
    sha512, and installs the verified local tarball with `--ignore-scripts`;
    a digest mismatch installs nothing. It respects the container's
@@ -198,6 +200,17 @@ a subscription-mode seed has no `openai/` lane configured to fall back to.
 - **`af config models check <profile> --live` spends real quota** on a
   subscription profile — each class it probes is one real inference against your
   ChatGPT plan, not a free transport check.
+- **Each alias's model must be one your ChatGPT plan offers.** The `claude-*`
+  aliases route to the newest model of each family, and ChatGPT serves a model
+  only on the plans its Codex catalog entry lists (`available_in_plans` in
+  `codex-rs/models-manager/models.json` at the pinned Codex release). At the
+  current pin, `gpt-6.2-sol` (the large-class aliases) is not offered on `free`,
+  `free_workspace` or `k12`, and `gpt-6-luna` (the haiku aliases) is not offered
+  on `promax`. On those plans, point the affected aliases at a model your plan
+  serves, `gpt-6.1-sol` or `gpt-5.6-luna`, as in
+  [Alias the claude ids on the gateway](#alias-the-claude-ids-on-the-gateway).
+  A haiku alias you keep on `gpt-5.6-luna` for `promax` draws a superseded-lane
+  warning on every re-run of quickstart; on that plan it is expected.
 - **Same-uid trust boundary.** Anything running as your container's user can read
   the imported credential file and this pane's scrollback — the same boundary
   every other secret under `.agentfactory/secrets/` already trusts.
@@ -372,7 +385,8 @@ model_list:
 
 If you run your own gateway on different backends, the aliases are the same
 five ids pointed at whatever your main and small models are called. For a
-gateway serving the `gpt-5.6-*` family:
+gateway serving the sol (main) and luna (small) families, with the aliases on
+each family's newest model:
 
 ```yaml
 model_list:
@@ -384,26 +398,34 @@ model_list:
     litellm_params:
       model: openai/gpt-5.6-luna
       api_key: os.environ/OPENAI_API_KEY
+  - model_name: gpt-6.2-sol
+    litellm_params:
+      model: openai/gpt-6.2-sol
+      api_key: os.environ/OPENAI_API_KEY
+  - model_name: gpt-6-luna
+    litellm_params:
+      model: openai/gpt-6-luna
+      api_key: os.environ/OPENAI_API_KEY
 
   - model_name: claude-opus-5
     litellm_params:
-      model: openai/gpt-5.6-sol
+      model: openai/gpt-6.2-sol
       api_key: os.environ/OPENAI_API_KEY
   - model_name: claude-sonnet-5
     litellm_params:
-      model: openai/gpt-5.6-sol
+      model: openai/gpt-6.2-sol
       api_key: os.environ/OPENAI_API_KEY
   - model_name: claude-opus-4-8
     litellm_params:
-      model: openai/gpt-5.6-sol
+      model: openai/gpt-6.2-sol
       api_key: os.environ/OPENAI_API_KEY
   - model_name: claude-fable-5
     litellm_params:
-      model: openai/gpt-5.6-sol
+      model: openai/gpt-6.2-sol
       api_key: os.environ/OPENAI_API_KEY
   - model_name: claude-haiku-4-5       # haiku-class requests go to the small backend
     litellm_params:
-      model: openai/gpt-5.6-luna
+      model: openai/gpt-6-luna
       api_key: os.environ/OPENAI_API_KEY
 ```
 
@@ -413,7 +435,9 @@ belongs on the small one, because the host sizes its context window from the
 nothing), and alias every `claude-…` id your registry's direct profiles name:
 those are exactly the ids `af config models check` demands. Keep the
 `claude-haiku-4-5` alias even though no profile names it — it is defence-in-depth
-for a host that asks for a haiku id by name.
+for a host that asks for a haiku id by name. When a family gains a newer model,
+add its lane and point that family's aliases at it; keep the older lane while
+a profile in `.agentfactory/models.json` still names it.
 
 ### Reading the verdict
 

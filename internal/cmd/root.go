@@ -25,15 +25,26 @@ across distributed teams of AI agents working on shared codebases.`,
 	SilenceUsage:  true,
 }
 
-// Execute runs the root command and returns an exit code.
+// A refusal exits with the code the web console's launch guard declines with, so a script
+// tells "refused: agent context" apart from a failure.
+const teardownRefusedExitCode = 3
+
 func Execute() int {
-	if err := rootCmd.Execute(); err != nil {
-		var noMail errNoMail
-		if errors.As(err, &noMail) {
-			return 1
-		}
-		rootCmd.PrintErrln("Error:", err)
-		return 1
+	err := rootCmd.Execute()
+	if err == nil {
+		return 0
 	}
-	return 0
+	var noMail errNoMail
+	if !errors.As(err, &noMail) {
+		rootCmd.PrintErrln("Error:", err)
+	}
+	return exitCode(err)
+}
+
+func exitCode(err error) int {
+	var refused *teardownRefusedError
+	if errors.As(err, &refused) {
+		return teardownRefusedExitCode
+	}
+	return 1
 }

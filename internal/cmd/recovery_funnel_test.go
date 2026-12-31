@@ -260,6 +260,7 @@ func TestRespawnLog_WatchdogCallersTagTheirClasses(t *testing.T) {
 			origTmux := newWatchdogTmux
 			newWatchdogTmux = func() watchdogTmux { return tc.tx }
 			t.Cleanup(func() { newWatchdogTmux = origTmux })
+			installOwnedCmdSession(t, root, "test-worker")
 
 			pollAgents(&cobra.Command{}, root, map[string]struct{}{"test-worker": {}},
 				map[string]*watchdogAgentState{}, map[string]int{}, 2)

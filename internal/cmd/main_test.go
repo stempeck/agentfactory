@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"syscall"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -45,6 +46,10 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
+	portableToolsDir, err = os.MkdirTemp("", "af-cmd-portable-tools-")
+	if err != nil {
+		panic(err)
+	}
 	costConfigDirFn = func() string {
 		if dir := os.Getenv(claudeConfigDirEnv); dir != "" {
 			return dir
@@ -52,7 +57,18 @@ func TestMain(m *testing.M) {
 		return emptyConfigDir
 	}
 	afRequirePython3 = os.Getenv("AF_REQUIRE_PYTHON3") == "1"
-	code := tmuxisolation.Setup(m)
-	_ = os.RemoveAll(emptyConfigDir)
-	os.Exit(code)
+	// The suite runs inside a live factory: an unstubbed lineage read classifies every test as
+	// agent, and a real sweep, signal, redeploy script or teardown log acts on the operator's own
+	// factory. The panics name the seam a test must replace.
+	readAgentLineage = func() agentLineage { return agentLineage{} }
+	listClaudeLaunches = func() ([]claudeLaunch, error) { return nil, nil }
+	signalProcess = func(int, syscall.Signal) error { panic("this test reached a real signal; replace the seam") }
+	runAgentGenScript = func(*cobra.Command, string, string, bool) error {
+		panic("this test reached the real redeploy script; replace the seam")
+	}
+	runQuickstartScript = func(*cobra.Command, string, string, []string) error {
+		panic("this test reached the real redeploy script; replace the seam")
+	}
+	appendTeardownRecord = func(teardownRecord) {}
+	os.Exit(tmuxisolation.Setup(m, emptyConfigDir, portableToolsDir))
 }

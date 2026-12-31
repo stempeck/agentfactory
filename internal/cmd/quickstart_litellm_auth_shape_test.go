@@ -235,15 +235,14 @@ func TestQuickstartSubscriptionBranchSkipsKeyLadder(t *testing.T) {
 // only exists after a live bootstrap, so a test gated on it would t.Skip() on every normal
 // checkout/CI run and could never catch a regression.
 func TestQuickstartSubscriptionLaunchLineExportsNoOpenAIKey(t *testing.T) {
-	root := findModuleRoot(t)
-	setup := setupLitellmSource(t, root)
+	writer := relaunchWriterSource(t)
 
 	const branchStart = `elif [ "$LITELLM_AUTH_MODE" = "codex-subscription" ]; then`
-	i := strings.Index(setup, branchStart)
+	i := strings.Index(writer, branchStart)
 	if i < 0 {
 		t.Fatal("gateway-relaunch.sh writer has no codex-subscription launch branch yet")
 	}
-	rest := setup[i:]
+	rest := writer[i:]
 	// The unindented "\nfi\n" closes the elif itself; the branch also contains a
 	// nested, indented "    fi" (its own handle-missing guard) that must not be
 	// mistaken for the outer close.
@@ -293,28 +292,30 @@ func TestQuickstartGuardHasNoInlineLaunchLine(t *testing.T) {
 func TestGatewayRelaunchScriptShape(t *testing.T) {
 	root := findModuleRoot(t)
 	setup := setupLitellmSource(t, root)
+	writer := relaunchWriterSource(t)
 
 	if !strings.Contains(setup, `.agentfactory/gateway-relaunch.sh`) {
-		t.Fatal("setup_litellm() never writes .agentfactory/gateway-relaunch.sh")
+		t.Fatal("setup_litellm() never names .agentfactory/gateway-relaunch.sh")
 	}
-	if !strings.Contains(setup, "chmod 0700") {
+
+	if !strings.Contains(writer, "chmod 0700") {
 		t.Error("the gateway-relaunch.sh writer must chmod the script 0700 (not 0755 — it may embed secret-exporting logic)")
 	}
 	// D11 (decisions.md): the api-key launch env-var deref expressions must survive the move into
 	// gateway-relaunch.sh byte-identical — this is the DO-NOT-CHANGE half of TestQuickstartApiKeySeedIsByteIdentical's
 	// original (now-narrowed) scope, relocated to where the expressions actually live post-move.
 	wantKeyDeref := `OPENAI_API_KEY="$(cat .agentfactory/secrets/openai.key)"`
-	if !strings.Contains(setup, wantKeyDeref) {
+	if !strings.Contains(writer, wantKeyDeref) {
 		t.Errorf("gateway-relaunch.sh does not carry the api-key deref expression %q verbatim", wantKeyDeref)
 	}
 	wantMasterKeyDeref := `LITELLM_MASTER_KEY="$(cat .agentfactory/secrets/litellm.key)"`
-	if !strings.Contains(setup, wantMasterKeyDeref) {
+	if !strings.Contains(writer, wantMasterKeyDeref) {
 		t.Errorf("gateway-relaunch.sh does not carry the master-key deref expression %q verbatim", wantMasterKeyDeref)
 	}
-	if !strings.Contains(setup, "umask 077") {
+	if !strings.Contains(writer, "umask 077") {
 		t.Error("gateway-relaunch.sh's own body must set umask 077")
 	}
-	if !strings.Contains(setup, "CHATGPT_DEFAULT_INSTRUCTIONS") {
+	if !strings.Contains(writer, "CHATGPT_DEFAULT_INSTRUCTIONS") {
 		t.Error("gateway-relaunch.sh must set a non-empty CHATGPT_DEFAULT_INSTRUCTIONS")
 	}
 	// D12 (decisions.md): the api-key branch's launch line is forced to `--port … --config …`
@@ -323,7 +324,7 @@ func TestGatewayRelaunchScriptShape(t *testing.T) {
 	// exact argument order so a further accidental change (e.g. dropping --port) is caught here
 	// instead of silently drifting unguarded.
 	wantLaunchLine := `litellm --port '"$LITELLM_PORT"' --config .agentfactory/litellm.yaml`
-	if !strings.Contains(setup, wantLaunchLine) {
+	if !strings.Contains(writer, wantLaunchLine) {
 		t.Errorf("gateway-relaunch.sh's api-key launch line does not match the pinned order %q verbatim", wantLaunchLine)
 	}
 
@@ -334,7 +335,7 @@ func TestGatewayRelaunchScriptShape(t *testing.T) {
 	// (quickstart.sh:1111-1115). PASSES at head (all five present); RED is proven by the mutation.
 	for _, k := range []string{"OPENAI_API_KEY", "CHATGPT_TOKEN_DIR", "CHATGPT_AUTH_FILE", "CHATGPT_API_BASE", "CODEX_HOME"} {
 		wantUnset := "tmux set-environment -g -u " + k
-		if !strings.Contains(setup, wantUnset) {
+		if !strings.Contains(writer, wantUnset) {
 			t.Errorf("gateway-relaunch.sh must clear %s from the tmux global env; missing the line %q", k, wantUnset)
 		}
 	}
@@ -343,14 +344,14 @@ func TestGatewayRelaunchScriptShape(t *testing.T) {
 	// the seven-field identity JSON, and writes launch.json (identity fields + launched_at +
 	// pane_pid) under .runtime/gateway/ after a successful tmux new-session.
 	const identityBranch = `"$1" = "--identity"`
-	idIdx := strings.Index(setup, identityBranch)
+	idIdx := strings.Index(writer, identityBranch)
 	if idIdx < 0 {
 		t.Fatal("gateway-relaunch.sh writer never branches on `--identity` (K10-b not implemented)")
 	}
 	// Isolate the --identity branch's own text so the "no secret material" check below is scoped
 	// to it specifically, not the whole writer body (branch-isolation-by-slicing idiom, matching
 	// TestQuickstartSubscriptionBranchSkipsKeyLadder).
-	branchRest := setup[idIdx:]
+	branchRest := writer[idIdx:]
 	branchEnd := strings.Index(branchRest, "\nfi\n")
 	if branchEnd < 0 {
 		t.Fatal("could not find the end (`fi` on its own line) of the --identity branch")
@@ -367,16 +368,16 @@ func TestGatewayRelaunchScriptShape(t *testing.T) {
 			"references only, never secret content. Block:\n%s", identityBlock)
 	}
 
-	if !strings.Contains(setup, "gateway/launch.json") {
+	if !strings.Contains(writer, "gateway/launch.json") {
 		t.Error("gateway-relaunch.sh writer never references .runtime/gateway/launch.json (K10-c not implemented)")
 	}
-	if !strings.Contains(setup, "pane_pid") {
+	if !strings.Contains(writer, "pane_pid") {
 		t.Error("gateway-relaunch.sh writer never captures pane_pid (K10-c: launch.json must include the pane pid via `tmux list-panes … -F '#{pane_pid}'`)")
 	}
-	if !strings.Contains(setup, "launched_at") {
+	if !strings.Contains(writer, "launched_at") {
 		t.Error("gateway-relaunch.sh writer never stamps launched_at (K10-c)")
 	}
-	if !strings.Contains(setup, "umask 077") {
+	if !strings.Contains(writer, "umask 077") {
 		t.Error("launch.json write must happen under `umask 077` so it lands 0600 (K10-c)")
 	}
 }

@@ -358,8 +358,9 @@ func TestQuickstartModeFilesSelectedByLaunchLine(t *testing.T) {
 }
 
 // TestQuickstartAuthModeWriteWiredAfterLadder pins K13 (CHANGE item 4, decisions.md D3): the
-// mode-resolution ladder must call the existing _litellm_auth_mode_write helper exactly once, from
-// inside setup_litellm(), positioned after the ladder resolves (the "LiteLLM upstream auth mode:
+// mode-resolution ladder must call the existing _litellm_auth_mode_write helper exactly once from
+// inside setup_litellm() (the file's other call is _refresh_relaunch_scripts' baked-mode
+// migration), positioned after the ladder resolves (the "LiteLLM upstream auth mode:
 // ..." log line) and before the credential-acquisition branch that can exit 1. Also closes the
 // "not redefined" gap concern_tests.md §3 flags: a duplicate definition with identical observable
 // behavior would pass the existing K2 round-trip tests silently.
@@ -367,8 +368,8 @@ func TestQuickstartAuthModeWriteWiredAfterLadder(t *testing.T) {
 	root := findModuleRoot(t)
 	content := quickstartScriptContent(t)
 
-	if n := strings.Count(content, `_litellm_auth_mode_write "`); n != 1 {
-		t.Fatalf(`quickstart.sh calls _litellm_auth_mode_write "..." %d time(s), want exactly 1`, n)
+	if n := strings.Count(content, `_litellm_auth_mode_write "`); n != 2 {
+		t.Fatalf(`quickstart.sh calls _litellm_auth_mode_write "..." %d time(s), want exactly 2 (setup_litellm's ladder, _refresh_relaunch_scripts' baked-mode migration)`, n)
 	}
 	if n := strings.Count(content, "_litellm_auth_mode_write() {"); n != 1 {
 		t.Fatalf("_litellm_auth_mode_write is defined %d time(s), want exactly 1 (must not be redefined)", n)

@@ -8,39 +8,49 @@ model_list:
   - model_name: gpt-5.6-luna         # background/haiku-class calls
     litellm_params:
       model: chatgpt/responses/gpt-5.6-luna
+  - model_name: gpt-6.2-sol
+    litellm_params:
+      model: chatgpt/responses/gpt-6.2-sol
+  - model_name: gpt-6.1-terra
+    litellm_params:
+      model: chatgpt/responses/gpt-6.1-terra
+  - model_name: gpt-6-luna
+    litellm_params:
+      model: chatgpt/responses/gpt-6-luna
 
   # Aliases for the model ids the host asks for BY NAME — same rationale as litellm.yaml, routed
   # through the chatgpt/responses backend instead of openai/. `af config models check` demands one
   # per claude-* id this factory's direct profiles name; TestCheckedInLitellmCarriesClaudeAliases
   # fails the build when models.json grows a direct claude-* profile this list does not alias.
-  # LARGE classes (opus/sonnet/fable) go to the MAIN lane; only haiku goes to the small one.
+  # LARGE classes (opus/sonnet/fable) go to the MAIN family's newest lane; only haiku goes to the small
+  # one.
   - model_name: claude-opus-5
     litellm_params:
-      model: chatgpt/responses/gpt-5.6-sol
+      model: chatgpt/responses/gpt-6.2-sol
   - model_name: claude-sonnet-5
     litellm_params:
-      model: chatgpt/responses/gpt-5.6-sol
+      model: chatgpt/responses/gpt-6.2-sol
   - model_name: claude-sonnet-5-5
     litellm_params:
-      model: chatgpt/responses/gpt-5.6-sol
+      model: chatgpt/responses/gpt-6.2-sol
   - model_name: claude-fable-5
     litellm_params:
-      model: chatgpt/responses/gpt-5.6-sol
+      model: chatgpt/responses/gpt-6.2-sol
   - model_name: claude-fable-5-2
     litellm_params:
-      model: chatgpt/responses/gpt-5.6-sol
+      model: chatgpt/responses/gpt-6.2-sol
   - model_name: claude-opus-4-8
     litellm_params:
-      model: chatgpt/responses/gpt-5.6-sol
+      model: chatgpt/responses/gpt-6.2-sol
   - model_name: claude-opus-5-5
     litellm_params:
-      model: chatgpt/responses/gpt-5.6-sol
+      model: chatgpt/responses/gpt-6.2-sol
   - model_name: claude-haiku-4-5
     litellm_params:
-      model: chatgpt/responses/gpt-5.6-luna
+      model: chatgpt/responses/gpt-6-luna
   - model_name: claude-haiku-5-5
     litellm_params:
-      model: chatgpt/responses/gpt-5.6-luna
+      model: chatgpt/responses/gpt-6-luna
 
 litellm_settings:
   # af_codex_compat.py sits next to this file and is rewritten by every bootstrap: it flattens

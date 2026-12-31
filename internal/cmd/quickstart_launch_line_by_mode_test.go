@@ -24,9 +24,7 @@ import (
 // Protective (P2): this test only inspects the codex-subscription branch's argv — it asserts
 // nothing about the api-key launch line, which must stay `--config .agentfactory/litellm.yaml`.
 func TestSubscriptionLaunchLineNamesSubscriptionConfig(t *testing.T) {
-	root := findModuleRoot(t)
-	setup := setupLitellmSource(t, root)
-	writer := relaunchWriterSource(t, setup)
+	writer := relaunchWriterSource(t)
 
 	dir := t.TempDir()
 	chatgptDir := filepath.Join(dir, ".agentfactory", "secrets", "chatgpt")

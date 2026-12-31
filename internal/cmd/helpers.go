@@ -58,7 +58,7 @@ func loadModelsConfigForCrossCheck(root string, warn io.Writer) *config.ModelsCo
 
 type respawnTmux interface {
 	ClearHistory(pane string) error
-	RespawnPane(pane, command string) error
+	RespawnPane(pane, command string) error //af:teardown:decl
 	UnsetEnvironment(target string, keys ...string) error
 }
 
@@ -92,7 +92,7 @@ var _ cmdTmux = (*tmux.Tmux)(nil)
 // authKillGuard is the K8 (#541 Phase 4) convergence-primitive backstop wrapping every
 // cmd-layer tmux client. It embeds cmdTmux so all methods forward transparently — crucially
 // CurrentSessionName, which callerAuthority() itself drives through newCmdTmux()
-// (authority.go:80/:185); altering it would break signal-2 detection — and overrides ONLY
+// (authority.go:80/:178); altering it would break signal-2 detection — and overrides ONLY
 // KillSession. This makes a missing Phase-3 command gate non-fatal (design constraint C-1): a
 // non-self KillSession reached in agent context is refused here even if its surface gate is
 // bypassed. It is a runtime agent-vs-operator interlock, distinct from tmux's ADR-018 build
@@ -109,7 +109,8 @@ type authKillGuard struct{ cmdTmux }
 func (g authKillGuard) KillSession(name string) error { //af:teardown:decl
 	if callerAuthority() == AuthorityAgent &&
 		!isSelfSession(name) && !isSelfTmuxSession(name) && !isSelfSessionID(name) {
-		return errors.New(teardownRefusal("KillSession " + name))
+		noteRefusalEffect(os.Args[1:], observedTeardownSignals())
+		return &teardownRefusedError{surface: "KillSession " + name}
 	}
 	return g.cmdTmux.KillSession(name) //af:teardown:self
 }
@@ -121,6 +122,16 @@ var newCmdTmux = func() cmdTmux { return authKillGuard{tmux.NewTmux()} }
 
 // Compile-time check: the K8 decorator still satisfies cmdTmux (the embed forwards all methods).
 var _ cmdTmux = authKillGuard{}
+
+// unguardedTmux returns the client authKillGuard wraps. Only a session the caller created a
+// moment earlier may be killed through it: in agent context the guard refuses af-watchdog and
+// af-dispatch, and a discarded refusal would leave a session running that records no root.
+func unguardedTmux(t cmdTmux) cmdTmux {
+	if g, ok := t.(authKillGuard); ok {
+		return g.cmdTmux
+	}
+	return t
+}
 
 type RespawnOptions struct {
 	FactoryRoot  string
@@ -218,7 +229,7 @@ func respawnSession(opts RespawnOptions) error {
 	// decide the return value would both mask a real respawn failure and break this function's
 	// existing error contract.
 	err = reports.startWithWindowLaunchFact(opts.FactoryRoot, opts.AgentName, true, os.Stderr, func() error {
-		if err := tx.RespawnPane(opts.PaneID, respawnCmd); err != nil {
+		if err := tx.RespawnPane(opts.PaneID, respawnCmd); err != nil { //af:teardown:restorative
 			return err
 		}
 		// Cleared only once the old process is gone: a clear before the respawn leaves a window in
@@ -610,4 +621,20 @@ func resolveAgentName(cwd, factoryRoot string) (string, error) {
 		return "", err
 	}
 	return agentName, nil
+}
+
+// checkSessionOwner probes the named session and, when it exists, applies the ownership rule.
+// A probe error counts as absent, as every by-name site treated it before.
+func checkSessionOwner(w io.Writer, tx cmdTmux, name, root string) (present bool, err error) {
+	if present, _ := tx.HasSession(name); !present {
+		return false, nil
+	}
+	unrecorded, err := session.CheckOwner(tx, name, root, callerAgentRole())
+	if err != nil {
+		return true, err
+	}
+	if unrecorded {
+		fmt.Fprintf(w, "note: %s records no factory root; treating it as this factory's\n", name)
+	}
+	return true, nil
 }

@@ -91,6 +91,8 @@ def version_re: "\\A[A-Za-z0-9][A-Za-z0-9._@+=-]{0,99}\\z";
 def key_re: "\\A(@[A-Za-z0-9._-]+/)?[A-Za-z0-9][A-Za-z0-9._@+=-]{0,99}\\z";
 def date_re: "\\A[0-9]{4}-[0-9]{2}-[0-9]{2}\\z";
 def repo_re: "\\A[A-Za-z0-9._-]+/[A-Za-z0-9._-]+\\z";
+def model_re: "\\A[a-z][a-z0-9.-]{0,99}\\z";
+def path_re: "\\A(?!.*\\.\\.)[A-Za-z0-9._][A-Za-z0-9._/-]{0,199}\\z";
 . as $r
 | def at($p): $r | try getpath($p) catch null;
   def name($p): $p | map(if type == "number" then "[\(.)]" else ".\(.)" end) | join("") | ltrimstr(".");
@@ -133,7 +135,14 @@ def repo_re: "\\A[A-Za-z0-9._-]+/[A-Za-z0-9._-]+\\z";
          list($p + ["entries"]; 1; 50), fixable($p + ["entries"])
        elif $class == "node-behind" then
          versions($p + ["releases"]; 1; 50)
-       else bad($p + ["class"]; "has no issue template (want unexcused, expired, excused-fixable or node-behind)") end);
+       elif $class == "models-behind" then
+         grammar($p + ["channel"]; "\\A[a-z]{1,20}\\z"; "a release channel"),
+         grammar($p + ["release"]; version_re; "a version"),
+         list($p + ["models"]; 1; 50), (each($p + ["models"]) as $q | grammar($q; model_re; "a model id")),
+         list($p + ["supersedes"]; 0; 50),
+         (each($p + ["supersedes"]) as $q | grammar($q + ["from"]; model_re; "a model id"), grammar($q + ["to"]; model_re; "a model id")),
+         list($p + ["files"]; 0; 200), (each($p + ["files"]) as $q | grammar($q; path_re; "a repository path"))
+       else bad($p + ["class"]; "has no issue template (want unexcused, expired, excused-fixable, node-behind or models-behind)") end);
   (if at(["schema"]) == 1 then empty else bad(["schema"]; "is not 1") end),
   grammar(["today"]; date_re; "a YYYY-MM-DD date"),
   grammar(["exit_class"]; "\\A(finding|infrastructure|clean)\\z"; "finding, infrastructure or clean"),
@@ -189,7 +198,7 @@ def where($locs):
   elif any($locs[]; .ecosystem == "PyPI") then "- GitHub: the repository advisories of \(.repo | code), read against the version the PyPI hash lock pins; the PyPI line is where it is pinned"
   else "- GitHub: the release of \(.repo | code), pinned by its `*_VERSION` constant in `quickstart.sh` with its `*_SHA256_*` constants and \(rows)" end;
 def mirrors: "Files outside `quickstart.sh` that restate a pin are listed in `internal/cmd/keeptrue_pin_mirrors_test.go` and `internal/cmd/keeptrue_toolchain_parity_test.go`; `make test` fails until each agrees with the pin.";
-def rule: "The pin rule (ADR-030): a pin holds, with reviewed exceptions whose evidence shows the advisory cannot affect agentfactory, while it meets the security bar; an advisory no exception can cover, or another pin's requirement, moves it to the oldest release at or above the current pin that has no known advisory against it and is compatible with every other pin (a standalone tool, which agentfactory installs and runs as a program in its own right rather than resolving it with other pins, moves instead to its newest release with no known advisory, never below the current pin), and the exceptions that have stopped applying are removed.";
+def rule: "The pin rule (ADR-030): a pin holds, with reviewed exceptions whose evidence shows the advisory cannot affect agentfactory, while it meets the security bar; an advisory no exception can cover, or another pin's requirement, moves it to the oldest release at or above the current pin that has no known advisory against it and is compatible with every other pin (a standalone tool, which agentfactory installs and runs as a program in its own right rather than resolving it with other pins, moves instead to its newest release with no known advisory, never below the current pin), and the exceptions that have stopped applying are removed. An agent harness (Claude Code or Codex) also moves when the newest release on the channel its pin follows with no known advisory against it adds a model the pinned release cannot use: it moves to that release, and no exception holds it.";
 def covered: "Hold the pin only if the evidence shows the advisory cannot affect agentfactory in every way agentfactory installs, configures and runs it; evidence that covers only some of those ways does not excuse it.";
 def move($key; $fixes):
   "Move the pin \($key | code) to the oldest release at or above the current pin that has no known advisory against it and is compatible with every other pin. If \($key | code) is a standalone tool, move it instead to its newest release with no known advisory, on the release line or channel its pin follows, never below the current pin. The published fixes are candidates, not the selection: \($fixes | join(", ")). Check each candidate against every known advisory, and move any pin the move requires by the same rule, never below its current pin and not to its newest release.";
@@ -223,6 +232,8 @@ def finding:
      (if (.excused_fixable | length) > 0 then "", (.excused_fixable | fixable_lines) else empty end)
    elif .class == "excused-fixable" then
      (.entries | fixable_lines)
+   elif .class == "models-behind" then
+     "\(.release | code) is the newest release on the \(.channel | code) channel with no known advisory against it, and it adds models the pinned release cannot use: \(.models | codes)."
    else
      "Newer nodejs releases on the pinned major carry security fixes: \(.releases | join(", "))."
    end);
@@ -273,6 +284,16 @@ def remedy:
         otherwise,
         move($key; $fixes),
         moved($key)
+    elif .class == "models-behind" then
+      "No exception can cover a `models-behind` finding, so the pin moves.",
+      "Move the pin \($key | code) to \(.release | code), with its checksum constants.",
+      (if (.supersedes | length) > 0 then
+         "",
+         "This release supersedes models: \(.supersedes | map("\(.from | code) → \(.to | code)") | join(", ")). In the gateway model list of every file below, keep each lane, because model profiles name them; add a lane for each newer model above, and route every alias that routes to a superseded model to its newer model instead. Do not change `.agentfactory/models.json`: the operator moves a profile to a new model.",
+         (if (.files | length) > 0 then (.files[] | "- \(code)") else "No file carries a gateway model list that routes to a superseded model." end),
+         ""
+       else empty end),
+      moved($key)
     else
       "No exception can cover a `node-behind` finding, so the pin moves.",
       move($key; .releases),

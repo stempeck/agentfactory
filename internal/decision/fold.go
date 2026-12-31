@@ -55,6 +55,21 @@ type Withdrawal struct {
 	At                time.Time
 }
 
+type Settlement struct {
+	EventID        string
+	Actor          string
+	Via            string
+	Ref            string
+	Asked          int64
+	Matched        string
+	Text           string
+	Basis          string
+	ByFactoryLogin bool
+	CommentAt      string
+	PRState        string
+	At             time.Time
+}
+
 type ThreadEntry struct {
 	EventID    string
 	Type       EventType
@@ -80,6 +95,7 @@ type Decision struct {
 	Run         Run
 	Issue       *Issue
 	PR          *PR
+	StoredPR    *PR
 	Branch      string
 	Blocking    bool
 	Destination Destination
@@ -90,6 +106,8 @@ type Decision struct {
 	Superseded []Answer
 	Delivery   *Delivery
 	Withdrawal *Withdrawal
+	Settlement *Settlement
+	SetAside   []string
 	Thread     []ThreadEntry
 }
 
@@ -160,6 +178,7 @@ func Fold(root issuestore.Issue, events []issuestore.Issue) (Decision, error) {
 	}
 
 	lastRephrase, lastRestate := -1, -1
+	settledAt := -1
 	for i := range d.Thread {
 		e := &d.Thread[i]
 		voided := i < lastReopen
@@ -202,6 +221,40 @@ func Fold(root issuestore.Issue, events []issuestore.Issue) (Decision, error) {
 			if d.Withdrawal == nil {
 				d.Withdrawal = &Withdrawal{EventID: e.EventID, Actor: p.Actor, Reason: p.Reason, AnswerUndelivered: p.AnswerUndelivered, At: e.At}
 			}
+		case SettledEvent:
+			switch {
+			case voided:
+				e.Superseded = true
+				d.SetAside = appendComment(d.SetAside, p.Ref)
+			case d.Settlement != nil, hasComment(d.SetAside, p.Ref):
+				e.Superseded = true
+			default:
+				d.Settlement = &Settlement{EventID: e.EventID, Actor: p.Actor, Via: p.Via, Ref: p.Ref, Asked: p.Asked,
+					Matched: p.Matched, Text: p.Text, Basis: p.Basis, ByFactoryLogin: p.ByFactoryLogin,
+					CommentAt: p.CommentAt, PRState: p.PRState, At: e.At}
+				settledAt = i
+			}
+		case SetAsideEvent:
+			for _, ref := range p.Refs {
+				d.SetAside = appendComment(d.SetAside, ref)
+			}
+			if d.Settlement != nil && hasComment(p.Refs, d.Settlement.Ref) {
+				d.Thread[settledAt].Superseded = true
+				d.Settlement = nil
+			}
+		}
+	}
+
+	d.StoredPR = d.PR
+	if d.PR != nil && d.PR.Comment == 0 {
+		link := reviewLabelLink(root.Labels, d.PR.Num)
+		if link == 0 && d.Settlement != nil {
+			link = d.Settlement.Asked
+		}
+		if link != 0 {
+			pr := *d.PR
+			pr.Comment = link
+			d.PR = &pr
 		}
 	}
 
@@ -212,12 +265,42 @@ func Fold(root issuestore.Issue, events []issuestore.Issue) (Decision, error) {
 		d.Status = deliveryStatus[d.Delivery.State]
 	case d.Answer != nil:
 		d.Status = StatusAnswered
+	case d.Settlement != nil:
+		d.Status = StatusSettled
 	case lastRephrase > lastRestate:
 		d.Status = StatusRephrasing
 	default:
 		d.Status = StatusOpen
 	}
 	return d, nil
+}
+
+func reviewLabelLink(labels []string, num int) int64 {
+	for _, l := range labels {
+		if pr, comment, ok := ReviewThreadOf(l); ok && pr == num {
+			return comment
+		}
+	}
+	return 0
+}
+
+func appendComment(refs []string, ref string) []string {
+	if CommentFragment(ref) == "" || hasComment(refs, ref) {
+		return refs
+	}
+	return append(refs, ref)
+}
+
+// IsSetAside reports whether ref names a comment set aside on d: the fold never settles d on it.
+func (d Decision) IsSetAside(ref string) bool { return hasComment(d.SetAside, ref) }
+
+func hasComment(refs []string, ref string) bool {
+	for _, r := range refs {
+		if SameComment(r, ref) {
+			return true
+		}
+	}
+	return false
 }
 
 func rootKindAndDetected(root issuestore.Issue) (Kind, Detected, error) {
@@ -244,8 +327,8 @@ func rootKindAndDetected(root issuestore.Issue) (Kind, Detected, error) {
 	return kind, detected, nil
 }
 
-// Sentence is the thread line for an entry: a note shows its own text and every other event a fixed
-// sentence, so the wire carries no prose composed from free-text fields.
+// Sentence is the thread line for an entry. A note shows its own text and a set-aside its recorded reason; every
+// other event is a fixed sentence, so the wire carries no other prose composed from free-text fields.
 func (e ThreadEntry) Sentence() string {
 	switch p := e.Payload.(type) {
 	case RaisedEvent:
@@ -266,6 +349,11 @@ func (e ThreadEntry) Sentence() string {
 			return "Answer superseded."
 		}
 		return "Answered."
+	case SettledEvent:
+		if e.Superseded {
+			return "Settlement superseded."
+		}
+		return "Settled on the pull request."
 	case DeliveryEvent:
 		return "Delivery recorded: " + p.State + "."
 	case WithdrawnEvent:
@@ -274,6 +362,8 @@ func (e ThreadEntry) Sentence() string {
 		return "Reopened."
 	case NoteEvent:
 		return p.Text
+	case SetAsideEvent:
+		return p.Reason
 	}
 	return "Recorded " + string(e.Type) + "."
 }

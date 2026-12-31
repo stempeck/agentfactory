@@ -329,10 +329,10 @@ func TestQuickstartSeedsTelemetryViews(t *testing.T) {
 	// relies on. The four install-path exits moved with the hoisted _install_openobserve (D-22),
 	// where they must fail the INSTALL_FN (`return 1`) so _converge reports and ledgers them.
 	t.Run("the relaunch script and login guard precede the install and every early return", func(t *testing.T) {
-		relaunchWrite := strings.Index(body, ".agentfactory/telemetry/relaunch.sh")
+		relaunchWrite := strings.Index(body, `_write_telemetry_relaunch_script "$factory_root"`)
 		if relaunchWrite < 0 {
-			t.Fatal("setup_telemetry() does not yet write .agentfactory/telemetry/relaunch.sh — " +
-				"fable-implement Step 2 has not landed in this file")
+			t.Fatal("setup_telemetry() does not write .agentfactory/telemetry/relaunch.sh with " +
+				"`_write_telemetry_relaunch_script \"$factory_root\"`")
 		}
 		guardAppend := strings.Index(body, "BEGIN agentfactory telemetry login guard")
 		if guardAppend < 0 {

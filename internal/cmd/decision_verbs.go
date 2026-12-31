@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path"
 	"regexp"
 	"sort"
@@ -77,12 +78,13 @@ type decisionRestateInput struct {
 }
 
 const (
-	decisionIDMaxLen      = 64
-	decisionTextMaxRunes  = 10000
-	decisionIDRefusal     = "decision id is not valid"
-	decisionExistingLine  = "existing"
-	decisionNoRunPrefix   = "no formula run recorded: "
-	decisionGateNoFormula = "decision kind gate needs the raising run's formula: "
+	decisionIDMaxLen        = 64
+	decisionTextMaxRunes    = 10000
+	decisionIDRefusal       = "decision id is not valid"
+	decisionExistingLine    = "existing"
+	decisionUnconfirmedLine = "link unconfirmed"
+	decisionNoRunPrefix     = "no formula run recorded: "
+	decisionGateNoFormula   = "decision kind gate needs the raising run's formula: "
 )
 
 var (
@@ -663,6 +665,15 @@ func runDecisionTrack(cmd *cobra.Command, _ []string) error {
 		if root, ok := oldestDecisionRoot(existing); ok {
 			return v.trackExisting(root, in)
 		}
+		if kind == decision.KindReview {
+			root, ok, err := v.adoptableReviewRoot(in)
+			if err != nil {
+				return decisionResult{}, err
+			}
+			if ok {
+				return v.trackExisting(root, in)
+			}
+		}
 		if kind == decision.KindDoc && in.Destination.File == "" {
 			return decisionResult{}, decisionRefused("decision kind doc needs destination.file; it is usually source.file")
 		}
@@ -695,6 +706,18 @@ func runDecisionTrack(cmd *cobra.Command, _ []string) error {
 		if kind == decision.KindGate {
 			options = decision.GateOptions()
 		}
+		pr, unconfirmed := in.PR, false
+		if want := decisionTrackWant(in); kind == decision.KindReview && want != 0 {
+			confirmed, err := v.confirmComment(in.PR.Num, want)
+			if err != nil {
+				return decisionResult{}, err
+			}
+			pr = &decision.PR{Num: in.PR.Num, Comment: want}
+			if !confirmed {
+				// A src:review: key would let the fold derive the very link GitHub did not confirm.
+				key, pr.Comment, unconfirmed = decision.PRSourceKey(in.PR.Num, in.Question), 0, true
+			}
+		}
 		id, err := v.createDecision(decision.RootSpec{
 			Title:     in.Title,
 			Kind:      kind,
@@ -712,7 +735,7 @@ func runDecisionTrack(cmd *cobra.Command, _ []string) error {
 				RaisedBy:    raiser,
 				Run:         run,
 				Issue:       in.Issue,
-				PR:          in.PR,
+				PR:          pr,
 				Branch:      in.Branch,
 				Blocking:    in.Blocking,
 				Destination: dest,
@@ -720,6 +743,9 @@ func runDecisionTrack(cmd *cobra.Command, _ []string) error {
 		}, decision.RaisedEvent{Actor: v.caller.actor, Via: v.caller.via})
 		if err != nil {
 			return decisionResult{}, err
+		}
+		if unconfirmed {
+			return decisionResult{id: id, reason: decisionUnconfirmedLine, lines: []string{id, decisionUnconfirmedLine}}, nil
 		}
 		return decisionResult{id: id, lines: []string{id}}, nil
 	})
@@ -767,7 +793,6 @@ func validateDecisionTrackInput(in decisionTrackInput) error {
 		{"destination.file", in.Destination.File, validateDecisionLine},
 		{"destination.section", in.Destination.Section, validateDecisionLine},
 		{"evidence", in.Evidence, validateDecisionText},
-		{"thread_id", in.ThreadID, validateDecisionLine},
 	}
 	for _, o := range optional {
 		if o.value != "" {
@@ -786,8 +811,17 @@ func validateDecisionTrackInput(in decisionTrackInput) error {
 			return decisionRefused("issue.num must be a positive issue number")
 		}
 	}
+	if in.ThreadID != "" && decisionThreadComment(in.ThreadID) == 0 {
+		return decisionRefused("thread_id must be the review comment's numeric id")
+	}
 	if in.PR != nil && in.PR.Num <= 0 {
 		return decisionRefused("pr.num must be a positive pull request number")
+	}
+	if in.PR != nil && in.PR.Comment < 0 {
+		return decisionRefused("pr.comment must be a positive review comment id")
+	}
+	if in.PR != nil && in.ThreadID != "" && in.PR.Comment != 0 && in.PR.Comment != decisionThreadComment(in.ThreadID) {
+		return decisionRefusedf("thread_id %s and pr.comment %d name different comments", in.ThreadID, in.PR.Comment)
 	}
 	if f := in.Destination.File; f != "" {
 		if path.IsAbs(f) || strings.Contains(f, "..") || !strings.HasSuffix(f, ".md") {
@@ -886,6 +920,79 @@ func gateRootsMatching(roots []issuestore.Issue, match func(decision.RootDescrip
 	return kept
 }
 
+// decisionThreadComment is thread_id's comment id, or 0 when it is not the canonical spelling of a
+// positive int64: "0" would key a label the fold reads as unlinked, and "0077" a twin of "77".
+func decisionThreadComment(threadID string) int64 {
+	n, err := strconv.ParseInt(threadID, 10, 64)
+	if err != nil || n <= 0 || strconv.FormatInt(n, 10) != threadID {
+		return 0
+	}
+	return n
+}
+
+func decisionTrackWant(in decisionTrackInput) int64 {
+	if in.PR != nil && in.PR.Comment != 0 {
+		return in.PR.Comment
+	}
+	return decisionThreadComment(in.ThreadID)
+}
+
+// adoptableReviewRoot finds the record a review track would otherwise duplicate: same first line on the
+// same pull request. A record linked to another thread is a different finding with the same first line.
+func (v *decisionVerb) adoptableReviewRoot(in decisionTrackInput) (issuestore.Issue, bool, error) {
+	roots, err := v.dstore.List(v.ctx, issuestore.Filter{Assignee: decision.Assignee,
+		Labels: []string{decision.LabelDecision, decision.LabelKindPrefix + string(decision.KindReview)}})
+	if err != nil {
+		return issuestore.Issue{}, false, fmt.Errorf("looking up review decisions: %w", err)
+	}
+	anchor := decision.Anchor(in.Question)
+	var same []issuestore.Issue
+	folded := map[string]decision.Decision{}
+	for _, root := range roots {
+		if !isDecisionRoot(root) {
+			continue
+		}
+		if desc, err := decision.DecodeRoot(root); err != nil || desc.Source.Anchor != anchor {
+			continue
+		}
+		evs, err := v.events(root.ID)
+		if err != nil {
+			return issuestore.Issue{}, false, err
+		}
+		d, err := decision.Fold(root, evs)
+		if err != nil {
+			return issuestore.Issue{}, false, err
+		}
+		if d.PR != nil && d.PR.Num == in.PR.Num {
+			same, folded[root.ID] = append(same, root), d
+		}
+	}
+	root, ok := oldestDecisionRoot(same)
+	if !ok {
+		return issuestore.Issue{}, false, nil
+	}
+	link, want := decisionLink(folded[root.ID]), decisionTrackWant(in)
+	return root, link == 0 || want == 0 || link == want, nil
+}
+
+// confirmComment tells "not a review comment" (refused) from "GitHub could not be read"
+// (unconfirmed): ghCommentPR returns one error shape for both, but gh prints the status on stderr.
+func (v *decisionVerb) confirmComment(pr int, id int64) (bool, error) {
+	repo := decisionRepo(v.root)
+	notReview := decisionRefusedf("thread_id %d is not a review comment on %s pull request #%d", id, repo, pr)
+	num, err := ghCommentPR(v.ctx, repo, fmt.Sprintf("https://github.com/%s/pull/%d#discussion_r%d", repo, pr, id))
+	var exitErr *exec.ExitError
+	switch {
+	case err == nil && num == pr:
+		return true, nil
+	case err == nil:
+		return false, notReview
+	case errors.As(err, &exitErr) && strings.Contains(string(exitErr.Stderr), "HTTP 404"):
+		return false, notReview
+	}
+	return false, nil
+}
+
 func oldestDecisionRoot(roots []issuestore.Issue) (issuestore.Issue, bool) {
 	var listed []issuestore.Issue
 	for _, r := range roots {
@@ -921,9 +1028,25 @@ func (v *decisionVerb) trackExisting(root issuestore.Issue, in decisionTrackInpu
 	if f := in.Destination.File; f != "" && f != d.Destination.File {
 		return decisionResult{}, decisionRefusedf("the recorded destination is %q; withdraw this decision and track it anew", d.Destination.File)
 	}
-	if !sameDecisionIssue(d.Issue, in.Issue) || !sameDecisionPR(d.PR, in.PR) || d.Branch != in.Branch {
+	pr, unconfirmed := in.PR, false
+	if d.Kind == decision.KindReview && pr != nil && d.PR != nil && pr.Num == d.PR.Num {
+		// A re-track never clears a link, and a derived link is never frozen into a stored one.
+		stored, want := decisionStoredLink(d), decisionTrackWant(in)
+		pr = &decision.PR{Num: pr.Num, Comment: stored}
+		if want != 0 && want != stored && want != decisionLink(d) {
+			confirmed, err := v.confirmComment(pr.Num, want)
+			if err != nil {
+				return decisionResult{}, err
+			}
+			if confirmed {
+				pr.Comment = want
+			}
+			unconfirmed = !confirmed
+		}
+	}
+	if !sameDecisionIssue(d.Issue, in.Issue) || !sameDecisionPR(d.StoredPR, pr) || d.Branch != in.Branch {
 		if _, err := v.appendEvent(root.ID, decision.LocatedEvent{
-			Actor: v.caller.actor, Via: v.caller.via, Issue: in.Issue, PR: in.PR, Branch: in.Branch,
+			Actor: v.caller.actor, Via: v.caller.via, Issue: in.Issue, PR: pr, Branch: in.Branch,
 		}); err != nil {
 			return decisionResult{}, err
 		}
@@ -934,6 +1057,10 @@ func (v *decisionVerb) trackExisting(root issuestore.Issue, in decisionTrackInpu
 		}); err != nil {
 			return decisionResult{}, err
 		}
+	}
+	if unconfirmed {
+		return decisionResult{id: root.ID, reason: decisionExistingLine + "; " + decisionUnconfirmedLine,
+			lines: []string{root.ID, decisionExistingLine, decisionUnconfirmedLine}}, nil
 	}
 	return decisionResult{id: root.ID, reason: decisionExistingLine, lines: []string{root.ID, decisionExistingLine}}, nil
 }
@@ -1095,6 +1222,8 @@ func runDecisionRephrase(cmd *cobra.Command, args []string) error {
 			return decisionResult{}, decisionWithdrawnLine(d)
 		case d.Answer != nil:
 			return decisionResult{}, decisionAnsweredLine(d)
+		case d.Settlement != nil:
+			return decisionResult{}, decisionRefusedf("decision %s is settled on the pull request; reopen it first", id)
 		}
 		if _, err := v.appendEvent(id, decision.RephraseRequestedEvent{
 			Actor: v.caller.actor, Via: v.caller.via, Asked: asked, Guidance: guidance,
@@ -1270,7 +1399,7 @@ func runDecisionReopen(cmd *cobra.Command, args []string) error {
 		switch {
 		case d.Withdrawal != nil:
 			return decisionResult{}, decisionWithdrawnLine(d)
-		case d.Answer == nil:
+		case d.Answer == nil && d.Settlement == nil:
 			return decisionResult{}, decisionRefusedf("decision %s has no answer to reopen", id)
 		}
 		if _, err := v.appendEvent(id, decision.ReopenedEvent{Actor: v.caller.actor, Via: v.caller.via, Reason: reason}); err != nil {

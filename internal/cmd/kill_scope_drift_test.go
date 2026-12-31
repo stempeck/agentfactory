@@ -1,53 +1,19 @@
 package cmd
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
+	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stempeck/agentfactory/internal/session"
 )
-
-// firstDefinedString returns the value of the first `<name> := "..."` short variable
-// declaration (a `:=` whose sole right-hand side is a string literal) in the Go source
-// file at path. It parses with go/parser in mode 0 so commented-out or docstring text is
-// excluded by construction. ok is false when no such assignment exists — the drift-scan
-// sentinel that makes a renamed/moved value fail loudly rather than pass vacuously.
-func firstDefinedString(t *testing.T, path, name string) (val string, ok bool) {
-	t.Helper()
-	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, path, nil, 0)
-	if err != nil {
-		t.Fatalf("parse %s: %v", path, err)
-	}
-	ast.Inspect(f, func(n ast.Node) bool {
-		if ok {
-			return false
-		}
-		asn, isAsn := n.(*ast.AssignStmt)
-		if !isAsn || asn.Tok != token.DEFINE || len(asn.Lhs) != 1 || len(asn.Rhs) != 1 {
-			return true
-		}
-		id, isID := asn.Lhs[0].(*ast.Ident)
-		if !isID || id.Name != name {
-			return true
-		}
-		lit, isLit := asn.Rhs[0].(*ast.BasicLit)
-		if !isLit || lit.Kind != token.STRING {
-			return true
-		}
-		if s, uerr := strconv.Unquote(lit.Value); uerr == nil {
-			val, ok = s, true
-			return false
-		}
-		return true
-	})
-	return val, ok
-}
 
 // stringLiteralsInFunc returns every string-literal value inside the top-level function
 // funcName in the Go source file at path (go/parser mode 0, so comments are excluded). It
@@ -78,41 +44,30 @@ func stringLiteralsInFunc(t *testing.T, path, funcName string) []string {
 	return lits
 }
 
-// TestKillScopeDrift pins the three hand-coupled kill-scope values that six_sigma_gaps.md
-// Gap 8 flagged as silent-drift risks. They are not linked by any production code path and
-// already mutated once together (edaecb2c); this test IS the enforcing link. It lives in
-// package cmd because only cmd imports BOTH internal/session (the launch string + Prefix)
-// and internal/tmux (the isProductionIdentity prefix literal) — session imports tmux, so an
-// import cycle forbids a single shared const, which is why the design pins them with a drift
-// test rather than extracting a constant.
+// TestKillScopeDrift pins the hand-coupled kill-scope values that six_sigma_gaps.md Gap 8 flagged
+// as silent-drift risks. They are not linked by any production code path and already mutated once
+// together (edaecb2c); this test IS the enforcing link. It lives in package cmd because only cmd
+// imports BOTH internal/session (the launch constant + Prefix) and internal/tmux (the
+// isProductionIdentity prefix literal) — session imports tmux, so an import cycle forbids a single
+// shared const for the prefix.
 //
 // It fails red if ANY one value is changed in isolation:
-//   - session/session.go   launch command  ("claude --dangerously-skip-permissions")
-//   - internal/cmd/down.go orphan-cleanup regex ("claude.*--dangerously-skip-permissions")
+//   - session/session.go   the launch line must be built from session.LaunchCommand, and the
+//     orphan sweep must recognise that constant's argv
 //   - internal/session/names.go Prefix ("af-"), mirrored by tmux.isProductionIdentity
 func TestKillScopeDrift(t *testing.T) {
 	root := findModuleRoot(t)
 
-	launch, ok := firstDefinedString(t, filepath.Join(root, "internal", "session", "session.go"), "claude")
-	if !ok {
-		t.Fatal(`drift scan found no 'claude := "..."' in internal/session/session.go — the scan matches nothing and guards nothing`)
+	// Coupling 1: the sweep matches whatever session.LaunchCommand says, so the launch line must
+	// come from that constant and nothing else.
+	if drift := launchDriftIn(filepath.Join(root, "internal", "session", "session.go")); drift != "" {
+		t.Errorf("kill-scope drift in internal/session/session.go: %s", drift)
 	}
-	pattern, ok := firstDefinedString(t, filepath.Join(root, "internal", "cmd", "down.go"), "pattern")
-	if !ok {
-		t.Fatal(`drift scan found no 'pattern := "..."' in internal/cmd/down.go — the scan matches nothing and guards nothing`)
+	if !isClaudeLaunch(nulArgv(session.LaunchCommand)) {
+		t.Errorf("kill-scope drift: the orphan sweep does not recognise the NUL-separated argv of session.LaunchCommand %q", session.LaunchCommand)
 	}
-
-	// Coupling 1: the orphan-cleanup regex must still match the launch command it is meant
-	// to reap. The two are NOT byte-identical (one is a command, one a regex derived from
-	// it); the invariant is that the regex still matches the command.
-	re, err := regexp.Compile(pattern)
-	if err != nil {
-		t.Fatalf("orphan-cleanup pattern %q is not a valid regexp: %v", pattern, err)
-	}
-	if !re.MatchString(launch) {
-		t.Errorf("kill-scope drift: orphan-cleanup regex %q no longer matches the launch command %q.\n"+
-			"session.go's launch command and down.go's cleanup regex must stay in lockstep (six_sigma_gaps.md Gap 8).",
-			pattern, launch)
+	if !strings.HasPrefix(session.LaunchCommand, "claude ") {
+		t.Errorf("session.LaunchCommand = %q, want it to start with \"claude \"", session.LaunchCommand)
 	}
 
 	// Coupling 2: isProductionIdentity hardcodes the session prefix instead of referencing
@@ -160,6 +115,59 @@ func TestKillScopeDrift(t *testing.T) {
 				"tmux.isProductionIdentity and cmd.isAfProductionSession must exclude the SAME hermetic namespace, "+
 				"or the production-session classifier diverges (six_sigma_gaps.md Gap 8; PR 544 N1).",
 				fn.name, hermeticPrefix, fnLits)
+		}
+	}
+}
+
+func nulArgv(s string) []byte { return []byte(strings.ReplaceAll(s, " ", "\x00")) }
+
+// launchDriftIn returns "" when the first `claude :=` in the Go file at path is assigned the
+// LaunchCommand identifier, and a description of the drift otherwise.
+func launchDriftIn(path string) string {
+	f, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+	if err != nil {
+		return fmt.Sprintf("cannot parse %s: %v", path, err)
+	}
+	var rhs ast.Expr
+	ast.Inspect(f, func(n ast.Node) bool {
+		if rhs != nil {
+			return false
+		}
+		asn, ok := n.(*ast.AssignStmt)
+		if !ok || asn.Tok != token.DEFINE || len(asn.Lhs) != 1 || len(asn.Rhs) != 1 {
+			return true
+		}
+		if id, ok := asn.Lhs[0].(*ast.Ident); ok && id.Name == "claude" {
+			rhs = asn.Rhs[0]
+			return false
+		}
+		return true
+	})
+	if rhs == nil {
+		return "no `claude :=` assignment found, so the launch line is no longer checked"
+	}
+	if id, ok := rhs.(*ast.Ident); ok && id.Name == "LaunchCommand" {
+		return ""
+	}
+	return fmt.Sprintf("`claude :=` is assigned %s, not LaunchCommand", types.ExprString(rhs))
+}
+
+func TestKillScopeDrift_DetectsLiteralLaunch(t *testing.T) {
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		name, src string
+		drift     bool
+	}{
+		{"literal", "package s\n\nfunc build() string {\n\tclaude := \"claude --x\"\n\treturn claude\n}\n", true},
+		{"constant", "package s\n\nconst LaunchCommand = \"claude --x\"\n\nfunc build() string {\n\tclaude := LaunchCommand\n\treturn claude\n}\n", false},
+		{"missing", "package s\n\nfunc build() string {\n\treturn \"claude --x\"\n}\n", true},
+	} {
+		path := filepath.Join(dir, tc.name+".go")
+		if err := os.WriteFile(path, []byte(tc.src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := launchDriftIn(path); (got != "") != tc.drift {
+			t.Errorf("%s: launchDriftIn = %q, want drift=%v", tc.name, got, tc.drift)
 		}
 	}
 }

@@ -1024,6 +1024,16 @@ function decidedSign(w, list, id) {
   return { sign, band: bandOf(w, sign), stamp: part('.d-stamp'), said: part('#d-' + id + '-m'), to: part('.d-ans-to'), answer };
 }
 async function decidedSegment(w) { await w.click(buttonIn(w, inGroup(w, NAME.segGroup), (n) => n.indexOf('Decided') === 0)); }
+function settledOf(list) { return list.decided.filter((d) => d.status === 'settled')[0]; }
+// composedText is what the page itself writes about a decision: the meta line and the body, without the
+// raiser's question and the history, which visText would read even inside a closed <details>.
+function composedText(w) {
+  const body = w.byId('dc-body');
+  const parts = body ? body.children.filter((c) => c.getAttribute('id') !== 'dc-q' && !(c.tag === 'details' && w.dom.hasClass(c, 'd-fold'))) : [];
+  return [seen(w, w.byId('dc-meta'))].concat(parts.map((c) => seen(w, c))).join(' ');
+}
+const NOT_TIED = 'This question is not tied to a review thread. Answer it here or in the supervisor chat.';
+const BANNED = [/\banswered\b/i, /\bvia\b/i, /\byou\b/i, /\bthe operator\b/i];
 
 // --- the cases -----------------------------------------------------------------------------
 
@@ -1176,9 +1186,9 @@ async function namesCase() {
     hasRoleName(w, name, w.view(), 'button', NAME.halted);
     NAME.sources.forEach((n) => hasRoleName(w, name, inGroup(w, NAME.sourceGroup), 'button', n));
     NAME.locations.forEach((n) => hasRoleName(w, name, inGroup(w, NAME.locationGroup), 'button', n));
-    ['Open 6', 'Rephrasing 1', 'Decided 11'].forEach((n) => hasRoleName(w, name, inGroup(w, NAME.segGroup), 'button', n));
-    ['Show all 6 open', 'Show only the 1 halted', 'Show the 11 decided'].forEach((n) => hasRoleName(w, name, w.byId('d-tally'), 'button', n));
-    eq(name + ': counts', w.Ds.counts && ['open', 'halted', 'rephrasing', 'decided'].map((k) => w.Ds.counts[k]), [6, 1, 1, 11]);
+    ['Open 6', 'Rephrasing 1', 'Decided 12'].forEach((n) => hasRoleName(w, name, inGroup(w, NAME.segGroup), 'button', n));
+    ['Show all 6 open', 'Show only the 1 halted', 'Show the 12 decided'].forEach((n) => hasRoleName(w, name, w.byId('d-tally'), 'button', n));
+    eq(name + ': counts', w.Ds.counts && ['open', 'halted', 'rephrasing', 'decided'].map((k) => w.Ds.counts[k]), [6, 1, 1, 12]);
     const whyOf = (d) => (d.blocking ? WHY.halt : d.status === 'rephrasing' ? WHY.rephrase : WHY.scan);
     wall.open.forEach((d) => {
       const nm = accName(w, signOf(w, wall, d));
@@ -1524,9 +1534,9 @@ async function decidedCase() {
     await enter(w);
     await w.click(buttonIn(w, inGroup(w, NAME.segGroup), (n) => n.indexOf('Decided') === 0));
     eq(name + ': segment', w.Ds.segment, 'decided');
-    eq(name + ': the decided wall\'s bands, in order', bandNames(w), ['Not confirmed yet 4', 'Confirmed 7']);
+    eq(name + ': the decided wall\'s bands, in order', bandNames(w), ['Not confirmed yet 4', 'Confirmed 8']);
     ['mem-30', 'mem-25', 'mem-21', 'mem-18'].forEach((id) => eq(name + ': ' + id + ' is not confirmed yet', bandOf(w, signOf(w, wall, item(wall, id))), 'Not confirmed yet'));
-    ['mem-60', 'mem-57', 'mem-53', 'mem-49', 'mem-45', 'mem-40', 'mem-35'].forEach((id) => eq(name + ': ' + id + ' is confirmed', bandOf(w, signOf(w, wall, item(wall, id))), 'Confirmed'));
+    ['mem-60', 'mem-57', 'mem-53', 'mem-49', 'mem-45', 'mem-40', 'mem-35', 'mem-69'].forEach((id) => eq(name + ': ' + id + ' is confirmed', bandOf(w, signOf(w, wall, item(wall, id))), 'Confirmed'));
     const bands = w.byId('d-bands');
     ['mem-30', 'mem-25', 'mem-21'].forEach((id) => ok(name + ': failed ' + id + ' carries the fail meter', hasClassUp(w, signOf(w, wall, item(wall, id)), 'd-m-fail', bands)));
     ok(name + ': answered mem-18 does not', !hasClassUp(w, signOf(w, wall, item(wall, 'mem-18')), 'd-m-fail', bands));
@@ -1545,6 +1555,154 @@ async function decidedCase() {
     await openSign(w, name, wall, 'mem-57');
     ok(name + ': withdrawn mem-57 (no answer) opens read-only', w.D.mode === 'readonly', w.D.mode);
     finishWorld(name, w);
+  });
+}
+
+async function settledCase() {
+  const name = 'settled';
+  await guarded(name, async () => {
+    const wall = golden('wall.json');
+    const s = settledOf(wall);
+    ok(name + ': the golden holds a settled entry', !!s);
+    if (!s) { return; }
+    const classed = (w, root, cls) => (root ? walkAll(root).filter((n) => n.tag !== '#text' && w.dom.hasClass(n, cls)) : []);
+    const readAs = (w) => classed(w, w.byId('dc-body'), 'd-prov').map((n) => seen(w, n)).filter((t) => t.indexOf('Read as') === 0)[0] || '';
+    const dialogHrefs = (w) => walkAll(w.dialog()).filter((n) => n.tag !== '#text').map(hrefOf).filter((h) => !!h);
+    const prLine = (w) => walkAll(w.byId('dc-body')).filter((n) => n.tag === 'a' && seen(w, n) === 'On PR #808')[0] || null;
+    const settledWorld = async (label, list) => {
+      const w = await makeWorld({ list: okList(list) });
+      if (!need(label, w)) { finishWorld(label, w); return null; }
+      await enter(w);
+      await decidedSegment(w);
+      return w;
+    };
+
+    eq(name + ': a settled entry has no answer', s.answer, null);
+    ok(name + ': a settled entry is not in .open', !wall.open.some((d) => d.id === s.id));
+    const open = await makeWorld({ list: okList(wall) });
+    if (!need(name, open)) { finishWorld(name, open); return; }
+    await enter(open);
+    ok(name + ': the awaiting queue leaves it out', !open.Ds.decisions.some((d) => d.id === s.id));
+    ok(name + ': no sign on the open segment carries its id', walkAll(open.byId('d-bands')).every((n) => n.tag === '#text' || n.getAttribute('data-id') !== s.id));
+
+    await openSign(open, name, wall, 'mem-10');
+    ok(name + ': an open REVIEW decision with no link says it is not tied to a thread', seen(open, open.byId('dc-body')).indexOf(NOT_TIED) >= 0);
+    eq(name + ': its answer goes to the pull request', destValue(open, 'dc-answer'), 'The supervisor will reply on PR #808.');
+    await open.click(open.byId('dc-x'));
+    await openSign(open, name, wall, 'mem-6');
+    ok(name + ': a MAIL decision never shows the no-link line', seen(open, open.dialog()).indexOf(NOT_TIED) < 0);
+    finishWorld(name + ' (open)', open);
+
+    const tiedWall = wallWith((d) => { item(d, 'mem-10').pr.comment = 4242; });
+    const tied = await makeWorld({ list: okList(tiedWall) });
+    if (!need(name + ' (tied)', tied)) { finishWorld(name + ' (tied)', tied); return; }
+    await enter(tied);
+    await openSign(tied, name, tiedWall, 'mem-10');
+    ok(name + ': a REVIEW decision tied to a thread has no no-link line', seen(tied, tied.dialog()).indexOf(NOT_TIED) < 0);
+    eq(name + ': its answer goes to the review thread', destValue(tied, 'dc-answer'), 'The supervisor will reply on PR #808’s review thread.');
+    finishWorld(name + ' (tied)', tied);
+
+    const w = await settledWorld(name, wall);
+    if (!w) { return; }
+    const x = decidedSign(w, wall, s.id);
+    eq(name + ': its band', x.band, 'Confirmed');
+    eq(name + ': its stamp', x.stamp, 'Settled on the pull request');
+    ok(name + ': its spoken summary', x.said.endsWith('Settled on the pull request.'), x.said);
+    eq(name + ': the sign shows the reply', x.answer, s.settlement.text);
+    eq(name + ': the sign reads it as the matched option', x.to, 'Read as: Per profile');
+    const footNode = x.sign ? x.sign.querySelector('.d-mtext') : null;
+    const foot = footNode ? seen(w, footNode) : '';
+    ok(name + ': the foot says where it was settled', foot.indexOf('settled on the pull request') === 0, foot);
+    const signText = [x.stamp, x.said, x.answer, x.to, foot].join(' ');
+    BANNED.forEach((re) => ok(name + ': the sign never says ' + re, !re.test(signText), signText));
+    ok(name + ': the sign holds no link', !!x.sign && walkAll(x.sign).every((n) => n.tag !== 'a'));
+    ok(name + ': the sign is clean text', !!x.sign && !HYGIENE_RE.test(seen(w, signBox(w, x.sign))));
+    const confirmed = walkAll(w.byId('d-bands')).filter((n) => n.tag !== '#text' && role(w, n) === 'region' && accName(w, n).indexOf('Confirmed') === 0)[0];
+    const why = confirmed ? confirmed.querySelector('.d-band-why') : null;
+    eq(name + ': the Confirmed band says why', why ? norm(visText(why)) : null, 'Each answer here landed, the question was settled on its pull request, or the decision was withdrawn.');
+
+    await openSign(w, name, wall, s.id);
+    eq(name + ': the dialog is read-only', w.D.mode, 'readonly');
+    eq(name + ': the dialog stamp', seenIn(w, 'dc-meta', '.d-stamp'), 'Settled on the pull request');
+    eq(name + ': where it went', destValue(w, 'dc-body'), 'Nothing goes out: the answer is on the pull request.');
+    eq(name + ': the reply text', seenIn(w, 'dc-body', '.d-answered-t'), s.settlement.text);
+    ok(name + ': the reply block', seen(w, w.byId('dc-body')).indexOf('The reply') >= 0);
+    const ro = classed(w, w.byId('dc-body'), 'd-ro');
+    eq(name + ': the closing line', ro.length ? seen(w, ro[ro.length - 1]) : null, 'If this reply is not your answer, give your answer in the supervisor chat. It replaces this.');
+    ok(name + ': no reopen instruction', seen(w, w.dialog()).indexOf('To reopen it') < 0);
+    const badge = walkAll(w.byId('dc-badges')).filter((n) => n.tag !== '#text' && w.dom.hasClass(n, 'd-kind'))[0];
+    eq(name + ': the REVIEW badge title', badge ? badge.getAttribute('title') : null, 'A question raised in a pull-request review');
+    const composed = composedText(w);
+    BANNED.forEach((re) => ok(name + ': the dialog never says ' + re, !re.test(composed), composed));
+    ok(name + ': the dialog is clean text', !HYGIENE_RE.test(seen(w, w.dialog())));
+    eq(name + ': the dialog reads it as the matched option', readAs(w), 'Read as: Per profile');
+
+    const link = prLine(w);
+    ok(name + ': the reply links to its pull request', !!link);
+    eq(name + ': the reply link is the reply itself', link ? hrefOf(link) : null, 'https://github.com/acme/widgets/pull/808#discussion_r3');
+    eq(name + ': the reply link opens a tab', link ? link.getAttribute('target') : null, '_blank');
+    eq(name + ': the reply link has no opener', link ? link.getAttribute('rel') : null, 'noopener');
+
+    eq(name + ': the lifecycle has no Answered step', stepIndex(stepsOf(w), 'Answered'), -1);
+    const st = stepKeyed(w, 'settled');
+    eq(name + ': the settled step', st ? [st.label, st.state] : null, ['Settled on the pull request', 'done']);
+    ok(name + ': nothing is moving or landed', stepKeyed(w, 'moving') === null && stepKeyed(w, 'landed') === null);
+    ok(name + ': no later step is done', !laterStepDone(w));
+
+    const g = w.gets();
+    await w.tick5(5);
+    ok(name + ': a settled dialog is not read per tick', w.gets() - g <= 1, (w.gets() - g) + ' reads in five ticks');
+    await w.click(w.byId('dc-x'));
+
+    await openSign(w, name, wall, 'mem-18');
+    ok(name + ': an answered decision says how to reopen it', seen(w, w.dialog()).indexOf('To reopen it, run af decision reopen mem-18 --reason "<why>" in your own shell.') >= 0);
+    await w.click(w.byId('dc-x'));
+    for (const id of ['mem-60', 'mem-57']) {
+      await openSign(w, name, wall, id);
+      const text = seen(w, w.dialog());
+      ok(name + ': withdrawn ' + id + ' is kept as a record', text.indexOf('This decision is closed and kept as a record.') >= 0, text);
+      ok(name + ': withdrawn ' + id + ' cannot be reopened', text.indexOf('To reopen it') < 0, text);
+      await w.click(w.byId('dc-x'));
+    }
+    finishWorld(name, w);
+
+    const global = wallWith((d) => { const t = settledOf(d); t.options = [{ key: 'b', label: 'Global' }]; t.settlement.matched = 'b'; });
+    const wg = await settledWorld(name + ' (read as Global)', global);
+    if (wg) {
+      eq(name + ': the sign reads the other option', decidedSign(wg, global, s.id).to, 'Read as: Global');
+      await openSign(wg, name, global, s.id);
+      eq(name + ': the dialog reads the other option', readAs(wg), 'Read as: Global');
+      finishWorld(name + ' (read as Global)', wg);
+    }
+
+    const unmatched = wallWith((d) => { settledOf(d).settlement.matched = ''; });
+    const wu = await settledWorld(name + ' (no match)', unmatched);
+    if (wu) {
+      ok(name + ': an unmatched sign shows no Read as', decidedSign(wu, unmatched, s.id).to === '');
+      await openSign(wu, name, unmatched, s.id);
+      ok(name + ': an unmatched dialog shows no Read as', seen(wu, wu.dialog()).indexOf('Read as') < 0);
+      finishWorld(name + ' (no match)', wu);
+    }
+
+    for (const ref of ['javascript:alert(1)', 'https://github.com/evil/x/pull/808#discussion_r1']) {
+      const unsafe = wallWith((d) => { settledOf(d).settlement.ref = ref; });
+      const wx = await settledWorld(name + ' (unsafe ref)', unsafe);
+      if (!wx) { continue; }
+      await openSign(wx, name, unsafe, s.id);
+      ok(name + ': an unsafe ref still names the pull request', seen(wx, wx.byId('dc-body')).indexOf('On PR #808') >= 0, ref);
+      ok(name + ': an unsafe ref is never a link', prLine(wx) === null, ref);
+      ok(name + ': no dialog link follows an unsafe ref', dialogHrefs(wx).every((h) => h.indexOf('javascript:') !== 0 && h.indexOf('evil/') < 0), JSON.stringify(dialogHrefs(wx)));
+      finishWorld(name + ' (unsafe ref)', wx);
+    }
+
+    const noRepo = NO_REPO();
+    const wn = await settledWorld(name + ' (no repo)', noRepo);
+    if (wn) {
+      await openSign(wn, name, noRepo, s.id);
+      eq(name + ': with no repo the dialog has no GitHub links', dialogHrefs(wn).filter((h) => h.indexOf('github.com') >= 0), []);
+      ok(name + ': with no repo the dialog still names the pull request', seen(wn, wn.dialog()).indexOf('On PR #808') >= 0);
+      finishWorld(name + ' (no repo)', wn);
+    }
   });
 }
 
@@ -1881,7 +2039,7 @@ async function ruleFiveLeavesOtherRulesCase() {
       ['mem-6', 'rule 2, the raiser’s run is current', 'Will be mailed to alice, which is online and waiting on this answer.'],
       ['mem-8', 'rule 3, a doc on a branch with no live run', 'The supervisor will write it into docs/design.md › Open questions on feat/docs.'],
       ['mem-13', 'rule 1, a gate its raiser is parked on', 'Written into .designs/822/prototype-v2/feedback-form.md on feat/ui by the supervisor'],
-      ['mem-10', 'rule 4, a review thread', 'The supervisor will reply on PR #808’s review thread.'],
+      ['mem-10', 'rule 4, a review decision not tied to a thread', 'The supervisor will reply on PR #808.'],
     ];
     for (const [id, rule, want] of lines) {
       await openSign(w, name + ' (' + id + ')', wall, id);
@@ -2128,6 +2286,7 @@ async function answerLabelCase() {
   await afWithoutVerbCase();
   await offlineUnderBannerCase();
   await decidedCase();
+  await settledCase();
   await timersCase();
   await routesCase();
   await heldInputCase();

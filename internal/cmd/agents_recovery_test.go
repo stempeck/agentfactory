@@ -233,3 +233,28 @@ func TestAgentsList_ForeignRootExcludedFromOccupancySweep(t *testing.T) {
 			row.ContextPct, row.ContextState, "none")
 	}
 }
+
+// An attempt expires only against a window af could read: with startup.json unreadable the window
+// is unknown, and reading the breaker as healthy on that basis would hide a recovery in flight.
+func TestAgentsList_UnreadableStartupKeepsAnOldAttemptRecovering(t *testing.T) {
+	dir := setupTestFactoryForStep(t)
+	realDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatalf("eval symlinks: %v", err)
+	}
+	t.Chdir(dir)
+	writeAgentsJSON(t, dir, `{"agents":{"worker":{"type":"autonomous","description":"d","formula":"minimalworker"}}}`)
+	installMemStore(t)
+	installFakeTmuxPresent(t, session.SessionName("worker"))
+	if err := os.WriteFile(config.StartupConfigPath(realDir), []byte("{not json"), 0o644); err != nil {
+		t.Fatalf("write startup.json: %v", err)
+	}
+	if err := saveRecoveryState(realDir, "worker",
+		recoveryState{Attempts: 1, WindowStart: recoveryStamp(time.Now().Add(-24 * time.Hour))}); err != nil {
+		t.Fatalf("plant breaker: %v", err)
+	}
+
+	if got := decodeAgentRecoveryRows(t, invokeAgentsList(t))["worker"].Recovery; got != recoveryStatusRecovering {
+		t.Errorf("recovery = %q, want %q: an unreadable startup.json leaves the attempt window unknown", got, recoveryStatusRecovering)
+	}
+}

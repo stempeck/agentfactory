@@ -848,6 +848,8 @@ Land the verified fixes on the ORIGINAL PR branch and mark the threads you addre
 resolved. The PR's state (Draft / Ready for review), title, body, labels, and reviewers are
 left EXACTLY as found.
 
+**Signature:** every comment this run posts on the pull request ends with the line `[agent: rapid-increment]`, on a line of its own: each thread reply (3a) and each DEFERRED reply. A body drafted to a file ends with it too. The line does not count toward the 20-word limit.
+
 **Entry criteria:** All gates passed, tests green, thread_dispositions.md exists.
 
 **1. Sync with the live PR head (it may have moved while you worked):**
@@ -883,7 +885,8 @@ For each thread marked ADDRESSED in todos/rapid-increment/thread_dispositions.md
 
 a. Reply with the drafted note (20 words or less, stating what change was applied):
 ```bash
-gh api repos/<owner>/<repo>/pulls/<number>/comments/<top-comment-databaseId>/replies -f body='<resolution note>'
+gh api repos/<owner>/<repo>/pulls/<number>/comments/<top-comment-databaseId>/replies -f body='<resolution note>
+[agent: rapid-increment]'
 ```
 
 b. Resolve the thread (GraphQL — REST cannot resolve threads):
@@ -894,7 +897,7 @@ mutation($threadId: ID!) {
 }'
 ```
 
-For each thread marked DEFERRED: reply with the reason, but do NOT resolve — the human decides those.
+For each thread marked DEFERRED: reply with the reason, signed as above, but do NOT resolve — the human decides those.
 
 **4. Verify resolution state:**
 Re-run the unresolved-threads query from load-context. Every ADDRESSED thread must now show

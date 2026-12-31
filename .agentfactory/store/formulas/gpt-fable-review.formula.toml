@@ -950,7 +950,7 @@ Sideways: <MATCH | MISMATCH (Blocker filed) | INFEASIBLE>. Gap-Hunter: <Result>.
 Coverage gaps (Not Reviewed): <list>.
 Outcome: <POSTED <review-url> (N inline, N in body) | NOT POSTED (by dispatch) | PR CLOSED/MERGED>.
 Audit trail: todos/fable-review/ committed on local branch <branch> (not pushed).
-Next: author addresses the review; dispatch fable-increment against the PR for the threads left unresolved."
+Next: author addresses the review; dispatch an implementing agent against the PR for the threads left unresolved."
 ```
 
 If no bead exists (direct dispatch), the WORK_DONE mail from `af done` carries the
@@ -979,9 +979,10 @@ af done
 - Cleans up the checkpoint and runtime artifacts
 
 **Ephemeral Agent Model:**
-Once you signal completion, you're done. The review (if posted) lives on the PR; the
-operator triages the inline threads (reply/tweak/resolve), then dispatches
-fable-increment to address the comments left standing.
+Once you signal completion, you're done. The review (if posted) lives on the PR. The
+operator answers a question by replying in its thread. Resolving a thread without a reply
+dismisses the finding for the implementing agent and answers nothing. Then the operator dispatches
+an implementing agent to address the comments left standing.
 
 If you have context remaining, you may:
 - Pick up new work from `af prime`

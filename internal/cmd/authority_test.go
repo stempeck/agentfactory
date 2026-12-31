@@ -98,15 +98,22 @@ func TestCallerAuthority_SignalMatrix(t *testing.T) {
 		afRole      string
 		tmux        bool
 		sessionName string
+		lineage     string
 		want        Authority
+		wantRole    string
 	}{
-		{"AFRoleSet_alone_isAgent", "manager", false, "", AuthorityAgent},
-		{"BothSignals_isAgent", "manager", true, "af-manager", AuthorityAgent},
-		{"incidentVector_AFRoleUnset_TmuxAfIdentity_isAgent", "", true, "af-manager", AuthorityAgent},
-		{"AFRoleUnset_TestSession_isOperator", "", true, "af-test-abc123-manager", AuthorityOperator},
-		{"AFRoleUnset_NonAfSession_isOperator", "", true, "mysession", AuthorityOperator},
-		{"AFRoleUnset_NoTmux_isOperator", "", false, "", AuthorityOperator},
-		{"AFRoleUnset_WatchdogIdentity_isAgent", "", true, "af-watchdog", AuthorityAgent},
+		{"AFRoleSet_alone_isAgent", "manager", false, "", "", AuthorityAgent, "manager"},
+		{"BothSignals_isAgent", "manager", true, "af-manager", "", AuthorityAgent, "manager"},
+		{"incidentVector_AFRoleUnset_TmuxAfIdentity_isAgent", "", true, "af-manager", "", AuthorityAgent, ""},
+		{"AFRoleUnset_TestSession_isOperator", "", true, "af-test-abc123-manager", "", AuthorityOperator, ""},
+		{"AFRoleUnset_NonAfSession_isOperator", "", true, "mysession", "", AuthorityOperator, ""},
+		{"AFRoleUnset_NoTmux_isOperator", "", false, "", "", AuthorityOperator, ""},
+		{"AFRoleUnset_WatchdogIdentity_isAgent", "", true, "af-watchdog", "", AuthorityAgent, ""},
+		{"AFRoleUnset_NoTmux_LineageAgent_isAgent", "", false, "", "manager", AuthorityAgent, "manager"},
+		// AF_ROLE alone already classifies Agent, so wantRole is what this row adds: the caller's
+		// own role must win over a different ancestor's.
+		{"AFRoleSet_LineageOther_isAgent", "manager", false, "", "solver", AuthorityAgent, "manager"},
+		{"AFRoleUnset_NonAfSession_LineageAgent_isAgent", "", true, "mysession", "witness", AuthorityAgent, "witness"},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -117,9 +124,17 @@ func TestCallerAuthority_SignalMatrix(t *testing.T) {
 				t.Setenv("TMUX", "")
 			}
 			fake.currentSession = row.sessionName
+			if row.lineage != "" {
+				stubAgentLineage(t, agentLineage{Role: row.lineage, Root: "/factory", PID: 4321})
+			} else {
+				stubAgentLineage(t, agentLineage{})
+			}
 			if got := callerAuthority(); got != row.want {
-				t.Errorf("callerAuthority() = %d, want %d (AF_ROLE=%q TMUX=%v session=%q)",
-					got, row.want, row.afRole, row.tmux, row.sessionName)
+				t.Errorf("callerAuthority() = %d, want %d (AF_ROLE=%q TMUX=%v session=%q lineage=%q)",
+					got, row.want, row.afRole, row.tmux, row.sessionName, row.lineage)
+			}
+			if got := callerAgentRole(); got != row.wantRole {
+				t.Errorf("callerAgentRole() = %q, want %q (AF_ROLE=%q lineage=%q)", got, row.wantRole, row.afRole, row.lineage)
 			}
 		})
 	}
@@ -185,7 +200,7 @@ func TestRequireOperatorTeardown_AppendsRefusalArtifact(t *testing.T) {
 	err1 := requireOperatorTeardown("af down")
 	err2 := requireOperatorTeardown("af down")
 	if err1 == nil || err2 == nil {
-		t.Fatalf("agent branch must return a non-nil error so cobra prints+exits 1 (err1=%v err2=%v)", err1, err2)
+		t.Fatalf("agent branch must return the typed teardown refusal, which Execute exits 3 on (err1=%v err2=%v)", err1, err2)
 	}
 	if err1.Error() != teardownRefusal("af down") {
 		t.Errorf("error message = %q, want the K1 refusal text", err1.Error())

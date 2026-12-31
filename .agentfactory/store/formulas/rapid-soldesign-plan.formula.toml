@@ -973,7 +973,13 @@ Event-driven throughout. Do NOT poll, sleep, nudge, or keepalive.
 
 5. **Write the PR description, then create (or reuse) the PR and record its URL:**
    Write `{{design_dir}}cross-review/pr-body.md` summarizing this run from the committed
-   artifacts under `{{design_dir}}` and the GitHub issue (`gh issue view {{issue_uri}}`):
+   artifacts under `{{design_dir}}` and the GitHub issue (`gh issue view {{issue_uri}}`).
+   Generate the Operator decisions section from the decision ledger, never from a sub-agent's
+   mail: each agent's mail names only the decisions IT raised, and the ledger holds them all.
+   ```bash
+   D=$(af decision list --json 2>/dev/null | jq -r --arg n "$(basename "{{issue_uri}}")" '((.open // []) + (.decided // []))[] | select((.issue.num // "" | tostring) == $n) | "- \\(.id) [\\(.status)]\\(if .answer.choice then " answered: " + .answer.choice elif .settlement.ref then " settled on " + .settlement.ref else "" end) — \\(.title)"' 2>/dev/null)
+   echo "${D:-- none on the decision ledger}"
+   ```
    ```markdown
    ## Issue
    Design for #{{issue_id}} - {{issue_title}}
@@ -991,7 +997,7 @@ Event-driven throughout. Do NOT poll, sleep, nudge, or keepalive.
    - <findings, from cross-review/analyst-review-design.md and designer-update-log.md>
 
    ## Operator decisions
-   - <every decision-ledger entry for this issue (`af decision list --json`, open and decided), with its id, status and answer — open and time-boxed ones first; "none" if the ledger holds none>
+   <the lines the decision-ledger block above prints, each kept; add the recommended default and its cost after an entry if design-doc.md states them>
 
    ## Artifacts
    - {{design_dir}}design-doc.md
@@ -1009,6 +1015,8 @@ Event-driven throughout. Do NOT poll, sleep, nudge, or keepalive.
    VARS="${AF_WORKTREE:-$AF_ROOT}/.agentfactory/agents/${AF_ACTOR}/.work/formula-vars.env"
    [ -f "$VARS" ] && . "$VARS"
    ISSUE_TITLE="${issue_title:-$(gh issue view "{{issue_uri}}" --json title --jq '.title' 2>/dev/null)}"
+   MISSING=$(af decision list --json 2>/dev/null | jq -r --arg n "$ISSUE_ID" '((.open // []) + (.decided // []))[] | select((.issue.num // "" | tostring) == $n) | .id' 2>/dev/null | while read -r id; do grep -qF -- "$id" "${AF_WORKTREE:-$AF_ROOT}/${DESIGN_DIR}cross-review/pr-body.md" || echo "$id"; done)
+   [ -z "$MISSING" ] || { echo "PR BODY INCOMPLETE: decision-ledger entries absent from Operator decisions: $MISSING — add them, then re-run this block"; exit 1; }
    cd "${AF_WORKTREE:-$AF_ROOT}"
    BRANCH=$(git rev-parse --abbrev-ref HEAD)
    PR_URL=$(gh pr list --head "$BRANCH" --json url --jq '.[0].url' 2>/dev/null)
@@ -1139,6 +1147,8 @@ Event-driven throughout. Do NOT poll, sleep, nudge, or keepalive.
 - PR created, OR existing PR reused with its title and body UPDATED to the composed
   pr-body.md (a reused PR must not keep a pre-cross-review description); {{pr_url}}
   recorded (non-empty URL)
+- pr-body.md's Operator decisions generated from the decision ledger, and the PR published
+  only after action 5's `MISSING` gate found every ledger entry for the issue in it
 - pr-body.md committed locally in action 5 so it survives the sub-agent cleanup that
   action 7 triggers (action 8's push carries the commit); an uncommitted pr-body.md is
   discarded and a mid-step resume then reads an empty PR body
@@ -1421,7 +1431,7 @@ description = """
    # Operator decisions come from the decision ledger, not from what this session remembers:
    # sub-agents raise them on their own (the designer's open questions, the plan's
    # time-boxed asks) and a hand-carried list misses the ones raised after the cross-review.
-   DECISIONS=$(af decision list --json 2>/dev/null | jq -r --arg n "$ISSUE_ID" '((.open // []) + (.decided // []))[] | select((.issue.num // "" | tostring) == $n) | "- \\(.id) [\\(.status)]\\(if .answer.choice then " answered: " + .answer.choice else "" end) — \\(.title)"' 2>/dev/null)
+   DECISIONS=$(af decision list --json 2>/dev/null | jq -r --arg n "$ISSUE_ID" '((.open // []) + (.decided // []))[] | select((.issue.num // "" | tostring) == $n) | "- \\(.id) [\\(.status)]\\(if .answer.choice then " answered: " + .answer.choice elif .settlement.ref then " settled on " + .settlement.ref + (if (.settlement.matched // "") != "" then ", read as " + .settlement.matched else "" end) else "" end) — \\(.title)"' 2>/dev/null)
    [ -n "$DECISIONS" ] || DECISIONS="(none on the decision ledger for #$ISSUE_ID)"
    af mail send {{orchestrator}} -s "RAPIDSOL: COMPLETE [$ISSUE_ID]" -m "
    Rapid design refinement complete for $ISSUE_TITLE.

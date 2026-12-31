@@ -21,7 +21,7 @@ one key. The title is `advisory-decay: <class> <key>` (for example
 `advisory-decay: unexcused oauthlib@4.0.0`), or the pin's `<class> <key>` pairs joined by commas.
 The labels are `agentic` and `advisory-heal`, and the issue is locked as soon as it is created, so
 only collaborators can add to what the healing agents read. The classes are `unexcused`, `expired`,
-`node-behind` and `excused-fixable`. An open `advisory-heal` issue for the same pin is never filed
+`node-behind`, `models-behind` and `excused-fixable`. An open `advisory-heal` issue for the same pin is never filed
 twice: the run prints that it is already open and moves on, naming any finding of that pin the open
 issue does not mark, which is filed once that issue closes. Runs of `main` run one at a time, and the
 filer reads the open issues from the repository rather than from search, so a run that starts right
@@ -129,6 +129,17 @@ to today and `recheck_by` at most 30 days later. A pull request that adds or ren
 `fix_available`, starts `Operator acceptance required:`. When an expired key's entries excuse an
 advisory whose fix is published, the key gets one `expired` issue that names that fix. A
 `node-behind` finding has no exception path; the pin moves.
+
+**Moving an agent harness for new models.** Claude Code and Codex also move when the newest release
+on the channel their pin follows (Claude Code's stable channel, Codex's releases) has no known
+advisory and adds a model the pinned release cannot use. The audit reads that from the vendor's own
+release data: Codex's model catalog, which states the oldest client each model serves, and Claude
+Code's changelog, which announces each model a release adds. A `models-behind` issue names the
+release and its new models, and has no exception path; the pin moves to that release. For Codex it
+also lists every gateway model list that routes to a model the release supersedes, with the newer
+model of the same family: the heal adds a lane for that model beside the existing ones and routes the
+`claude-*` aliases to it. It never changes `.agentfactory/models.json`, so no agent switches models
+until you move its profile.
 
 **Rehearsal.** `gh workflow run test.yml -f advisory_dry_run=true`
 runs the job with `advisory_dry_run` set: the install step installs `gh`, and the filing step prints

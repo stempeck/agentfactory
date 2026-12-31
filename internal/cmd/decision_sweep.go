@@ -459,19 +459,28 @@ func (v *decisionVerb) archive() error {
 		}
 	}
 
-	now := decisionListNow()
+	var ledger []decision.Decision
 	for _, root := range roots {
 		if !isDecisionRoot(root) {
 			continue
 		}
-		evs := byParent[root.ID]
-		d, err := decision.Fold(root, evs)
+		d, err := decision.Fold(root, byParent[root.ID])
 		if err != nil {
 			return err
 		}
+		ledger = append(ledger, d)
+	}
+	asking := decisionPRsAsking(ledger)
+
+	now := decisionListNow()
+	for _, d := range ledger {
+		evs := byParent[d.ID]
 		archivable, err := v.archivable(d)
 		if err != nil {
 			return err
+		}
+		if d.Status == decision.StatusSettled && d.Kind == decision.KindReview && d.PR != nil && asking[d.PR.Num] {
+			archivable = false
 		}
 		last := d.RaisedAt
 		for _, ev := range evs {
@@ -482,14 +491,27 @@ func (v *decisionVerb) archive() error {
 		if !archivable || now.Sub(last) <= decisionArchiveAge {
 			continue
 		}
-		if err := v.dstore.Close(v.ctx, root.ID, config.CloseReasonDecisionArchived); err != nil {
-			return fmt.Errorf("archiving decision %s: %w", root.ID, err)
+		if err := v.dstore.Close(v.ctx, d.ID, config.CloseReasonDecisionArchived); err != nil {
+			return fmt.Errorf("archiving decision %s: %w", d.ID, err)
 		}
 		if err := v.closeArchived(evs); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// decisionPRsAsking is the pull requests with an open or rephrasing review question. A settled review
+// decision on one of them stays unarchived: settle and intake read only the unarchived ledger, so archiving it
+// would free the reply that settled it to settle that question too.
+func decisionPRsAsking(ledger []decision.Decision) map[int]bool {
+	asking := map[int]bool{}
+	for _, d := range ledger {
+		if d.Kind == decision.KindReview && d.PR != nil && (d.Status == decision.StatusOpen || d.Status == decision.StatusRephrasing) {
+			asking[d.PR.Num] = true
+		}
+	}
+	return asking
 }
 
 // archivable reads the status as list derives it, so an answer mail a reset closed (failed) stays
@@ -501,7 +523,7 @@ func (v *decisionVerb) archivable(d decision.Decision) (bool, error) {
 		return false, err
 	}
 	switch derived.Status {
-	case decision.StatusWithdrawn, decision.StatusWritten, decision.StatusPosted:
+	case decision.StatusWithdrawn, decision.StatusWritten, decision.StatusPosted, decision.StatusSettled:
 		return true, nil
 	case decision.StatusDelivered, decision.StatusAcknowledged:
 		return d.Delivery == nil || d.Delivery.Method != decision.MethodMail || d.Delivery.Rule != decisionRule2b, nil

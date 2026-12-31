@@ -9,16 +9,17 @@ import (
 
 // fakeTmuxClient is a no-op tmuxClient double used to prove the newManagerTmux
 // seam wires an injected client into NewManager. It implements the exact
-// 13-method tmuxClient union.
+// 14-method tmuxClient union.
 type fakeTmuxClient struct{ id string }
 
-func (f *fakeTmuxClient) HasSession(name string) (bool, error)            { return false, nil }
-func (f *fakeTmuxClient) IsClaudeRunning(session string) bool             { return false }
-func (f *fakeTmuxClient) KillSession(name string) error                   { return nil }
-func (f *fakeTmuxClient) NewSession(name, workDir string) error           { return nil }
-func (f *fakeTmuxClient) SetEnvironment(session, key, value string) error { return nil }
-func (f *fakeTmuxClient) SetOption(session, name, value string) error     { return nil }
-func (f *fakeTmuxClient) ShowOption(session, name string) (string, error) { return "", nil }
+func (f *fakeTmuxClient) HasSession(name string) (bool, error)               { return false, nil }
+func (f *fakeTmuxClient) IsClaudeRunning(session string) bool                { return false }
+func (f *fakeTmuxClient) KillSession(name string) error                      { return nil }
+func (f *fakeTmuxClient) NewSession(name, workDir string) error              { return nil }
+func (f *fakeTmuxClient) SetEnvironment(session, key, value string) error    { return nil }
+func (f *fakeTmuxClient) GetEnvironment(session, key string) (string, error) { return "", nil }
+func (f *fakeTmuxClient) SetOption(session, name, value string) error        { return nil }
+func (f *fakeTmuxClient) ShowOption(session, name string) (string, error)    { return "", nil }
 func (f *fakeTmuxClient) WaitForShellReady(session string, timeout time.Duration) error {
 	return nil
 }

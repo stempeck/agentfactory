@@ -166,6 +166,14 @@ func TestQuickstartTelemetryProvisioning(t *testing.T) {
 	if setupTelemetry == "" {
 		t.Fatal("could not extract setup_telemetry() function body")
 	}
+	relaunchWriter := topLevelShellFunction(content, "_write_telemetry_relaunch_script")
+	launchSource := setupTelemetry + "\n" + relaunchWriter
+	requireRelaunchWriter := func(t *testing.T) {
+		t.Helper()
+		if relaunchWriter == "" {
+			t.Fatal("quickstart.sh does not define _write_telemetry_relaunch_script() at top level")
+		}
+	}
 
 	// AC #3 — the checksummed download moved out of setup_telemetry with the hoisted installer.
 	t.Run("sha256_checksum_verification", func(t *testing.T) {
@@ -192,6 +200,7 @@ func TestQuickstartTelemetryProvisioning(t *testing.T) {
 
 	// AC #4 — loopback only, never a wildcard bind.
 	t.Run("loopback_bind_never_wildcard", func(t *testing.T) {
+		requireRelaunchWriter(t)
 		if !strings.Contains(setupTelemetry, "127.0.0.1") {
 			t.Error("setup_telemetry() must bind loopback (127.0.0.1) explicitly")
 		}
@@ -200,7 +209,7 @@ func TestQuickstartTelemetryProvisioning(t *testing.T) {
 		}
 		// OpenObserve's gRPC listener defaults to the wildcard address unless told otherwise.
 		launches := 0
-		for _, line := range strings.Split(setupTelemetry, "\n") {
+		for _, line := range strings.Split(launchSource, "\n") {
 			if !strings.Contains(line, `ZO_HTTP_ADDR="127.0.0.1"`) {
 				continue
 			}
@@ -210,17 +219,18 @@ func TestQuickstartTelemetryProvisioning(t *testing.T) {
 			}
 		}
 		if launches < 2 {
-			t.Errorf("found %d OpenObserve launch lines in setup_telemetry(), want both (the relaunch.sh heredoc and the direct launch)", launches)
+			t.Errorf("found %d OpenObserve launch lines in setup_telemetry(), want both (the relaunch writer's and setup_telemetry's direct launch)", launches)
 		}
 	})
 
 	// AC #5 — port-occupancy probe transplanted from quickdocker.sh, no new tool dependency.
 	t.Run("port_probe_no_new_tool", func(t *testing.T) {
-		if !strings.Contains(setupTelemetry, "/dev/tcp/") {
-			t.Error("setup_telemetry() must use the pure-bash /dev/tcp port probe (quickdocker.sh:92)")
+		requireRelaunchWriter(t)
+		if !strings.Contains(launchSource, "/dev/tcp/") {
+			t.Error("setup_telemetry() or its relaunch writer must use the pure-bash /dev/tcp port probe (quickdocker.sh:92)")
 		}
-		if regexp.MustCompile(`\b(lsof|netstat|nc -z)\b`).MatchString(setupTelemetry) {
-			t.Error("setup_telemetry() must not introduce lsof/netstat/nc — none is a repo dependency")
+		if regexp.MustCompile(`\b(lsof|netstat|nc -z)\b`).MatchString(launchSource) {
+			t.Error("setup_telemetry() and its relaunch writer must not introduce lsof/netstat/nc — none is a repo dependency")
 		}
 	})
 

@@ -1,0 +1,539 @@
+{
+  "pr": 877,
+  "state": "merged",
+  "threads": [
+    {
+      "id": "PRRT_kwDORt0n_M7IKA0B",
+      "isResolved": true,
+      "comments": [
+        {
+          "databaseId": 5034099894,
+          "url": "https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r5034099894",
+          "createdAt": "2026-12-23T14:43:38Z",
+          "viewerDidAuthor": true,
+          "author": {
+            "__typename": "User"
+          },
+          "replyTo": null,
+          "body": "**[Should-fix] [Verified] A typo in `haiku_subagent_steps` makes all of `models.json` fail to load. `af up` / `af sling` then start every agent with no profile.**\n\n`validateHaikuSubagentSteps` runs from `validateModelsConfig`, and `LoadModelsConfig` calls that on every load as well as on save. When the load fails, `resolveModelEnvForSession` (`internal/cmd/sling.go:1327-1333`) prints `warning: ignoring models.json (…); using the global default model` and returns no profile at all.\n\nReproduced at 40acc07f:\n- I ran `resolveModelEnvForSession` against a gateway default profile with `\"haiku_subagent_steps\":{\"auditor\":[\"verify-claims\",\"verify-claims\"]}`. It returned `profile=\"\" env=[] err=<nil>` plus that warning.\n- `af config models show` exits 1 on the same file. It also exits 1 on a single padded id `\"verify-claims \"`.\n- The base af loads the identical file without complaint, because it ignores the key.\n\nSo one duplicated or space-padded step id, typed by hand, moves every agent in the factory off its profile at the next launch. On a gateway factory that means agents launch on whatever the inherited shell selects. Hand edits are normal: this PR adds the factory's own opt-ins to `.agentfactory/models.json` by hand, and `quickstart.sh` edits the file with `jq`.\n\nSuggested fix: keep the strict checks in `af config models set` / `SaveModelsConfig`. On load, tolerate a bad `haiku_subagent_steps`: drop the bad entries and warn, or treat the list as empty for the route only. An optional cost list should never fail the profile registry."
+        },
+        {
+          "databaseId": 5035400240,
+          "url": "https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r5035400240",
+          "createdAt": "2026-12-23T16:25:11Z",
+          "viewerDidAuthor": true,
+          "author": {
+            "__typename": "User"
+          },
+          "replyTo": {
+            "databaseId": 5034099894
+          },
+          "body": "Load drops bad haiku_subagent_steps entries, warning in show/check/attest and tokenomics status; set/save stay strict. af-7324f5fd open."
+        },
+        {
+          "databaseId": 5035948649,
+          "url": "https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r5035948649",
+          "createdAt": "2026-12-23T17:09:54Z",
+          "viewerDidAuthor": true,
+          "author": {
+            "__typename": "User"
+          },
+          "replyTo": {
+            "databaseId": 5034099894
+          },
+          "body": "**Decision `af-7324f5fd` answered by the operator** on the decision ledger (web, 2026-12-23T17:09:32Z), in their own words rather than as one of the listed options:\n\n> This was subsequently fixed in the pr, see comment: https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r5035400240\n\n— supervisor\n"
+        }
+      ]
+    },
+    {
+      "id": "PRRT_kwDORt0n_M7IKA0R",
+      "isResolved": true,
+      "comments": [
+        {
+          "databaseId": 5034099930,
+          "url": "https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r5034099930",
+          "createdAt": "2026-12-23T14:43:38Z",
+          "viewerDidAuthor": true,
+          "author": {
+            "__typename": "User"
+          },
+          "replyTo": null,
+          "body": "**[Should-fix] [Verified] `af install --init` copies these opt-ins into every new factory.**\n\nStarter configs are seeded from the source clone (`internal/cmd/seed_configs.go`). The sanitiser drops some agent pins but leaves `haiku_subagent_steps` alone.\n\nI ran the head-built `af install --init` in an empty repo:\n- The seeded `models.json` carried `{design-v7:[phase-2-5-fidelity-verification], ultra-review:[phase-1-eligibility, phase-2-context-gathering, phase-4-confidence-scoring]}`.\n- `af tokenomics status` printed `eligible steps … 4` in a factory whose operator had opted nothing in.\n- Feeding the seeded file back through `af config models set` failed: `haiku_subagent_steps names agent \"design-v7\", which agents.json does not define`. A fresh factory's `agents.json` has only manager and supervisor.\n\nOnce that operator runs `af install ultra-review` (or `design-v7`) and `af tokenomics on`, those launches go to Haiku without any opt-in. That contradicts this PR's own ADR-007 text: \"No step is listed unless the operator lists it, in any repository and for any agent\". It also contradicts #883 KR-4.\n\nSuggested fix: drop `haiku_subagent_steps` in the seed sanitiser, next to the agent-pin drop, and add a seed test that asserts no opt-ins are seeded."
+        },
+        {
+          "databaseId": 5034264175,
+          "url": "https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r5034264175",
+          "createdAt": "2026-12-23T14:56:21Z",
+          "viewerDidAuthor": true,
+          "author": {
+            "__typename": "User"
+          },
+          "replyTo": {
+            "databaseId": 5034099930
+          },
+          "body": "Operator here: I am okay with the haiku_subagent_steps being seeded during \"af install\" in any new factory. The operator of agentfactory defines the initial models.json config and EXPECTS that to be bootstrapped into any new factory, that is true of models.json content and the new feature isn't exempt from that expectation. Consider seeding a new factory with config as \"operator initialized list\", and thus isn't a contradiction."
+        },
+        {
+          "databaseId": 5035400518,
+          "url": "https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r5035400518",
+          "createdAt": "2026-12-23T16:25:12Z",
+          "viewerDidAuthor": true,
+          "author": {
+            "__typename": "User"
+          },
+          "replyTo": {
+            "databaseId": 5034099930
+          },
+          "body": "Seeding kept per operator; ADR-007 now states it is the operator's initial list. Note: fresh-factory set refuses seeded uninstalled agents."
+        }
+      ]
+    },
+    {
+      "id": "PRRT_kwDORt0n_M7IKA0X",
+      "isResolved": true,
+      "comments": [
+        {
+          "databaseId": 5034099940,
+          "url": "https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r5034099940",
+          "createdAt": "2026-12-23T14:43:38Z",
+          "viewerDidAuthor": true,
+          "author": {
+            "__typename": "User"
+          },
+          "replyTo": null,
+          "body": "**[Should-fix] [Verified] The setter checks the agent but not the step, so a misspelt step id is accepted. Status then lists it as eligible and it never routes.**\n\nThis function's own reason applies to step ids just as much: \"a misspelled one would never route and say nothing\".\n\nReproduced with the head build:\n- `haiku_subagent_steps: {\"auditor\":[\"verify-claim\"]}`, where the formula's step is `verify-claims`, prints `Models configuration saved.` and exits 0.\n- `af tokenomics status` prints `auditor step verify-claim (formula acme-audit)` under `eligible steps … 1`, with routing `on`.\n- A launch from `verify-claims` is neither routed nor recorded, so the ledger never shows anything for it.\n\n`agents.json` already holds the agent's `formula`, and its TOML is in `.agentfactory/store/formulas/` (plugins stage theirs there too).\n\nSuggested fix: check each id against that formula's `[[steps]]` ids. Refuse it, or at least flag `not a step of <formula>` in `af tokenomics status`."
+        },
+        {
+          "databaseId": 5034306967,
+          "url": "https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r5034306967",
+          "createdAt": "2026-12-23T14:59:39Z",
+          "viewerDidAuthor": true,
+          "author": {
+            "__typename": "User"
+          },
+          "replyTo": {
+            "databaseId": 5034099940
+          },
+          "body": "This is a \"nice to have\", just use /github-issue and file an issue and link-back here. I don't need this changed (and might not even care about the case) in this PR. It's good to be aware-of and log an issue about, however it's not worth introducing new complexity. If a misspelled step doesn't get haiku... that's fine, the system isn't going to have negative consequences from this but it could if we start trying to be pedantic about step id validation."
+        },
+        {
+          "databaseId": 5035400858,
+          "url": "https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r5035400858",
+          "createdAt": "2026-12-23T16:25:14Z",
+          "viewerDidAuthor": true,
+          "author": {
+            "__typename": "User"
+          },
+          "replyTo": {
+            "databaseId": 5034099940
+          },
+          "body": "Filed https://github.com/stempeck/agentfactory-pro/issues/885 for step-id validation per operator; no change in this PR."
+        }
+      ]
+    },
+    {
+      "id": "PRRT_kwDORt0n_M7IKA0c",
+      "isResolved": true,
+      "comments": [
+        {
+          "databaseId": 5034099951,
+          "url": "https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r5034099951",
+          "createdAt": "2026-12-23T14:43:38Z",
+          "viewerDidAuthor": true,
+          "author": {
+            "__typename": "User"
+          },
+          "replyTo": null,
+          "body": "**[Should-fix] [Verified] (found by the blind gap-hunter) Once the session has `cd`'d below the agent dir, opted-in launches are silently not routed.**\n\n`launcher` is resolved by `resolveAgentName(cwd, root)`, which walks up the path or falls back to `AF_ROLE`. But this line reads `<cwd>/.runtime/step_label` literally (`prime.go:630-639`), and the label lives in the agent dir. If the lookup misses, the function returns before `armed = true`, so no withheld or not-examined record is written either.\n\nReproduced with the head-built `af dispatch-admit` and the same opted-in payload:\n- cwd = agent dir ⇒ `model: \"haiku\"` plus a `route_model` record.\n- cwd = `<agentDir>/work` ⇒ empty output and no record.\n\n`af tokenomics status` still lists the step as eligible in both cases.\n\nThe cwd does drift in practice: a Claude Code session follows a `cd` that stays inside its working directory, and `design-v7.formula.toml:62` already documents \"Your shell's cwd left the agent directory\". The design accepts this residual only for breadcrumb confirmation, not for the opt-in decision. As things stand, #883 KR-1's 100% fails without any signal.\n\nSuggested fix: resolve the agent directory once, as `resolveAgentName` does, and read `step_label`, `step_primed`, `hooked_formula` and the breadcrumb dir from it. At minimum, record a withheld reason when the launcher has opt-ins but no label is found."
+        },
+        {
+          "databaseId": 5035401212,
+          "url": "https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r5035401212",
+          "createdAt": "2026-12-23T16:25:15Z",
+          "viewerDidAuthor": true,
+          "author": {
+            "__typename": "User"
+          },
+          "replyTo": {
+            "databaseId": 5034099951
+          },
+          "body": "Route and observer now resolve the agent directory once (sessionAgentDir), so drifted-cwd launches route and confirm."
+        }
+      ]
+    },
+    {
+      "id": "PRRT_kwDORt0n_M7IKA0i",
+      "isResolved": true,
+      "comments": [
+        {
+          "databaseId": 5034099958,
+          "url": "https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r5034099958",
+          "createdAt": "2026-12-23T14:43:38Z",
+          "viewerDidAuthor": true,
+          "author": {
+            "__typename": "User"
+          },
+          "replyTo": null,
+          "body": "**[Needs discussion] [Verified] This opt-in contradicts the recorded answer on af-6bc4a9d2.**\n\nDecision `af-6bc4a9d2` (\"Keep the Fidelity Verifier on today's model, or move it to Haiku anyway?\") was answered `keep` on 2026-12-23T03:31:42Z. This entry was added later, in 0eae9f4f, and moves the design-v7 Fidelity Verifier's fallback launch, the one in this step, to Haiku. The supervisor flagged the same mismatch on that ledger entry (Round 729).\n\nThe effect is narrow: this step launches a verifier only when a report is missing (`design-v7.formula.toml:1373+`). But it is the one role this PR's own replay held back (Haiku called 25 of 62 known-wrong claims correct), and a false VERIFIED passes GATE B silently. Through F-8, it also ships to every new factory.\n\nIf 0eae9f4f reflects a new operator decision, please record the reversal on af-6bc4a9d2. Otherwise, drop this entry."
+        },
+        {
+          "databaseId": 5034343819,
+          "url": "https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r5034343819",
+          "createdAt": "2026-12-23T15:02:27Z",
+          "viewerDidAuthor": true,
+          "author": {
+            "__typename": "User"
+          },
+          "replyTo": {
+            "databaseId": 5034099958
+          },
+          "body": "That decision was superseded by the operator when we re-worked the way this PR delivers the feature. Please update the decision to indicate that it was superseded by this PR's amendment and leave the design-v7 entry alone."
+        },
+        {
+          "databaseId": 5035401657,
+          "url": "https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r5035401657",
+          "createdAt": "2026-12-23T16:25:17Z",
+          "viewerDidAuthor": true,
+          "author": {
+            "__typename": "User"
+          },
+          "replyTo": {
+            "databaseId": 5034099958
+          },
+          "body": "Design-v7 entry left unchanged. The ledger note on af-6bc4a9d2 is supervisor/operator-only; supervisor asked to record it. Leaving open."
+        },
+        {
+          "databaseId": 5035420061,
+          "url": "https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r5035420061",
+          "createdAt": "2026-12-23T16:26:46Z",
+          "viewerDidAuthor": true,
+          "author": {
+            "__typename": "User"
+          },
+          "replyTo": {
+            "databaseId": 5034099958
+          },
+          "body": "Supervisor noted it on af-6bc4a9d2; answer stays keep until you answer af-10e04f97 or reopen it."
+        },
+        {
+          "databaseId": 5035932536,
+          "url": "https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r5035932536",
+          "createdAt": "2026-12-23T17:08:30Z",
+          "viewerDidAuthor": true,
+          "author": {
+            "__typename": "User"
+          },
+          "replyTo": {
+            "databaseId": 5034099958
+          },
+          "body": "**Decision `af-10e04f97` answered by the operator** on the decision ledger (web, 2026-12-23T17:07:57Z): **`move`** — \"Yes: keep the opt-in, and the fallback Fidelity Verifier moves to Haiku\".\n\nRecorded implication: The design-v7 entry stays in .agentfactory/models.json and is seeded into every new factory. With tokenomics on, the phase-2.5 fallback verifier runs on Haiku; turning tokenomics off or removing the entry undoes it. af-6bc4a9d2's 'keep' is recorded as superseded by this answer.\n\n— supervisor\n"
+        }
+      ]
+    },
+    {
+      "id": "PRRT_kwDORt0n_M7IKA0u",
+      "isResolved": true,
+      "comments": [
+        {
+          "databaseId": 5034099981,
+          "url": "https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r5034099981",
+          "createdAt": "2026-12-23T14:43:38Z",
+          "viewerDidAuthor": true,
+          "author": {
+            "__typename": "User"
+          },
+          "replyTo": null,
+          "body": "**[Should-fix] [Verified] Only one of these four keys drops a rewritten model, so the route withholds on the other three for no reason and status gives the operator a false explanation.**\n\nThe PR's own probes (`.designs/843/cross-review/designer-update-log.md:105-114`) found the rewrite \"took effect: claude-haiku-5-5\" under `…_COORDINATOR_FORCE_WORKER_INHERIT_MODEL=1` (p17), `…_WORKFLOW_SUBAGENT_MODEL` (p18) and `…_NO_MODEL_FALLBACK=1` (p19). They conclude \"only `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` changed the outcome\".\n\nThe pinned 2.1.322 host binary agrees:\n- `CLAUDE_CODE_NO_MODEL_FALLBACK` is \"set: model substitution is disabled\". It is a no-substitution policy and has nothing to do with the model a launch names.\n- `CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL` applies to Workflow agents (\"Workflow agent model … ignored\").\n- Only the coordinator key also ignores the model parameter, and only in coordinator mode.\n\nRunning head `af dispatch-admit` with `CLAUDE_CODE_NO_MODEL_FALLBACK=1` withholds as `force-env`. Status then tells the operator the key \"makes the host drop a rewritten model\" and to \"remove the force key\" (`internal/cmd/tokenomics.go:842` and the `inert_force_env` line). For three of the four keys that is false, and `USING_TOKENOMICS.md` already hedges it (\"with the first set…\").\n\nSuggested fix: withhold on `…_SUBAGENT_MODEL_FORCE`, plus the coordinator key if you want the caution. Drop `NO_MODEL_FALLBACK` and `WORKFLOW_SUBAGENT_MODEL` from the set, or reword status as a precaution."
+        },
+        {
+          "databaseId": 5034396457,
+          "url": "https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r5034396457",
+          "createdAt": "2026-12-23T15:06:34Z",
+          "viewerDidAuthor": true,
+          "author": {
+            "__typename": "User"
+          },
+          "replyTo": {
+            "databaseId": 5034099981
+          },
+          "body": "Is this really an issue? I would rather have more coverage or backward compatibility by including keys that don't get used than remove them and then find out in some weird edge cases they would be needed or useful. If leaving them doesn't cause any harm... just leave them. If we have a \"status [that] gives the operator a false explanation\" we should update the status so its not false, otherwise I would NOT recommend dropping keys unless they are actually detrimental by being left in place here."
+        },
+        {
+          "databaseId": 5035401927,
+          "url": "https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r5035401927",
+          "createdAt": "2026-12-23T16:25:18Z",
+          "viewerDidAuthor": true,
+          "author": {
+            "__typename": "User"
+          },
+          "replyTo": {
+            "databaseId": 5034099981
+          },
+          "body": "All four keys kept; status and guide now say only SUBAGENT_MODEL_FORCE drops rewrites, others withheld as precaution."
+        }
+      ]
+    },
+    {
+      "id": "PRRT_kwDORt0n_M7IKA00",
+      "isResolved": true,
+      "comments": [
+        {
+          "databaseId": 5034099991,
+          "url": "https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r5034099991",
+          "createdAt": "2026-12-23T14:43:38Z",
+          "viewerDidAuthor": true,
+          "author": {
+            "__typename": "User"
+          },
+          "replyTo": null,
+          "body": "**[Should-fix] [Verified] Adding these keys to the redirect family changes every profile launch, and every plugin manifest, with token economics off.**\n\nThe family is global:\n- `session.go:656` exports `KEY=''` for each family key a profile does not carry. `assertSubagentForceKeysCleared` pins this.\n- `integration.go:113` refuses family keys in a plugin's `af-integration.toml [env]`. The new `TestLoadIntegrationManifest_Refusals` rows pin this.\n\nSo after upgrade, an operator who exports `CLAUDE_CODE_NO_MODEL_FALLBACK=1`, meaning \"never substitute a model\", has it silently cleared for every profile-mapped agent. A plugin that sets one of these keys is now refused at load. Both happen whether or not `af tokenomics on`, which goes beyond \"turning off the umbrella or `subagent_route` stops the route\" and #843 KR-3 (mode off ⇒ same as before).\n\nSuggested fix: narrow the addition to `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` (see the comment on line 304). Failing that, document in USING_MODELS.md / USING_PLUGINS.md that these keys are now owned by the launch line and must be declared in a profile to be kept."
+        },
+        {
+          "databaseId": 5035402368,
+          "url": "https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r5035402368",
+          "createdAt": "2026-12-23T16:25:20Z",
+          "viewerDidAuthor": true,
+          "author": {
+            "__typename": "User"
+          },
+          "replyTo": {
+            "databaseId": 5034099991
+          },
+          "body": "Keys kept per operator on thread 6; USING_MODELS/PLUGINS/INTEGRATIONS now document the launch line owns them."
+        }
+      ]
+    },
+    {
+      "id": "PRRT_kwDORt0n_M7IKA09",
+      "isResolved": true,
+      "comments": [
+        {
+          "databaseId": 5034100001,
+          "url": "https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r5034100001",
+          "createdAt": "2026-12-23T14:43:38Z",
+          "viewerDidAuthor": true,
+          "author": {
+            "__typename": "User"
+          },
+          "replyTo": null,
+          "body": "**[Nit] [Verified] The opt-in procedure should say that gateway profiles need `af config models check` again afterwards.**\n\nThe `af config models set` call that opts a step in updates `models.json`. That makes every gateway profile's coverage record older than `models.json`, and therefore `coverage-unknown`.\n\nReproduced: with a served record newer than `models.json`, opting a step in and then launching gave `withheld=coverage-unknown (gw-haiku)`. Re-touching the record made the next launch route.\n\nThe class-state table explains this, but the paragraph an operator follows to opt in doesn't. One sentence here would help: \"on a gateway profile, run `af config models check <profile>` after this edit\"."
+        },
+        {
+          "databaseId": 5035402666,
+          "url": "https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r5035402666",
+          "createdAt": "2026-12-23T16:25:22Z",
+          "viewerDidAuthor": true,
+          "author": {
+            "__typename": "User"
+          },
+          "replyTo": {
+            "databaseId": 5034100001
+          },
+          "body": "Added: on a gateway profile, run af config models check <profile> after the edit, with why."
+        }
+      ]
+    },
+    {
+      "id": "PRRT_kwDORt0n_M7IKA1C",
+      "isResolved": true,
+      "comments": [
+        {
+          "databaseId": 5034100011,
+          "url": "https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r5034100011",
+          "createdAt": "2026-12-23T14:43:38Z",
+          "viewerDidAuthor": true,
+          "author": {
+            "__typename": "User"
+          },
+          "replyTo": null,
+          "body": "**[Consider] [Inferred] The decision trusts `.runtime/step_label` without checking which formula it came from.**\n\nSince 0eae9f4f, the decision keys on agent + step id only. Nothing checks that the label belongs to the hooked formula, or that any formula is hooked at all.\n\n- The label is cleared only when a formula completes (`done.go:1418`).\n- `sling.go:351` clears `hooked_formula` on dispatch, but not `step_label`.\n- A prime that finds no ready step leaves the previous label in place.\n\nStep ids such as `self-review`, `run-tests` and `load-context` recur across formulas. Status prints `(formula <agents.json formula>)` next to each step, which implies a scope the decision does not enforce.\n\nI could not reproduce a stale route in a scratch factory: the re-dispatch left the old instance hooked. So treat this as hardening.\n\nSuggestion: require `hookedFormulaName(cwd) != \"\"` here, or clear `step_label` wherever `hooked_formula` is cleared."
+        },
+        {
+          "databaseId": 5034446822,
+          "url": "https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r5034446822",
+          "createdAt": "2026-12-23T15:10:35Z",
+          "viewerDidAuthor": true,
+          "author": {
+            "__typename": "User"
+          },
+          "replyTo": {
+            "databaseId": 5034100011
+          },
+          "body": "Keep it simple, especially if this could not be reproduced and is simply \"hardening\". Sometimes the cure is worse than the disease and we don't want to introduce new bugs that didn't need to exist by \"hardening\" something we couldn't even reproduce."
+        },
+        {
+          "databaseId": 5035402968,
+          "url": "https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r5035402968",
+          "createdAt": "2026-12-23T16:25:23Z",
+          "viewerDidAuthor": true,
+          "author": {
+            "__typename": "User"
+          },
+          "replyTo": {
+            "databaseId": 5034100011
+          },
+          "body": "Agreed: no label-scope hardening in this PR. Leaving this thread for you to close."
+        }
+      ]
+    },
+    {
+      "id": "PRRT_kwDORt0n_M7IYfNh",
+      "isResolved": true,
+      "comments": [
+        {
+          "databaseId": 5040530807,
+          "url": "https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r5040530807",
+          "createdAt": "2026-12-24T00:57:38Z",
+          "viewerDidAuthor": true,
+          "author": {
+            "__typename": "User"
+          },
+          "replyTo": null,
+          "body": "**[Should-fix] [Verified] This opt-in moves fable-review's blind gap-hunter onto Haiku, which the same formula forbids.**\n\n`phase-9-self-audit` launches one sub-agent, the blind gap-hunter. The formula says it must run on the session's own model: \"spawn a fresh sub-agent … with NO model override — never pass a model parameter or alias (fable/opus/sonnet/haiku): the sub-agent MUST inherit this session's model\" (`internal/cmd/install_formulas/fable-review.formula.toml:967-970`).\n\nWith token economics on, which is the state of this factory today, the route overrides that rule. It happened in this review. I launched the gap-hunter with no model, as Phase 9 says, and `af tokenomics status --json` recorded:\n\n```\nroute_model step_label=phase-9-self-audit tool_use_id=toolu_01RXQCecBn3kc78ftLptxDu1\nroute_from_model=claude-opus-5-5 resolved_model=claude-haiku-5-5   (2026-12-24T00:52:17Z)\n```\n\nThe gap-hunter is the formula's one adversarial check, and it is a judgment role, not read-and-report.\n\n150deb3b changed Phase 3's runner text to defer to \"the operator's model configuration\", but it left Phase 9's rule unchanged. So the repo now states both rules for the same step.\n\nEither fix works:\n- drop `phase-9-self-audit` from this list, which keeps the gap-hunter on the session model; or\n- reword Phase 9 the way Phase 3 was reworded, so the formula stops promising a model the config overrides."
+        },
+        {
+          "databaseId": 5040805826,
+          "url": "https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r5040805826",
+          "createdAt": "2026-12-24T01:36:51Z",
+          "viewerDidAuthor": true,
+          "author": {
+            "__typename": "User"
+          },
+          "replyTo": {
+            "databaseId": 5040530807
+          },
+          "body": "reword Phase 9 the way Phase 3 was reworded, so the formula stops promising a model the config overrides."
+        },
+        {
+          "databaseId": 5041243791,
+          "url": "https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r5041243791",
+          "createdAt": "2026-12-24T02:42:42Z",
+          "viewerDidAuthor": true,
+          "author": {
+            "__typename": "User"
+          },
+          "replyTo": {
+            "databaseId": 5040530807
+          },
+          "body": "Reworded Phase 9 to defer to the operator's model configuration, matching Phase 3; opt-in kept."
+        }
+      ]
+    },
+    {
+      "id": "PRRT_kwDORt0n_M7IYfNm",
+      "isResolved": true,
+      "comments": [
+        {
+          "databaseId": 5040530813,
+          "url": "https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r5040530813",
+          "createdAt": "2026-12-24T00:57:38Z",
+          "viewerDidAuthor": true,
+          "author": {
+            "__typename": "User"
+          },
+          "replyTo": null,
+          "body": "**[Needs discussion] [Verified] `phase-8-blind-review` routes fable-increment's scorer to Haiku.**\n\nThe one sub-agent this step launches is the blind reviewer (\"Spawn blind reviewer sub-agent\" in the step text). Its score is what Gate 8 (`gate-8-blind-review-score`) checks. With token economics on, that score now comes from the Haiku class.\n\n#843 asks for sub-agents \"whose work is reading and reporting facts\", and this one is a judge. You own this list and may want it here. I'm raising it only so the choice is deliberate.\n\nOn the same list, five entries launch no sub-agent at all: `gate-3-consensus`, `phase-7-verify-wide-sideways`, `gate-8-blind-review-score`, `self-review`, and fable-implement's `gate-9-every-clause-confirmed`. Their step text names none. They are harmless, but status counts them among the \"18 eligible step(s)\"."
+        },
+        {
+          "databaseId": 5040819728,
+          "url": "https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r5040819728",
+          "createdAt": "2026-12-24T01:38:56Z",
+          "viewerDidAuthor": true,
+          "author": {
+            "__typename": "User"
+          },
+          "replyTo": {
+            "databaseId": 5040530813
+          },
+          "body": "We'll try it first and let the data drive future decisions here. Leave it for now."
+        },
+        {
+          "databaseId": 5041243920,
+          "url": "https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r5041243920",
+          "createdAt": "2026-12-24T02:42:43Z",
+          "viewerDidAuthor": true,
+          "author": {
+            "__typename": "User"
+          },
+          "replyTo": {
+            "databaseId": 5040530813
+          },
+          "body": "Kept as is per your ruling: `phase-8-blind-review` and the five no-launch entries stay in the list; no change in this PR. Leaving this open for you."
+        }
+      ]
+    },
+    {
+      "id": "PRRT_kwDORt0n_M7IYfNp",
+      "isResolved": true,
+      "comments": [
+        {
+          "databaseId": 5040530820,
+          "url": "https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r5040530820",
+          "createdAt": "2026-12-24T00:57:38Z",
+          "viewerDidAuthor": true,
+          "author": {
+            "__typename": "User"
+          },
+          "replyTo": null,
+          "body": "**[Nit] [Inferred] `step_label` can still name a step that has closed.**\n\nThe label is written here and cleared only at formula completion (`done.go:1418`). After `af done` closes an opted-in step, the file keeps the old label until the next `af prime` writes a new one. That is also true for any prime that returns before reaching this line: one that finds no ready step, or one run from a subdirectory of the agent dir. In the subdirectory case `readHookedFormulaID` finds no `hooked_formula` there, and `outputStepContext` returns at `:752-755`. The route, by contrast, reads the label at the agent dir (`subagent_route.go:114,124`). The blind gap-hunter pointed at this cwd asymmetry.\n\nA launch made in that window is routed as the old step. `step_primed` has the same lifetime by design, and agents normally prime straight after `done`, so this is noted, not a request to harden it. Inferred from the code. I did not reproduce it."
+        },
+        {
+          "databaseId": 5040862471,
+          "url": "https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r5040862471",
+          "createdAt": "2026-12-24T01:45:11Z",
+          "viewerDidAuthor": true,
+          "author": {
+            "__typename": "User"
+          },
+          "replyTo": {
+            "databaseId": 5040530820
+          },
+          "body": "Either reproduce is so that it can be validated before fixing or resolve this as Nit/not-doing."
+        },
+        {
+          "databaseId": 5041244041,
+          "url": "https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r5041244041",
+          "createdAt": "2026-12-24T02:42:45Z",
+          "viewerDidAuthor": true,
+          "author": {
+            "__typename": "User"
+          },
+          "replyTo": {
+            "databaseId": 5040530820
+          },
+          "body": "Reproduced: label survived af done. Now cleared when the step closes; rejected closes keep it."
+        }
+      ]
+    },
+    {
+      "id": "PRRT_kwDORt0n_M7IYfNs",
+      "isResolved": true,
+      "comments": [
+        {
+          "databaseId": 5040530825,
+          "url": "https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r5040530825",
+          "createdAt": "2026-12-24T00:57:38Z",
+          "viewerDidAuthor": true,
+          "author": {
+            "__typename": "User"
+          },
+          "replyTo": null,
+          "body": "**[Nit] [Verified] Two stale details in this amendment.**\n\n- `subagent_route.go:123-125`: at the head, line 123 is a `}`. The step-label read and the opt-in match are at `:124-126`.\n- The status line (`:379-380`) says eligibility was \"revised by the operator in #883, 2026-12-22\". #883 was opened 2026-12-23T04:05Z, and the design doc's own amendment is dated 2026-12-23."
+        },
+        {
+          "databaseId": 5041244166,
+          "url": "https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r5041244166",
+          "createdAt": "2026-12-24T02:42:46Z",
+          "viewerDidAuthor": true,
+          "author": {
+            "__typename": "User"
+          },
+          "replyTo": {
+            "databaseId": 5040530825
+          },
+          "body": "Corrected the route line citation to 124-126 and the #883 revision date to 2026-12-23."
+        }
+      ]
+    }
+  ]
+}

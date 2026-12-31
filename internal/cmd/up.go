@@ -540,7 +540,9 @@ func runUp(cmd *cobra.Command, args []string) error {
 	// empty/all-unknown scope makes the watchdog's PANE surface inert, reported here,
 	// rather than withholding the process. The launch is a bare `af watchdog` — the
 	// watchdog self-scopes from startup.json.
-	launchWatchdog(cmd, t, root, watchdogScope, agentsCfg)
+	if err := launchWatchdog(cmd, t, root, watchdogScope, agentsCfg); err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: watchdog not started: %v\n", err)
+	}
 
 	if !allOK {
 		return fmt.Errorf("some agents failed to start")
@@ -692,7 +694,7 @@ func warnOmittedSinks(cmd *cobra.Command, root string, agentsCfg *config.AgentCo
 // has confirmed present-but-not-live, never on an ambiguous read. The (re)created
 // session is given AF_ROOT (W2) so the watchdog can resolve its factory root even
 // if its own cwd is later deleted.
-func launchWatchdog(cmd *cobra.Command, t cmdTmux, root string, scope []string, agentsCfg *config.AgentConfig) {
+func launchWatchdog(cmd *cobra.Command, t cmdTmux, root string, scope []string, agentsCfg *config.AgentConfig) error {
 	// #596 Decision 4 — DELIBERATE REVISION of the issue-#408 skip. `af up` used to
 	// mirror the watchdog's own refusal by not creating the session at all on an empty
 	// or all-unknown scope. It now always launches: the empty-scope case was leaving the
@@ -723,25 +725,31 @@ func launchWatchdog(cmd *cobra.Command, t cmdTmux, root string, scope []string, 
 	// zombie-recreate paths fall through to the same SendKeysDelayed below.
 	watchdogCmd := "af watchdog"
 	if running, _ := t.HasSession(watchdogSession); running {
+		// Checked before the healthy return, so another factory's healthy watchdog is not
+		// taken for ours.
+		if _, err := checkSessionOwner(cmd.ErrOrStderr(), t, watchdogSession, root); err != nil {
+			return fmt.Errorf("%w; watchdog not replaced", err)
+		}
 		if t.IsAgentRunning(watchdogSession, "af") {
-			return // healthy — leave it undisturbed
+			return nil // healthy — leave it undisturbed
 		}
 		// Zombie — tmux session alive but `af watchdog` dead. Kill and recreate.
 		if err := t.KillSession(watchdogSession); err != nil { //af:teardown:restorative
-			fmt.Fprintf(cmd.ErrOrStderr(), "warning: failed to kill stale watchdog: %v\n", err)
-			return
+			return fmt.Errorf("failed to kill stale watchdog: %w", err)
 		}
 	}
 	if err := t.NewSession(watchdogSession, root); err != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "warning: failed to create watchdog session: %v\n", err)
-		return
+		return fmt.Errorf("failed to create watchdog session: %w", err)
 	}
-	_ = t.SetEnvironment(watchdogSession, "AF_ROOT", root)
+	if err := t.SetEnvironment(watchdogSession, "AF_ROOT", root); err != nil {
+		_ = unguardedTmux(t).KillSession(watchdogSession) //af:teardown:restorative
+		return fmt.Errorf("recording factory root on %s: %w", watchdogSession, err)
+	}
 	if err := t.SendKeysDelayed(watchdogSession, watchdogCmd, 200); err != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "warning: failed to start watchdog: %v\n", err)
-	} else {
-		fmt.Fprintf(cmd.OutOrStdout(), "Started %s\n", watchdogSession)
+		return fmt.Errorf("failed to start watchdog: %w", err)
 	}
+	fmt.Fprintf(cmd.OutOrStdout(), "Started %s\n", watchdogSession)
+	return nil
 }
 
 // watchdogPaneState is what `af up` can say about the watchdog's PANE surface before

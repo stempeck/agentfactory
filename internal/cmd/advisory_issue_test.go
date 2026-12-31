@@ -182,7 +182,7 @@ func filerRecord(class string, findings ...map[string]any) map[string]any {
 		fs = append(fs, f)
 	}
 	return map[string]any{"schema": 1, "today": "2026-11-08", "exit_class": class,
-		"counts":   map[string]any{"reported": len(findings), "unexcused": 0, "expired": 0, "node_behind": 0, "excused_fixable": 0, "errors": 0},
+		"counts":   map[string]any{"reported": len(findings), "unexcused": 0, "expired": 0, "node_behind": 0, "models_behind": 0, "excused_fixable": 0, "errors": 0},
 		"findings": fs, "errors": []any{}}
 }
 
@@ -240,6 +240,20 @@ func vendorUnexcusedFinding(key, id, repo string, fixed []any, raw string, publi
 func nodeBehindFinding() map[string]any {
 	return map[string]any{"class": "node-behind", "key": "nodejs@v22.23.4", "pinned": true,
 		"pinned_in": filerPinnedIn([2]string{"apt", ""}), "releases": []any{"v22.24.0"}}
+}
+
+func codexModelsBehindFinding() map[string]any {
+	return map[string]any{"class": "models-behind", "key": "@openai/codex@0.164.0", "pinned": true,
+		"pinned_in": filerPinnedIn([2]string{"npm", ""}), "channel": "latest", "release": "0.180.0",
+		"models":     []any{"gpt-6.2-sol", "gpt-6.3-astra"},
+		"supersedes": []any{map[string]any{"from": "gpt-5.6-sol", "to": "gpt-6.2-sol"}, map[string]any{"from": "gpt-5.6-luna", "to": "gpt-6-luna"}},
+		"files":      []any{".agentfactory/litellm.codex-subscription.yaml", ".agentfactory/litellm.yaml"}}
+}
+
+func claudeModelsBehindFinding() map[string]any {
+	return map[string]any{"class": "models-behind", "key": "@anthropic-ai/claude-code@2.1.322", "pinned": true,
+		"pinned_in": filerPinnedIn([2]string{"npm", ""}), "channel": "stable", "release": "2.1.360",
+		"models": []any{"claude-opus-5-6"}, "supersedes": []any{}, "files": []any{}}
 }
 
 func openobserveExcusedFixableFinding() map[string]any {
@@ -761,6 +775,26 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 			{"a release with a space", "releases", func(r map[string]any) {
 				f := nodeBehindFinding()
 				f["releases"] = []any{"v22 24"}
+				r["findings"] = []any{f}
+			}},
+			{"a model id with shell text", "models", func(r map[string]any) {
+				f := codexModelsBehindFinding()
+				f["models"] = []any{"gpt-9;rm"}
+				r["findings"] = []any{f}
+			}},
+			{"a superseded model with a space", "from", func(r map[string]any) {
+				f := codexModelsBehindFinding()
+				f["supersedes"] = []any{map[string]any{"from": "gpt 8", "to": "gpt-9"}}
+				r["findings"] = []any{f}
+			}},
+			{"a file outside the repository", "files", func(r map[string]any) {
+				f := codexModelsBehindFinding()
+				f["files"] = []any{"../etc/passwd"}
+				r["findings"] = []any{f}
+			}},
+			{"a channel with a space", "channel", func(r map[string]any) {
+				f := claudeModelsBehindFinding()
+				f["channel"] = "sta ble"
 				r["findings"] = []any{f}
 			}},
 		} {
@@ -1730,6 +1764,8 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 		ruleRemove = "the exceptions that have stopped applying are removed"
 		// ADR-030's 2026-11-25 amendment, bounded by its 2026-12-19 one.
 		ruleTool = "a standalone tool, which agentfactory installs and runs as a program in its own right rather than resolving it with other pins, moves instead to its newest release with no known advisory, never below the current pin"
+		// ADR-030's 2026-12-29 amendment.
+		ruleHarness = "An agent harness (Claude Code or Codex) also moves when the newest release on the channel its pin follows with no known advisory against it adds a model the pinned release cannot use: it moves to that release, and no exception holds it."
 	)
 	// Each version-selection instruction as 75761e5d rendered it for oauthlib@4.0.0: none bounded the move
 	// at the version the pin holds, which is how #855 moved a pin below it. next is the text that followed
@@ -1790,6 +1826,8 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 			"excused-fixable, litellm":           filerRecord("finding", litellmExcusedFixableFinding()),
 			"excused-fixable, other":             filerRecord("finding", openobserveExcusedFixableFinding()),
 			"node-behind":                        filerRecord("finding", nodeBehindFinding()),
+			"models-behind, Codex":               filerRecord("finding", codexModelsBehindFinding()),
+			"models-behind, Claude Code":         filerRecord("finding", claudeModelsBehindFinding()),
 			"expired, key no longer pinned":      filerRecord("finding", unpinned(litellmExpiredFinding())),
 		}
 	}
@@ -1805,7 +1843,7 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 				}
 				for _, body := range fr.bodies {
 					remedy := remedyOf(body)
-					for _, clause := range []string{ruleADR, ruleHolds, ruleMoves, ruleTool, ruleRemove} {
+					for _, clause := range []string{ruleADR, ruleHolds, ruleMoves, ruleTool, ruleRemove, ruleHarness} {
 						if n := strings.Count(remedy, clause); n != 1 {
 							t.Errorf("\"What fixes it\" states %q %d times, want once:\n%s", clause, n, remedy)
 						}
@@ -1834,6 +1872,8 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 		"excused-fixable, litellm":           {1, 1, 0},
 		"excused-fixable, other":             {1, 1, 0},
 		"node-behind":                        {1, 0, 0},
+		"models-behind, Codex":               {0, 0, 0},
+		"models-behind, Claude Code":         {0, 0, 0},
 		"expired, key no longer pinned":      {1, 1, 1},
 	}
 	pypiPinned := map[string]bool{
@@ -2035,6 +2075,40 @@ func TestAdvisoryIssueFiler(t *testing.T) {
 		fr := file(t, filerRecord("finding", nodeBehindFinding()), nil)
 		if remedy := remedyOf(fr.onlyBody(t)); strings.Contains(remedy, operatorText) || !strings.Contains(remedy, "No exception can cover") {
 			t.Errorf("a node-behind finding has no exception path; its remedy must say so and ask for no acceptance:\n%s", remedy)
+		}
+	})
+
+	t.Run("models-behind moves the harness and leaves the model profiles to the operator", func(t *testing.T) {
+		t.Parallel()
+		fr := file(t, filerRecord("finding", codexModelsBehindFinding()), nil)
+		wantExit(t, fr, 0)
+		body := fr.onlyBody(t)
+		for _, want := range []string{
+			"`0.180.0` is the newest release on the `latest` channel with no known advisory against it, and it adds models the pinned release cannot use: `gpt-6.2-sol`, `gpt-6.3-astra`.",
+			"No exception can cover a `models-behind` finding, so the pin moves.",
+			"Move the pin `@openai/codex@0.164.0` to `0.180.0`, with its checksum constants.",
+			"This release supersedes models: `gpt-5.6-sol` → `gpt-6.2-sol`, `gpt-5.6-luna` → `gpt-6-luna`.",
+			"In the gateway model list of every file below, keep each lane, because model profiles name them; add a lane for each newer model above, and route every alias that routes to a superseded model to its newer model instead.",
+			"Do not change `.agentfactory/models.json`: the operator moves a profile to a new model.",
+			"\n- `.agentfactory/litellm.codex-subscription.yaml`\n- `.agentfactory/litellm.yaml`\n",
+			"Then delete the register entries for `@openai/codex@0.164.0`",
+			"<!-- advisory-decay-key: models-behind @openai/codex@0.164.0 -->",
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("the body does not carry %q:\n%s", want, body)
+			}
+		}
+		if remedy := remedyOf(body); strings.Contains(remedy, operatorText) {
+			t.Errorf("a models-behind finding has no exception path, so it asks for no acceptance:\n%s", remedy)
+		}
+		if got := titles(fr); !reflect.DeepEqual(got, []string{"advisory-decay: models-behind @openai/codex@0.164.0"}) {
+			t.Errorf("titles = %q", got)
+		}
+		claude := file(t, filerRecord("finding", claudeModelsBehindFinding()), nil)
+		wantExit(t, claude, 0)
+		cb := claude.onlyBody(t)
+		if !strings.Contains(cb, "Move the pin `@anthropic-ai/claude-code@2.1.322` to `2.1.360`, with its checksum constants.") || strings.Contains(cb, "supersedes models") {
+			t.Errorf("a release that supersedes no gateway model moves the pin and names no gateway file:\n%s", cb)
 		}
 	})
 

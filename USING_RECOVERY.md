@@ -278,6 +278,9 @@ Live state is on the two machine-readable surfaces:
 
 - `af agents list --json` carries `context_pct` (`-1` when unknown), `context_state`
   (`fresh` / `stale` / `dark` / `none`) and `recovery` (`none` / `recovering` / `halted`).
+  `recovering` lasts while a recycle's progress check is pending, or while an unconfirmed attempt
+  is still inside `attempt_window_secs` and so still counts toward the re-stall halt (`max_attempts`);
+  the rate cap is not reflected here.
 - `af dispatch status --json` carries the same `recovery` state for dispatch targets, so work aimed
   at an exhausted or halted agent is visibly stalled rather than silently absorbed.
 

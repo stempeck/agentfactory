@@ -20,7 +20,7 @@ import (
 
 // Taken at package initialisation, before any test can install a fake over the package vars, so
 // these always run the real gh exec path.
-var dstRealGhOpenPRs, dstRealGhCommentPR = ghOpenPRs, ghCommentPR
+var dstRealGhOpenPRs, dstRealGhCommentPR, dstRealGhPRDiscussion = ghOpenPRs, ghCommentPR, ghPRDiscussion
 
 const dstPRListArgv = "pr list --repo acme/widgets --state open --limit 7 --json number,headRefName,updatedAt,isCrossRepository"
 

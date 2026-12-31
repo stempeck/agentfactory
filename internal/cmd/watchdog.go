@@ -642,6 +642,12 @@ func resolveWorktreeMeta(root, agentName string) (*worktree.Meta, string) {
 // response and the session is left running. It is a parameter for the same reason trigger is — the
 // caller holds the match, and the free-text pattern cannot serve as a stand-in for it.
 func recoverAgent(root, agentName string, entry config.AgentEntry, pattern, trigger string, mailOnly bool) {
+	// Before the breadcrumbs and mail, so another factory's pane triggers nothing here.
+	present, err := checkSessionOwner(os.Stderr, newCmdTmux(), session.SessionName(agentName), root)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "watchdog: %s: %v; not respawned\n", agentName, err)
+		return
+	}
 	agentDir := resolveAgentDir(root, agentName)
 	checkpointBeforeKill(agentDir, pattern)
 	if err := writeLastError(agentDir, pattern); err != nil {
@@ -676,13 +682,19 @@ func recoverAgent(root, agentName string, entry config.AgentEntry, pattern, trig
 		FactoryRoot:  root,
 		AgentName:    agentName,
 		AgentEntry:   entry,
-		PaneID:       session.SessionName(agentName),
+		PaneID:       session.SessionName(agentName), //af:teardown:owned
 		AgentWorkDir: agentDir,
 		Trigger:      trigger,
 	}
 	if meta != nil {
 		opts.WorktreePath = absWtPath
 		opts.WorktreeID = meta.ID
+	}
+	// A by-name respawn runs respawn-pane -k, so a session the probe did not see is never
+	// respawned: a failed probe must not turn into a kill.
+	if !present {
+		fmt.Fprintf(os.Stderr, "watchdog: %s: %s: session not found; not respawned\n", agentName, opts.PaneID)
+		return
 	}
 	if err := respawnSession(opts); err != nil {
 		fmt.Fprintf(os.Stderr, "watchdog: %s: respawn failed: %v\n", agentName, err)
@@ -1035,9 +1047,9 @@ func watchdogHeartbeatPath(root string) string {
 // is idempotent and routinely re-run against a factory whose watchdog is already
 // ticking — two processes, one of them holding no knowledge of the other's attempt.
 // What bounds that case is not this flag: it is relaunch.sh's own
-// `tmux has-session -t telemetry || …` check-then-act (quickstart.sh:3015) plus
-// tmux's refusal to create a duplicate session name, so the worst outcome is a
-// redundant probe and a refused second launch, never two backends.
+// `tmux has-session -t =telemetry` check (quickstart.sh:3108), repeated under its launch
+// lock, plus tmux's refusal to create a duplicate session name, so the worst outcome is a
+// second run that exits at the lock or at the session check, never two backends.
 //
 // Note for the next test author: this goroutine writes to cmd.OutOrStdout() and
 // cmd.ErrOrStderr() while the main loop writes to the same writers (pollAgents'

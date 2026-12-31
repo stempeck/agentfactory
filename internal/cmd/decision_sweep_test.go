@@ -629,12 +629,18 @@ func TestDecisionSweep_ArchivesRootThenEvents(t *testing.T) {
 	add("withdrawn 15 days ago", "withdrawn", true, at15.Add(4*time.Minute), func(id string) {
 		f.ev(id, decision.WithdrawnEvent{Actor: "operator", Via: decisionViaCLI, Reason: "no longer needed"})
 	})
+	settled := func(id string) {
+		f.ev(id, decision.SettledEvent{Actor: "supervisor", Via: decisionViaChat, Ref: "https://github.com/acme/widgets/pull/808#discussion_r2",
+			Asked: 1, Basis: "first-eligible-reply", CommentAt: "2026-11-15T10:00:00Z", PRState: "merged"})
+	}
+	add("settled 15 days ago", "settled", true, at15.Add(5*time.Minute), settled)
 	add("written exactly 14 days ago (archive needs strictly older)", "written", false, dlNow.Add(-14*day-time.Minute), func(id string) {
 		f.answer(id, "a")
 		f.at(dlNow.Add(-14 * day))
 		dswDeliver(f, id, decision.MethodDoc, "", decision.DeliveryWritten, sha, "3")
 	})
 	add("written 13 days ago", "written", false, dlNow.Add(-13*day), written)
+	add("settled 13 days ago", "settled", false, dlNow.Add(-13*day), settled)
 	add("answered, undelivered, 30 days ago", "answered", false, at30, func(id string) { f.answer(id, "a") })
 	add("mail reset-closed (failed), 30 days ago", "failed", false, at30.Add(time.Minute),
 		mailed("carol", "2", config.CloseReasonResetSling, true))

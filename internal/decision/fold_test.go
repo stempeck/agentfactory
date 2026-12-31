@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"strconv"
 	"testing"
 	"time"
 
@@ -50,6 +51,30 @@ func foldRoot(t *testing.T, id string, at time.Time) issuestore.Issue {
 		Labels:      []string{LabelDecision, LabelKindPrefix + string(KindDoc), LabelDetectedPrefix + string(DetectedScan), LabelRaisedByPrefix + "alice"},
 		CreatedAt:   at,
 		UpdatedAt:   at,
+	}
+}
+
+func foldReviewRoot(t *testing.T, id string, at time.Time, pr *PR, labels ...string) issuestore.Issue {
+	t.Helper()
+	desc := foldRootDescription()
+	desc.V = Version
+	desc.PR = pr
+	b, err := json.Marshal(desc)
+	if err != nil {
+		t.Fatalf("marshal root description: %v", err)
+	}
+	return issuestore.Issue{
+		ID:          id,
+		Title:       "Root title",
+		Description: string(b),
+		Assignee:    Assignee,
+		Type:        issuestore.TypeTask,
+		Status:      issuestore.StatusOpen,
+		Priority:    issuestore.PriorityNormal,
+		Labels: append([]string{LabelDecision, LabelKindPrefix + string(KindReview), LabelDetectedPrefix + string(DetectedAgent), LabelRaisedByPrefix + "alice"},
+			labels...),
+		CreatedAt: at,
+		UpdatedAt: at,
 	}
 }
 
@@ -122,6 +147,19 @@ func payloadFields(t *testing.T, p Payload) map[string]any {
 
 func operatorAnswer(choice string) AnsweredEvent {
 	return AnsweredEvent{Actor: "operator", Via: "cli", Choice: choice, Text: "answer " + choice}
+}
+
+func supervisorSettled(ref string, asked int64) SettledEvent {
+	return SettledEvent{Actor: "supervisor", Via: "chat", Ref: ref, Asked: asked, Matched: "a", Text: "the operator's reply",
+		Basis: BasisFirstEligibleReply, ByFactoryLogin: true, CommentAt: "2026-12-23T15:02:27Z", PRState: "merged"}
+}
+
+func supervisorSetAside(reason string, refs ...string) SetAsideEvent {
+	return SetAsideEvent{Actor: "supervisor", Via: "chat", Refs: refs, Reason: reason}
+}
+
+func pr877Comment(id int64) string {
+	return "https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r" + strconv.FormatInt(id, 10)
 }
 
 func TestFold_EventsSortedByTimeThenID(t *testing.T) {
@@ -454,6 +492,166 @@ func TestFold_ReopenVoidsOnlyAnswersAndDeliveries(t *testing.T) {
 	})
 }
 
+func TestFold_SettlementStatusOrder(t *testing.T) {
+	root := foldReviewRoot(t, "mem-1", foldT0, &PR{Num: 877})
+	raised := foldEvent(t, "mem-1", "mem-2", foldAt(1*time.Second), RaisedEvent{Actor: "alice", Via: "agent"})
+	ref := pr877Comment(5034343819)
+
+	t.Run("answer_then_settled", func(t *testing.T) {
+		d := mustFold(t, root, raised,
+			foldEvent(t, "mem-1", "mem-3", foldAt(2*time.Second), operatorAnswer("a")),
+			foldEvent(t, "mem-1", "mem-4", foldAt(3*time.Second), supervisorSettled(ref, 5034099958)))
+		if d.Status != StatusAnswered {
+			t.Errorf("Status = %q, want %q: a door answer outranks a settlement", d.Status, StatusAnswered)
+		}
+		if d.Settlement == nil || d.Settlement.EventID != "mem-4" {
+			t.Errorf("Settlement = %+v, want mem-4 kept beside the answer", d.Settlement)
+		}
+	})
+
+	t.Run("settled_then_answer", func(t *testing.T) {
+		d := mustFold(t, root, raised,
+			foldEvent(t, "mem-1", "mem-3", foldAt(2*time.Second), supervisorSettled(ref, 5034099958)),
+			foldEvent(t, "mem-1", "mem-4", foldAt(3*time.Second), operatorAnswer("b")))
+		if d.Status != StatusAnswered {
+			t.Errorf("Status = %q, want %q: a later door answer outranks the settlement", d.Status, StatusAnswered)
+		}
+		if d.Answer == nil || d.Answer.Choice != "b" {
+			t.Errorf("Answer = %+v, want choice b", d.Answer)
+		}
+		if d.Settlement == nil || d.Settlement.EventID != "mem-3" {
+			t.Errorf("Settlement = %+v, want mem-3 kept in the history", d.Settlement)
+		}
+	})
+
+	t.Run("settled_alone", func(t *testing.T) {
+		d := mustFold(t, root, raised, foldEvent(t, "mem-1", "mem-3", foldAt(2*time.Second), supervisorSettled(ref, 5034099958)))
+		if d.Status != StatusSettled {
+			t.Errorf("Status = %q, want %q", d.Status, StatusSettled)
+		}
+		want := Settlement{EventID: "mem-3", Actor: "supervisor", Via: "chat", Ref: ref, Asked: 5034099958, Matched: "a",
+			Text: "the operator's reply", Basis: BasisFirstEligibleReply, ByFactoryLogin: true, CommentAt: "2026-12-23T15:02:27Z",
+			PRState: "merged", At: foldAt(2 * time.Second)}
+		if d.Settlement == nil || !reflect.DeepEqual(*d.Settlement, want) {
+			t.Errorf("Settlement = %+v, want %+v", d.Settlement, want)
+		}
+		if d.Answer != nil {
+			t.Errorf("Answer = %+v, want nil: a settlement is not an answer", *d.Answer)
+		}
+	})
+
+	t.Run("withdrawn_outranks_settled", func(t *testing.T) {
+		d := mustFold(t, root, raised,
+			foldEvent(t, "mem-1", "mem-3", foldAt(2*time.Second), supervisorSettled(ref, 5034099958)),
+			foldEvent(t, "mem-1", "mem-4", foldAt(3*time.Second), WithdrawnEvent{Actor: "operator", Via: "cli", Reason: "obsolete"}))
+		if d.Status != StatusWithdrawn {
+			t.Errorf("Status = %q, want %q", d.Status, StatusWithdrawn)
+		}
+	})
+}
+
+func TestFold_SetAsideOfSettlingCommentReturnsToOpen(t *testing.T) {
+	root := foldReviewRoot(t, "mem-1", foldT0, &PR{Num: 877})
+	otherPath := "https://github.com/stempeck/agentfactory-pro/pull/877/files#discussion_r5034343819"
+	d := mustFold(t, root,
+		foldEvent(t, "mem-1", "mem-2", foldAt(1*time.Second), RaisedEvent{Actor: "alice", Via: "agent"}),
+		foldEvent(t, "mem-1", "mem-3", foldAt(2*time.Second), supervisorSettled(pr877Comment(5034343819), 5034099958)),
+		foldEvent(t, "mem-1", "mem-4", foldAt(3*time.Second), supervisorSetAside("not the answer", otherPath)))
+	if d.Status != StatusOpen {
+		t.Errorf("Status = %q, want %q", d.Status, StatusOpen)
+	}
+	if d.Settlement != nil {
+		t.Errorf("Settlement = %+v, want nil: the set-aside names the settling comment by its fragment", *d.Settlement)
+	}
+	if !threadEntry(t, d, "mem-3").Superseded {
+		t.Errorf("the cleared settlement mem-3 is not marked superseded")
+	}
+	if len(d.SetAside) != 1 {
+		t.Errorf("SetAside = %v, want exactly one URL", d.SetAside)
+	}
+}
+
+func TestFold_ReopenVoidsSettlementIntoSetAside(t *testing.T) {
+	root := foldReviewRoot(t, "mem-1", foldT0, &PR{Num: 877})
+	ref := pr877Comment(5034343819)
+	d := mustFold(t, root,
+		foldEvent(t, "mem-1", "mem-2", foldAt(1*time.Second), RaisedEvent{Actor: "alice", Via: "agent"}),
+		foldEvent(t, "mem-1", "mem-3", foldAt(2*time.Second), supervisorSettled(ref, 5034099958)),
+		foldEvent(t, "mem-1", "mem-4", foldAt(3*time.Second), ReopenedEvent{Actor: "operator", Via: "cli", Reason: "not the answer"}))
+	if d.Status != StatusOpen {
+		t.Errorf("Status = %q, want %q", d.Status, StatusOpen)
+	}
+	if d.Settlement != nil {
+		t.Errorf("Settlement = %+v, want nil after the reopen", *d.Settlement)
+	}
+	if !reflect.DeepEqual(d.SetAside, []string{ref}) {
+		t.Errorf("SetAside = %v, want the voided settlement's ref %q", d.SetAside, ref)
+	}
+	if !threadEntry(t, d, "mem-3").Superseded {
+		t.Errorf("the voided settlement mem-3 is not marked superseded")
+	}
+}
+
+func TestFold_ReopenKeepsSetAsides(t *testing.T) {
+	root := foldReviewRoot(t, "mem-1", foldT0, &PR{Num: 877})
+	ref := pr877Comment(5035400240)
+	d := mustFold(t, root,
+		foldEvent(t, "mem-1", "mem-2", foldAt(1*time.Second), RaisedEvent{Actor: "alice", Via: "agent"}),
+		foldEvent(t, "mem-1", "mem-3", foldAt(2*time.Second), supervisorSetAside("a report of work done", ref)),
+		foldEvent(t, "mem-1", "mem-4", foldAt(3*time.Second), ReopenedEvent{Actor: "operator", Via: "cli", Reason: "again"}))
+	if !reflect.DeepEqual(d.SetAside, []string{ref}) {
+		t.Errorf("SetAside = %v, want %q kept: a set-aside is permanent", d.SetAside, ref)
+	}
+	if threadEntry(t, d, "mem-3").Superseded {
+		t.Errorf("the set-aside mem-3 is marked superseded, want it never voided")
+	}
+}
+
+func TestFold_SecondSettlementAndSetAsideRefSuperseded(t *testing.T) {
+	root := foldReviewRoot(t, "mem-1", foldT0, &PR{Num: 877})
+	raised := foldEvent(t, "mem-1", "mem-2", foldAt(1*time.Second), RaisedEvent{Actor: "alice", Via: "agent"})
+	first, second := pr877Comment(5034343819), pr877Comment(5035401657)
+
+	t.Run("second_settlement", func(t *testing.T) {
+		d := mustFold(t, root, raised,
+			foldEvent(t, "mem-1", "mem-3", foldAt(2*time.Second), supervisorSettled(first, 5034099958)),
+			foldEvent(t, "mem-1", "mem-4", foldAt(3*time.Second), supervisorSettled(second, 5034099958)))
+		if d.Status != StatusSettled || d.Settlement == nil || d.Settlement.Ref != first {
+			t.Errorf("Status/Settlement = %q/%+v, want settled on %q", d.Status, d.Settlement, first)
+		}
+		if threadEntry(t, d, "mem-3").Superseded || !threadEntry(t, d, "mem-4").Superseded {
+			t.Errorf("superseded = mem-3 %v, mem-4 %v; want only the second settlement superseded",
+				threadEntry(t, d, "mem-3").Superseded, threadEntry(t, d, "mem-4").Superseded)
+		}
+	})
+
+	t.Run("ref_already_set_aside", func(t *testing.T) {
+		d := mustFold(t, root, raised,
+			foldEvent(t, "mem-1", "mem-3", foldAt(2*time.Second), supervisorSetAside("not the answer", first)),
+			foldEvent(t, "mem-1", "mem-4", foldAt(3*time.Second), supervisorSettled(first, 5034099958)))
+		if d.Status != StatusOpen || d.Settlement != nil {
+			t.Errorf("Status/Settlement = %q/%+v, want open with no settlement: the ref is set aside", d.Status, d.Settlement)
+		}
+		if !threadEntry(t, d, "mem-4").Superseded {
+			t.Errorf("the settlement on a set-aside ref is not marked superseded")
+		}
+	})
+
+	t.Run("later_settlement_after_clearing", func(t *testing.T) {
+		d := mustFold(t, root, raised,
+			foldEvent(t, "mem-1", "mem-3", foldAt(2*time.Second), supervisorSettled(first, 5034099958)),
+			foldEvent(t, "mem-1", "mem-4", foldAt(3*time.Second), supervisorSetAside("not the answer", first)),
+			foldEvent(t, "mem-1", "mem-5", foldAt(4*time.Second), supervisorSettled(second, 5034099958)))
+		if d.Status != StatusSettled || d.Settlement == nil || d.Settlement.EventID != "mem-5" {
+			t.Errorf("Status/Settlement = %q/%+v, want settled by mem-5", d.Status, d.Settlement)
+		}
+		if !threadEntry(t, d, "mem-3").Superseded || threadEntry(t, d, "mem-5").Superseded {
+			t.Errorf("superseded = mem-3 %v, mem-5 %v; want the cleared one superseded and the standing one not",
+				threadEntry(t, d, "mem-3").Superseded, threadEntry(t, d, "mem-5").Superseded)
+		}
+	})
+}
+
 func TestFold_NothingChangesWithTime(t *testing.T) {
 	foldType := reflect.TypeOf(Fold)
 	if foldType.NumIn() != 2 {
@@ -525,4 +723,179 @@ func TestFold_DeliveryCarriesRuleAndRun(t *testing.T) {
 			t.Errorf("Delivery.Run = %+v, want instance inst-2 worktree wt-2", d.Delivery.Run)
 		}
 	})
+}
+
+func TestFold_LinkPrecedence(t *testing.T) {
+	raised := foldEvent(t, "mem-1", "mem-2", foldAt(1*time.Second), RaisedEvent{Actor: "alice", Via: "agent"})
+	settled := func(id string, at time.Duration, asked int64) issuestore.Issue {
+		return foldEvent(t, "mem-1", id, foldAt(at), supervisorSettled(pr877Comment(5034343819), asked))
+	}
+	label := "src:review:877:222"
+	link := func(d Decision) int64 {
+		if d.PR == nil {
+			return 0
+		}
+		return d.PR.Comment
+	}
+
+	t.Run("stored_beats_label", func(t *testing.T) {
+		d := mustFold(t, foldReviewRoot(t, "mem-1", foldT0, &PR{Num: 877, Comment: 111}, label), raised)
+		if got := link(d); got != 111 {
+			t.Errorf("link = %d, want the stored 111", got)
+		}
+	})
+
+	t.Run("label_beats_asked", func(t *testing.T) {
+		d := mustFold(t, foldReviewRoot(t, "mem-1", foldT0, &PR{Num: 877}, label), raised, settled("mem-3", 2*time.Second, 333))
+		if got := link(d); got != 222 {
+			t.Errorf("link = %d, want the label's 222 over asked 333", got)
+		}
+	})
+
+	t.Run("label_on_other_pr_ignored", func(t *testing.T) {
+		d := mustFold(t, foldReviewRoot(t, "mem-1", foldT0, &PR{Num: 877}, label), raised,
+			foldEvent(t, "mem-1", "mem-3", foldAt(2*time.Second), LocatedEvent{Actor: "supervisor", Via: "agent", PR: &PR{Num: 878}}),
+			settled("mem-4", 3*time.Second, 333))
+		if d.PR == nil || d.PR.Num != 878 || d.PR.Comment != 333 {
+			t.Errorf("PR = %+v, want 878 linked by asked 333: the label names pr 877", d.PR)
+		}
+	})
+
+	t.Run("non_numeric_label_no_link", func(t *testing.T) {
+		d := mustFold(t, foldReviewRoot(t, "mem-1", foldT0, &PR{Num: 877}, ReviewSourceKey(877, "PRRT_kwDOabc123")), raised)
+		if got := link(d); got != 0 {
+			t.Errorf("link = %d, want 0 for a GraphQL node-id label", got)
+		}
+	})
+
+	setAside := func(id string, at time.Duration) issuestore.Issue {
+		return foldEvent(t, "mem-1", id, foldAt(at), supervisorSetAside("not the answer", pr877Comment(5034343819)))
+	}
+
+	t.Run("standing_settlement_links", func(t *testing.T) {
+		d := mustFold(t, foldReviewRoot(t, "mem-1", foldT0, &PR{Num: 877}), raised, settled("mem-3", 2*time.Second, 333))
+		if got := link(d); got != 333 {
+			t.Errorf("link = %d, want the standing settlement's asked 333", got)
+		}
+	})
+
+	t.Run("superseded_second_settlement_does_not_relink", func(t *testing.T) {
+		d := mustFold(t, foldReviewRoot(t, "mem-1", foldT0, &PR{Num: 877}), raised, settled("mem-3", 2*time.Second, 333),
+			foldEvent(t, "mem-1", "mem-4", foldAt(3*time.Second), supervisorSettled(pr877Comment(5040805826), 444)))
+		if got := link(d); got != 333 {
+			t.Errorf("link = %d, want 333: mem-3 still stands, so mem-4's asked must not relink", got)
+		}
+	})
+
+	t.Run("set_aside_clears_derived_link", func(t *testing.T) {
+		d := mustFold(t, foldReviewRoot(t, "mem-1", foldT0, &PR{Num: 877}), raised, settled("mem-3", 2*time.Second, 333),
+			setAside("mem-4", 3*time.Second))
+		if d.Settlement != nil {
+			t.Errorf("Settlement = %+v, want it cleared", *d.Settlement)
+		}
+		if got := link(d); got != 0 {
+			t.Errorf("link = %d, want 0: the set-aside settlement no longer ties the decision to its thread", got)
+		}
+		if d.StoredPR == nil || d.StoredPR.Comment != 0 {
+			t.Errorf("StoredPR = %+v, want 877 with no stored link", d.StoredPR)
+		}
+	})
+
+	t.Run("reopen_clears_derived_link", func(t *testing.T) {
+		d := mustFold(t, foldReviewRoot(t, "mem-1", foldT0, &PR{Num: 877}), raised, settled("mem-3", 2*time.Second, 333),
+			foldEvent(t, "mem-1", "mem-4", foldAt(3*time.Second), ReopenedEvent{Actor: "operator", Via: "cli", Reason: "again"}))
+		if got := link(d); got != 0 {
+			t.Errorf("link = %d, want 0: the reopen voided the only settlement", got)
+		}
+	})
+
+	t.Run("resettled_in_another_thread_links_there", func(t *testing.T) {
+		d := mustFold(t, foldReviewRoot(t, "mem-1", foldT0, &PR{Num: 877}), raised,
+			foldEvent(t, "mem-1", "mem-3", foldAt(2*time.Second), supervisorSettled(pr877Comment(5034343819), 5034099958)),
+			setAside("mem-4", 3*time.Second),
+			foldEvent(t, "mem-1", "mem-5", foldAt(4*time.Second), supervisorSettled(pr877Comment(5040805826), 5040530807)))
+		if d.Settlement == nil || d.Settlement.EventID != "mem-5" {
+			t.Fatalf("Settlement = %+v, want mem-5 standing", d.Settlement)
+		}
+		if got := link(d); got != 5040530807 {
+			t.Errorf("link = %d, want 5040530807, the thread the standing settlement was read in", got)
+		}
+		if d.StoredPR == nil || d.StoredPR.Comment != 0 {
+			t.Errorf("StoredPR = %+v, want 877 with no stored link", d.StoredPR)
+		}
+	})
+
+	t.Run("resettled_after_reopen_links_there", func(t *testing.T) {
+		d := mustFold(t, foldReviewRoot(t, "mem-1", foldT0, &PR{Num: 877}), raised, settled("mem-3", 2*time.Second, 333),
+			foldEvent(t, "mem-1", "mem-4", foldAt(3*time.Second), ReopenedEvent{Actor: "operator", Via: "cli", Reason: "again"}),
+			foldEvent(t, "mem-1", "mem-5", foldAt(4*time.Second), supervisorSettled(pr877Comment(5040805826), 444)))
+		if got := link(d); got != 444 {
+			t.Errorf("link = %d, want 444 from the settlement made after the reopen", got)
+		}
+	})
+
+	t.Run("stored_link_survives_set_aside", func(t *testing.T) {
+		d := mustFold(t, foldReviewRoot(t, "mem-1", foldT0, &PR{Num: 877, Comment: 111}), raised, settled("mem-3", 2*time.Second, 111),
+			setAside("mem-4", 3*time.Second))
+		if got := link(d); got != 111 {
+			t.Errorf("link = %d, want the stored 111", got)
+		}
+		if d.StoredPR == nil || d.StoredPR.Comment != 111 {
+			t.Errorf("StoredPR = %+v, want the stored link 111", d.StoredPR)
+		}
+	})
+
+	t.Run("label_link_survives_set_aside", func(t *testing.T) {
+		d := mustFold(t, foldReviewRoot(t, "mem-1", foldT0, &PR{Num: 877}, label), raised, settled("mem-3", 2*time.Second, 222),
+			setAside("mem-4", 3*time.Second))
+		if got := link(d); got != 222 {
+			t.Errorf("link = %d, want the label's 222", got)
+		}
+	})
+
+	t.Run("asked_zero_no_link", func(t *testing.T) {
+		d := mustFold(t, foldReviewRoot(t, "mem-1", foldT0, &PR{Num: 877}), raised, settled("mem-3", 2*time.Second, 0))
+		if got := link(d); got != 0 {
+			t.Errorf("link = %d, want 0 for a named-comment settlement", got)
+		}
+	})
+}
+
+func TestFold_DerivedLinkLeavesStoredAndPayloadUntouched(t *testing.T) {
+	d := mustFold(t, foldReviewRoot(t, "mem-1", foldT0, &PR{Num: 877}, "src:review:877:222"),
+		foldEvent(t, "mem-1", "mem-2", foldAt(1*time.Second), LocatedEvent{Actor: "supervisor", Via: "agent", PR: &PR{Num: 877}}))
+	if d.PR == nil || d.PR.Comment != 222 {
+		t.Fatalf("PR = %+v, want the derived link 222", d.PR)
+	}
+	if d.StoredPR == nil || d.StoredPR.Comment != 0 {
+		t.Errorf("StoredPR = %+v, want 877 with no stored link", d.StoredPR)
+	}
+	located, ok := threadEntry(t, d, "mem-2").Payload.(LocatedEvent)
+	if !ok || located.PR == nil || located.PR.Comment != 0 {
+		t.Errorf("located payload = %+v, want its PR.Comment left 0", threadEntry(t, d, "mem-2").Payload)
+	}
+	if d.PR == d.StoredPR {
+		t.Errorf("PR and StoredPR are one pointer; the derived link must be written to a copy")
+	}
+
+	none := mustFold(t, foldReviewRoot(t, "mem-1", foldT0, nil, "src:review:877:222"))
+	if none.PR != nil || none.StoredPR != nil {
+		t.Errorf("PR/StoredPR = %+v/%+v, want nil: nothing is derived without a pull request", none.PR, none.StoredPR)
+	}
+}
+
+func TestFold_SettlementSentences(t *testing.T) {
+	d := mustFold(t, foldReviewRoot(t, "mem-1", foldT0, &PR{Num: 877}),
+		foldEvent(t, "mem-1", "mem-2", foldAt(1*time.Second), supervisorSettled(pr877Comment(5034343819), 5034099958)),
+		foldEvent(t, "mem-1", "mem-3", foldAt(2*time.Second), supervisorSettled(pr877Comment(5035401657), 5034099958)),
+		foldEvent(t, "mem-1", "mem-4", foldAt(3*time.Second), supervisorSetAside("a report of <b>work</b> done", pr877Comment(5035420061))))
+	for id, want := range map[string]string{
+		"mem-2": "Settled on the pull request.",
+		"mem-3": "Settlement superseded.",
+		"mem-4": "a report of <b>work</b> done",
+	} {
+		if got := threadEntry(t, d, id).Sentence(); got != want {
+			t.Errorf("Sentence of %s = %q, want %q", id, got, want)
+		}
+	}
 }

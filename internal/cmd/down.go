@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"time"
 
@@ -29,7 +28,9 @@ AUTHORITY: Factory-wide teardown is an operator action. Inside an af-managed
 agent session this command refuses and explains why — run it from a host shell.
 An agent may still stop itself or a specialist it dispatched; those stay allowed.
 An interactive manager may also stop an autonomous specialist it did not dispatch;
-factory-wide teardown stays operator-only.`,
+factory-wide teardown stays operator-only.
+
+A stop acts only on the sessions of the factory it is run in.`,
 	RunE: runDown,
 }
 
@@ -41,6 +42,13 @@ func init() {
 }
 
 func runDown(cmd *cobra.Command, args []string) error {
+	// A factory-wide shape needs no agents.json to be refused, so an agent outside any factory
+	// gets the refusal rather than the root resolver's error.
+	agentCaller := callerAuthority() == AuthorityAgent
+	if agentCaller && (downAll || len(args) == 0) {
+		return requireOperatorTeardown(downSurface())
+	}
+
 	wd, err := getWd()
 	if err != nil {
 		return err
@@ -64,14 +72,10 @@ func runDown(cmd *cobra.Command, args []string) error {
 	// effect (preResetScan, the roster loop, the watchdog/dispatcher kills) so a
 	// refusal is zero-op. requireOperatorTeardown returns nil for an operator, so
 	// that path falls through byte-for-byte.
-	if callerAuthority() == AuthorityAgent {
+	if agentCaller {
 		tiers, ok := downSelfScoped(args, agentsCfg.Agents)
 		if !ok {
-			surface := "af down"
-			if downReset {
-				surface = "af down --reset"
-			}
-			return requireOperatorTeardown(surface)
+			return requireOperatorTeardown(downSurface())
 		}
 		// Allow path (#548 P2 / C-5): the agent-context stop was granted. Record one forensic
 		// breadcrumb per granted target — the counterpart to the K4 refusal artifact — reusing the
@@ -81,6 +85,12 @@ func runDown(cmd *cobra.Command, args []string) error {
 			writeTeardownGrantedArtifact(tiers[name], name)
 		}
 	}
+
+	var stopped, skipped []string
+	var pids []int
+	defer func() {
+		appendTeardownRecord(teardownRecord{Root: root, Stopped: stopped, Skipped: skipped, Signaled: pids})
+	}()
 
 	// R1 (#515), the teardown half of the af-up preflight warning. Factory-wide only: stopping one
 	// agent is routine and a reminder there would be filtered long before the one time it mattered,
@@ -122,68 +132,55 @@ func runDown(cmd *cobra.Command, args []string) error {
 		}
 
 		mgr := session.NewManager(root, name, entry)
-		if err := mgr.Stop(); err != nil { //af:teardown:gated
-			if errors.Is(err, session.ErrNotRunning) {
-				fmt.Fprintf(cmd.OutOrStdout(), "%s: not running\n", session.SessionName(name))
-				if downReset {
-					resetAgent(ctx, cmd, root, name)
-				} else {
-					// Capture the worktree path BEFORE cleanupAgentWorktree may remove it, so the
-					// scoped-stop provenance datum (#548 P3) can be cleared at BOTH the main-root
-					// and worktree agent dirs — sling writes it to whichever dir the dispatch used.
-					_, wtPath := resolveWorktreeMeta(root, name)
-					cleanupAgentWorktree(cmd, root, name)
-					os.Remove(filepath.Join(config.AgentDir(root, name), ".runtime", "dispatched"))
-					os.Remove(filepath.Join(config.AgentDir(root, name), ".runtime", "dispatch_owner"))
-					if wtPath != "" {
-						os.Remove(filepath.Join(config.AgentDir(wtPath, name), ".runtime", "dispatch_owner"))
-					}
-				}
-				continue
-			}
+		err := mgr.Stop() //af:teardown:gated
+		var foreign *session.ForeignSessionError
+		switch {
+		case err == nil:
+			stopped = append(stopped, session.SessionName(name))
+			fmt.Fprintf(cmd.OutOrStdout(), "Stopped %s\n", session.SessionName(name))
+		case errors.Is(err, session.ErrNotRunning):
+			fmt.Fprintf(cmd.OutOrStdout(), "%s: not running\n", session.SessionName(name))
+		case errors.As(err, &foreign):
+			skipped = append(skipped, skippedSession(foreign))
+			fmt.Fprintf(cmd.OutOrStdout(), "%v; not stopped\n", foreign)
+		default:
 			fmt.Fprintf(os.Stderr, "%s: %v\n", name, err)
 			allOK = false
 			continue
 		}
-		fmt.Fprintf(cmd.OutOrStdout(), "Stopped %s\n", session.SessionName(name))
-		if downReset {
-			resetAgent(ctx, cmd, root, name)
-		} else {
-			// Capture the worktree path BEFORE cleanupAgentWorktree may remove it (see the
-			// not-running branch above) so dispatch_owner is cleared at BOTH roots (#548 P3).
-			_, wtPath := resolveWorktreeMeta(root, name)
-			cleanupAgentWorktree(cmd, root, name)
-			os.Remove(filepath.Join(config.AgentDir(root, name), ".runtime", "dispatched"))
-			os.Remove(filepath.Join(config.AgentDir(root, name), ".runtime", "dispatch_owner"))
-			if wtPath != "" {
-				os.Remove(filepath.Join(config.AgentDir(wtPath, name), ".runtime", "dispatch_owner"))
-			}
-		}
+		releaseAgent(ctx, cmd, root, name)
 	}
 
 	// Kill watchdog + dispatcher sessions when stopping all agents. Mirrors the
 	// startup symmetry: `start_dispatch: true` in startup.json has `af up` bring
 	// the dispatcher up, so a stop-all `af down` tears it back down (#303). The
-	// inline HasSession guard + KillSession (rather than the `af dispatch stop`
+	// inline ownership-checked probe + KillSession (rather than the `af dispatch stop`
 	// handler, which errors when the dispatcher is absent) keeps the no-dispatcher
 	// case silent.
 	if len(args) == 0 {
-		watchdogSession := session.WatchdogSessionName()
+		out := cmd.OutOrStdout()
 		tx := newCmdTmux()
-		if running, _ := tx.HasSession(watchdogSession); running {
-			_ = tx.KillSession(watchdogSession) //af:teardown:dispatch
-			fmt.Fprintf(cmd.OutOrStdout(), "Stopped %s\n", watchdogSession)
-		}
-
-		dispatchSession := session.DispatchSessionName()
-		if running, _ := tx.HasSession(dispatchSession); running {
-			_ = tx.KillSession(dispatchSession) //af:teardown:dispatch
-			fmt.Fprintf(cmd.OutOrStdout(), "Stopped %s\n", dispatchSession)
+		for _, name := range []string{session.WatchdogSessionName(), session.DispatchSessionName()} {
+			present, err := checkSessionOwner(cmd.ErrOrStderr(), tx, name, root)
+			if err != nil {
+				var foreign *session.ForeignSessionError
+				if errors.As(err, &foreign) {
+					skipped = append(skipped, skippedSession(foreign))
+				}
+				fmt.Fprintf(out, "%v; not stopped\n", err)
+				continue
+			}
+			if !present {
+				continue
+			}
+			_ = tx.KillSession(name) //af:teardown:dispatch
+			stopped = append(stopped, name)
+			fmt.Fprintf(out, "Stopped %s\n", name)
 		}
 	}
 
 	if downAll {
-		killOrphanedClaudeProcesses()
+		pids = killOrphanedClaudeProcesses(cmd.OutOrStdout(), root)
 	}
 
 	if downReset {
@@ -194,6 +191,32 @@ func runDown(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("some agents failed to stop")
 	}
 	return nil
+}
+
+func downSurface() string {
+	if downReset {
+		return "af down --reset"
+	}
+	return "af down"
+}
+
+// releaseAgent runs this factory's local cleanup for name once its session is no longer running
+// as ours: a reset, or the worktree and dispatch-provenance cleanup.
+func releaseAgent(ctx context.Context, cmd *cobra.Command, root, name string) {
+	if downReset {
+		resetAgent(ctx, cmd, root, name)
+		return
+	}
+	// Capture the worktree path BEFORE cleanupAgentWorktree may remove it, so the
+	// scoped-stop provenance datum (#548 P3) can be cleared at BOTH the main-root
+	// and worktree agent dirs — sling writes it to whichever dir the dispatch used.
+	_, wtPath := resolveWorktreeMeta(root, name)
+	cleanupAgentWorktree(cmd, root, name)
+	os.Remove(filepath.Join(config.AgentDir(root, name), ".runtime", "dispatched"))
+	os.Remove(filepath.Join(config.AgentDir(root, name), ".runtime", "dispatch_owner"))
+	if wtPath != "" {
+		os.Remove(filepath.Join(config.AgentDir(wtPath, name), ".runtime", "dispatch_owner"))
+	}
 }
 
 // downSelfScoped reports whether an agent-context `af down` stays inside the tiered scoped-stop
@@ -324,32 +347,4 @@ func closeAgentBeads(ctx context.Context, store issuestore.Store, agentName, rea
 		closed++
 	}
 	return closed
-}
-
-// runPkill is the K10 (#541 Phase 4) ADR-009 package-var seam over the orphan-sweep
-// pgrep/pkill execs, mirroring runAgentGenScript. It exists so the default suite can override
-// it and assert zero real host-process execs (AC-7 recording point): unlike production tmux
-// (unconstructable under the ADR-018 build guard), a raw exec.Command("pkill", ...) WOULD shell
-// out against the operator's real Claude processes in a default-suite test, so the seam is the
-// guard. It returns nil when pgrep finds no orphans.
-var runPkill = func(pattern string) error {
-	if err := exec.Command("pgrep", "-f", pattern).Run(); err != nil { //af:teardown:dispatch
-		return nil // no orphaned processes
-	}
-	return exec.Command("pkill", "-9", "-f", pattern).Run() //af:teardown:dispatch
-}
-
-func killOrphanedClaudeProcesses() {
-	// K10 backstop (#541): an agent context never sweeps host processes. K5 already refuses the
-	// `af down --all` that reaches this call; this redundant interlock makes that gate's omission
-	// non-fatal and is the recording point proving zero real pkill in the default suite.
-	if callerAuthority() == AuthorityAgent {
-		return
-	}
-	// All af-managed agents are launched with --dangerously-skip-permissions, so this pattern
-	// matches all agentfactory Claude processes regardless of type. Kept as a `pattern :=`
-	// binding so TestKillScopeDrift can assert it stays in lockstep with the session.go launch
-	// command (six_sigma_gaps.md Gap 8).
-	pattern := "claude.*--dangerously-skip-permissions"
-	_ = runPkill(pattern)
 }

@@ -184,7 +184,9 @@ func runAgentsList(cmd *cobra.Command, _ []string) error {
 			scope[name] = struct{}{}
 		}
 	}
-	readings := readAgentOccupancy(root, scope)
+	startup, startupErr := config.LoadStartupConfig(root)
+	readings := readAgentOccupancy(root, scope, startup, startupErr)
+	window := recoveryAttemptWindow(startup, startupErr)
 
 	items := make([]agentListItem, 0, len(names))
 	for _, name := range names {
@@ -204,7 +206,7 @@ func runAgentsList(cmd *cobra.Command, _ []string) error {
 			// and wrong claim here.
 			ContextPct:   -1,
 			ContextState: string(statusline.StateNone),
-			Recovery:     recoveryStatus(loadRecoveryState(root, name)),
+			Recovery:     recoveryStatus(loadRecoveryState(root, name), window, time.Now()),
 		}
 		if reading, ok := readings[name]; ok {
 			item.ContextState = string(reading.State())
@@ -245,12 +247,8 @@ type sessionFacts struct {
 // recovery.enabled and recovery.exclude are deliberately NOT consulted. They govern whether the
 // engine ACTS on an agent; this is a pure observation surface, and hiding an excluded agent's
 // occupancy would recreate the masking defect the phase exists to close.
-func readAgentOccupancy(root string, scope map[string]struct{}) map[string]statusline.ChannelReading {
-	if len(scope) == 0 {
-		return nil
-	}
-	cfg, err := config.LoadStartupConfig(root)
-	if err != nil {
+func readAgentOccupancy(root string, scope map[string]struct{}, cfg *config.StartupConfig, cfgErr error) map[string]statusline.ChannelReading {
+	if len(scope) == 0 || cfgErr != nil {
 		return nil
 	}
 	staleness := time.Duration(cfg.Recovery.StalenessSecs) * time.Second

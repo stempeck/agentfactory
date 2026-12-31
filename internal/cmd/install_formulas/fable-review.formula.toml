@@ -195,7 +195,7 @@ only externally visible action of the entire formula is the posted review itself
 ```bash
 git branch --show-current > todos/fable-review/original_branch.txt
 git status                  # Should be clean
-git stash list | grep "On $(git branch --show-current)"   # Must print nothing — the stash stack is SHARED across every worktree and is never globally empty
+git stash list | grep -F "On $(cat todos/fable-review/original_branch.txt):"   # Must print nothing — the stash stack is SHARED across every worktree and is never globally empty
 ```
 
 If dirty state from previous work: commit it if relevant, discard it if not (`git checkout -- <file>`).
@@ -311,6 +311,8 @@ them, INCLUDING any environment the target sets (a target that exports a temp di
 flags is the command; the bare runner without them can red unrelated tests, and the reviewer
 then debugs the environment instead of the PR). Also record, per test tier the CI runs,
 the CI job name that runs it, so a tier this host cannot run has a named substitute.
+Record each tier as its OWN command line: tiers joined with `&&` stop at the first red tier, and the
+later tiers then leave no result on either side without saying so.
 
 **4. Record whether the installed binary IS the head:** if the project under review is
 the tool this session runs on (e.g. `af --version` reports the PR's head sha with no
@@ -456,7 +458,8 @@ is auditable in the transcript, and the artifact opens with a declaration GATE 2
 From intake — the spec's named deliverables first, when one was resolved — plus a quick
 grep of where the relevant behavior lives, predict the files,
 layers, functions, tests, and data handling this change should touch. That first Write holds
-ONLY the ordering line and `## EXPECTED`; the `## DELTA` section is appended after the fetch.
+ONLY the ordering line and `## EXPECTED`, not even an empty `## DELTA` heading (the template below
+shows both; self-verify flags the heading itself); the `## DELTA` section is appended after the fetch.
 A delta row typed before the diff exists is a guess wearing a resolution, filled from the PR
 description; self-verify checks the first Write for it. Then open the diff and append the
 delta table.
@@ -715,6 +718,11 @@ Record in `todos/fable-review/outside.md`, every row with a verdict:
   long-lived environments the code will inherit, not only in the launches that set it on purpose:
   `env`, `tmux show-environment -g`, the shell rc files. A value parked in a global env reaches every
   new shell, so the signal fires in contexts the PR never launched.
+  The reverse holds for what the PR's own tests or harness REMOVE: list every variable their setup
+  unsets or leaves out of an allowlist, look each one up in those same long-lived environments, and
+  run the changed route once with the live value set (on a scratch copy of any binary or state it
+  could destroy). A harness that strips a variable the real caller always carries passes a route the
+  real caller fails.
 - **Stale-prose sweep**: for every touched file, read the UNCHANGED comments, doc strings and
   help text in that file and grep them for claims the diff falsifies (a comment that still says
   a boundary of "unknown" makes the verb decline, a paragraph that still says the arm-off path
@@ -724,6 +732,11 @@ Record in `todos/fable-review/outside.md`, every row with a verdict:
 - **History sweep**: `git log` / `git blame` the touched regions. A previous bugfix this
   diff undoes, a regression test it deleted, a recorded decision it contradicts — the
   reviewer with residence checks the history, not just the snapshot.
+  Every merge commit in the range gets `git -C <root> show --remerge-diff --stat <merge>` (list them
+  with `git -C <root> log --merges --format=%h <base-sha>..<head-sha>`): output beyond the header is
+  a change written inside the merge, carried by no ordinary commit and stated in no commit message.
+  Each such file is its own row: what it changes, whether DECIDED-SCOPE asks for it, and the base
+  suite's verdict on it. No merge commits, or empty output: write `Merge-authored changes: none`.
 - **Control sweep**: for every check the diff removes, relaxes or routes around (a guard, an
   auth, authority or origin test, a token or permission check, a refusal, a validation), find any
   record that NAMED it a control, and the repository's own rule on weakening controls (its ADRs,
@@ -806,8 +819,11 @@ Record in `todos/fable-review/outside.md`, every row with a verdict:
       '.[] | select(.number != <number>) | select(([.files[].path] - $p) != [.files[].path]) | "\\(.number) \\(.headRefOid)"'
   ```
   Per sibling: `git -C <root> fetch -q origin <sibling-sha>`, then `git -C <root> merge-tree
-  --write-tree --name-only <sibling-sha> <head-sha>`. A clean merge is UNAFFECTED. A conflict is
-  resolved both ways in archived copies of that merged tree (COPY PREP each): one-sided, taking
+  --write-tree --name-only <sibling-sha> <head-sha>`. A clean merge is UNAFFECTED. Run the same
+  merge-tree against `<base-sha>` and keep only the conflicted files the base merge does NOT list
+  (`comm -23` of the two sorted lists): a file that already conflicts with the base is the sibling's
+  own staleness, recorded as `CONFLICT (pre-existing vs base; none new)` with no lanes. A conflict
+  this PR introduces is resolved both ways in archived copies of that merged tree (COPY PREP each): one-sided, taking
   this PR's side of every conflicted hunk, and union, keeping both PRs' intent. Then run the
   package suite on each, and once more on each with the sibling's change reverted. When a
   conflicted file is a generator INPUT (a lock's `.in`, a formula whose rendered template merged
@@ -835,7 +851,7 @@ Record in `todos/fable-review/outside.md`, every row with a verdict:
   `"${EX[@]}"` — never a quoted string in a variable: that is word-split, the excludes vanish
   silently, and the sweep floods the context with design-doc hits.
 
-**Exit criteria:** outside.md complete; every row has a verdict; the `Foreign-format literals:`, `State readers:`, `Write scopes:`, `Controls touched:` and `Sibling PRs:` lines are present; findings ledgered. The gate greps the artifact for the literal tokens `TBD` and `TODO` regardless of context — never write either one into the file, not even to say none remain."""
+**Exit criteria:** outside.md complete; every row has a verdict; the `Merge-authored changes:` row (or its changed-file rows), the `Foreign-format literals:`, `State readers:`, `Write scopes:`, `Controls touched:` and `Sibling PRs:` lines are present; findings ledgered. The gate greps the artifact for the literal tokens `TBD` and `TODO` regardless of context — never write either one into the file, not even to say none remain."""
 
 [[steps]]
 id = "gate-5-sweep-complete"
@@ -863,7 +879,9 @@ The PR's tests can encode the same wrong assumption as the PR's code. Break the 
 once: pick one acceptance criterion; in `todos/fable-review/sideways.md` derive the
 expected observable result **by hand from the spec** (show the arithmetic or expected
 behavior); run the real system on a realistic input, through the trigger the criterion names (a
-criterion that says "without a status command" is not exercised by the status verb); record
+criterion that says "without a status command" is not exercised by the status verb; a destructive
+trigger, one that stops, kills or deletes, runs through the repository's own record-only or dry-run
+build or flag when it has one, never through a guess that it will refuse); record
 observed vs. derived. End
 with `Verdict: MATCH`, `Verdict: MISMATCH`, or `Verdict: INFEASIBLE — [why]` on its own
 line. On a MISMATCH, re-derive before you file: confirm your derivation implements the spec's
@@ -977,6 +995,11 @@ Switch sides: audit the reviewer. In `todos/fable-review/self_audit.md`:
   finding on it. Ground everything in file:line. Return NOTHING-FOUND if you
   genuinely find nothing.
   ```
+  Tell it, outside the fence, that a FINDING reproduces through the entry point a user runs (the
+  command, request, job or public API, from its documented start), or names the state that lets that path
+  reach the defect; a call into an internal function skips the guards in front of it. Before you
+  keep a returned FINDING, run it once through that entry point yourself: one that does not
+  reproduce there is recorded with that run as its refutation, never posted on the function call.
   Tell it, outside the fence, how to reach the PR head without leaving the boundary:
   read-only `git show <head-sha>:<path>` / `git grep <pattern> <head-sha> -- <path>` (sha
   BEFORE `--`) from the worktree root, `gh pr diff`/`gh pr view` for the diff, tests only in its own copy under
@@ -1125,7 +1148,8 @@ description = """
     | jq -r --argjson p "$(git -C <root> diff --name-only <base-sha> <head-sha> | jq -R . | jq -sc .)" \\
       '.[] | select(.number != <number>) | select(([.files[].path] - $p) != [.files[].path]) | "\\(.number) \\(.headRefOid)"'
   ```
-  A sibling opened after Phase 5 still conflicts on merge. Before posting, run `git -C <root>
+  A sibling opened after Phase 5, or one whose head sha differs from the `Sibling PRs:` row, still
+  conflicts on merge, and a merge Phase 5 recorded as clean can stop being clean. Before posting, run `git -C <root>
   merge-tree --write-tree --name-only <sibling-sha> <head-sha>` on it and carry a conflict into
   the review as Phase 5 would.
 - ONE review submission: each anchorable finding as an inline comment (`side: RIGHT`,
@@ -1227,7 +1251,7 @@ was a working operation — verify it left no residue.
 
 **1. Confirm no project code is modified:**
 ```bash
-git stash list | grep "On $(git branch --show-current)"   # Must print nothing — the stack is shared and never globally empty
+git stash list | grep -F "On $(cat todos/fable-review/original_branch.txt):"   # Must print nothing — the stack is shared and never globally empty; the recorded name, because a detached worktree prints no branch and an empty pattern matches every session
 git status --porcelain       # Must be empty: todos/fable-review/ is gitignored and never appears here
 git diff --stat              # No project source modifications
 ```
@@ -1340,7 +1364,7 @@ git reset -q -- todos/fable-review/ 2>/dev/null || true    # nothing of it may b
 **2. Verify clean state:**
 ```bash
 git status --porcelain      # must be empty (artifacts are ignored, nothing staged)
-git stash list | grep "On $(git branch --show-current)"   # must print nothing
+git stash list | grep -F "On $(cat todos/fable-review/original_branch.txt):"   # must print nothing
 ```
 
 **3. Do NOT push (zero-remote-footprint guard):**
@@ -1368,7 +1392,7 @@ Sideways: <MATCH | MISMATCH (Blocker filed) | INFEASIBLE>. Gap-Hunter: <Result>.
 Coverage gaps (Not Reviewed): <list>.
 Outcome: <POSTED <review-url> (N inline, N in body) | NOT POSTED (by dispatch) | PR CLOSED/MERGED>.
 Audit trail: todos/fable-review/ kept LOCAL and uncommitted in worktree <worktree-id> on branch <branch> (gitignored; the pre-commit guard refuses agent runtime artifacts); nothing pushed, no PR created.
-Next: author addresses the review; dispatch fable-increment against the PR for the threads left unresolved."
+Next: author addresses the review; dispatch an implementing agent against the PR for the threads left unresolved."
 ```
 
 If no bead exists (direct dispatch), the WORK_DONE mail from `af done` carries the
@@ -1397,9 +1421,10 @@ af done
 - Cleans up the checkpoint and runtime artifacts
 
 **Ephemeral Agent Model:**
-Once you signal completion, you're done. The review (if posted) lives on the PR; the
-operator triages the inline threads (reply/tweak/resolve), then dispatches
-fable-increment to address the comments left standing.
+Once you signal completion, you're done. The review (if posted) lives on the PR. The
+operator answers a question by replying in its thread. Resolving a thread without a reply
+dismisses the finding for the implementing agent and answers nothing. Then the operator dispatches
+an implementing agent to address the comments left standing.
 
 If you have context remaining, you may:
 - Pick up new work from `af prime`

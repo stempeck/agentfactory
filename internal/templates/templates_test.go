@@ -691,6 +691,8 @@ func TestRenderRole_SupervisorIsDecisionFacilitator(t *testing.T) {
 		"jq -c .cursor",
 		"af decision sweep",
 		"af decision deliver",
+		"af decision settle",
+		".prs.replies",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("supervisor text does not name %q", want)

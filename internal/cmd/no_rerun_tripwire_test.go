@@ -68,6 +68,9 @@ var rerunTripwireBashTargets = []string{
 	"_converge",
 	"converge_present_components",
 	"_converge_report",
+	"_write_gateway_relaunch_script",
+	"_write_telemetry_relaunch_script",
+	"_refresh_relaunch_scripts",
 }
 
 var rerunTripwireGoTargets = []string{

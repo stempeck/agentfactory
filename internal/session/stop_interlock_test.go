@@ -42,8 +42,18 @@ func TestStop_AgentContextInterlock(t *testing.T) {
 		if err == nil {
 			t.Fatal("Stop must refuse a non-self interactive-type target in agent context")
 		}
+		// The ownership refusal would also stop the kill, so only the interlock's own text proves
+		// the interlock fired.
+		if !strings.Contains(err.Error(), "refusing to stop interactive agent") {
+			t.Errorf("Stop() = %v, want the K9 interlock refusal", err)
+		}
 		if opsContainKillSession(fake.ops) {
 			t.Errorf("KillSession must NOT be invoked on a refused interactive target; ops=%v", fake.ops)
+		}
+		for _, op := range fake.ops {
+			if strings.HasPrefix(op, "SendKeysRaw") {
+				t.Errorf("a refused interactive target must not receive C-c; ops=%v", fake.ops)
+			}
 		}
 	})
 

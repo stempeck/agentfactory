@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -159,13 +160,14 @@ func withCloneRemedy(err error, name, afSrc string, fallback bool) error {
 
 // sanitizeSeed applies the foreign-project rewrites a config seeded from the
 // agentfactory source clone needs before it is safe to write into a new factory —
-// dispatcher triggers (repos, crons) blanked, the factory name set to this
-// factory's, non-portable agent pins dropped, a telemetry "on" with no
-// telemetry.json and an improvement "on" with no "on" .improvement-hook relaxed to
-// "default" — passes the other seedConfigNames members through byte-identical, and
-// refuses any other name. It also returns one record per rewrite that
-// changed something, so the operator can see what the seed altered; records name
-// keys, agents and profiles only, never profile values, which can hold tokens.
+// the clone's repos replaced by this checkout's own GitHub repository (or left
+// empty) and crons dropped, the factory name set to this factory's, non-portable
+// agent pins dropped, a telemetry "on" with no telemetry.json and an improvement
+// "on" with no "on" .improvement-hook relaxed to "default" — passes the other
+// seedConfigNames members through byte-identical, and refuses any other name. It
+// also returns one record per rewrite, plus a repos record on every dispatch seed,
+// so the operator can see what the seed altered; records name keys, agents and
+// profiles only, never profile values, which can hold tokens.
 func sanitizeSeed(name string, data []byte, factoryRoot string) ([]byte, []string, error) {
 	var records []string
 	switch name {
@@ -175,23 +177,31 @@ func sanitizeSeed(name string, data []byte, factoryRoot string) ([]byte, []strin
 			return nil, nil, err
 		}
 		cfg := decoded.(*config.DispatchConfig)
-		if len(cfg.Repos) > 0 {
-			records = append(records, fmt.Sprintf("repos cleared (was: %s)", strings.Join(cfg.Repos, ", ")))
-		}
-		if len(cfg.Crons) > 0 {
-			cronNames := make([]string, 0, len(cfg.Crons))
-			for _, cron := range cfg.Crons {
-				cronNames = append(cronNames, cron.Name)
-			}
-			records = append(records, fmt.Sprintf("crons dropped (%s)", strings.Join(cronNames, ", ")))
+		was := cfg.Repos
+		cronNames := make([]string, 0, len(cfg.Crons))
+		for _, cron := range cfg.Crons {
+			cronNames = append(cronNames, cron.Name)
 		}
 		cfg.Repos = []string{}
 		cfg.Crons = nil
-		out, err := marshalSanitized(cfg)
+		inert, err := marshalSanitized(cfg)
 		if err != nil {
 			return nil, nil, err
 		}
-		if err := checkSeedDispatchInert(name, out); err != nil {
+		if err := checkSeedDispatchInert(name, inert); err != nil {
+			return nil, nil, err
+		}
+		repos, emptyReason := seedDispatchRepos(factoryRoot)
+		records = append(records, seedReposRecord(repos, emptyReason, was))
+		if len(cronNames) > 0 {
+			records = append(records, fmt.Sprintf("crons dropped (%s)", strings.Join(cronNames, ", ")))
+		}
+		if len(repos) == 0 {
+			return inert, records, nil
+		}
+		cfg.Repos = repos
+		out, err := marshalSanitized(cfg)
+		if err != nil {
 			return nil, nil, err
 		}
 		return out, records, nil
@@ -334,10 +344,49 @@ func marshalSanitized(v any) ([]byte, error) {
 	return append(data, '\n'), nil
 }
 
-// checkSeedDispatchInert refuses a sanitized dispatch.json the dispatcher would act on. Blanking
-// the trigger sections the sanitizer knows is not enough on its own: a trigger section added to
-// DispatchConfig later would pass through untouched and poll the source repo's work queue from
-// the new factory, so the loader's own verdict is the gate, not the sanitizer's key list.
+// A part may hold letters, digits, '-', '_' and '.', but may not be "." or ".." or start with '-':
+// the value goes to `gh --repo` as written and is the dispatch-state key prefix.
+var repoSlugPart = regexp.MustCompile(`^[A-Za-z0-9_.][A-Za-z0-9_.-]*$`)
+
+// --git-dir pins git to this root's own .git: an invalid one (an empty directory) would otherwise make
+// git walk up and answer with an enclosing checkout's origin.
+var seedOriginRemote = func(dir string) string { return gitOut(dir, "--git-dir=.git", "remote", "get-url", "origin") }
+
+func seedDispatchRepos(factoryRoot string) (repos []string, emptyReason string) {
+	if _, err := os.Stat(filepath.Join(factoryRoot, ".git")); err != nil {
+		return []string{}, "the factory root is not the top of a git checkout"
+	}
+	origin := seedOriginRemote(factoryRoot)
+	if origin == "" {
+		return []string{}, "its origin remote could not be read (none is set, or git cannot run)"
+	}
+	// The reason never quotes the origin: a URL can carry a credential.
+	owner, name, _ := strings.Cut(githubRepoFromRemote(origin), "/")
+	if !validRepoSlugPart(owner) || !validRepoSlugPart(name) {
+		return []string{}, "its origin is not a plain GitHub URL (credentials in the URL are not read)"
+	}
+	return []string{owner + "/" + name}, ""
+}
+
+func validRepoSlugPart(s string) bool { return s != "." && s != ".." && repoSlugPart.MatchString(s) }
+
+func seedReposRecord(repos []string, emptyReason string, was []string) string {
+	from := ""
+	if len(was) > 0 {
+		from = " (was: " + strings.Join(was, ", ") + ")"
+	}
+	if len(repos) > 0 {
+		return "repos set to " + repos[0] + " from this checkout's origin" + from
+	}
+	return "repos left empty, " + emptyReason + from + " — set it with af config dispatch set"
+}
+
+// checkSeedDispatchInert refuses a sanitized dispatch.json the dispatcher would act on. Run on the
+// seed with its own repository removed, it refuses any section that would arm the dispatcher
+// without repos, the way crons can, which is why it runs before the checkout's repository is
+// attached. The loader's own verdict is the gate, not the sanitizer's key list, so a trigger
+// section of that shape added to DispatchConfig later fails the seed instead of polling a work
+// queue from the new factory.
 func checkSeedDispatchInert(name string, data []byte) error {
 	_, err := config.ParseDispatchConfig(data)
 	if errors.Is(err, config.ErrMissingField) {
@@ -482,10 +531,10 @@ func validateSeed(name string, data []byte, agents *config.AgentConfig, agentsAr
 			return reportSeedViolation(name, err, agentsAreFresh, warn)
 		}
 	case *config.DispatchConfig:
-		// The seed is written inert, so ParseDispatchConfig stops at "no repos" before these
-		// rules; without them a broken mapping would surface only when a repo is added. Not
-		// via reportSeedViolation, and never read as "not configured": most of these errors
-		// wrap ErrMissingField too.
+		// The seed may be written with repos empty, where ParseDispatchConfig stops before
+		// these rules, so without them a broken mapping would surface only once a repository
+		// is added. Not via reportSeedViolation, and never read as "not configured": most of
+		// these errors wrap ErrMissingField too.
 		if err := config.ValidateDispatchStructure(cfg); err != nil {
 			return fmt.Errorf("%s: %w", name, err)
 		}

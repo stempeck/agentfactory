@@ -295,7 +295,7 @@ func (t *Tmux) KillSession(name string) error { //af:teardown:decl
 	if t.guardOp("kill-session", name) {
 		return nil
 	}
-	_, err := t.run("kill-session", "-t", name)
+	_, err := t.effect("kill-session", "-t", "="+name)
 	return err
 }
 
@@ -438,7 +438,7 @@ func (t *Tmux) SendKeysRaw(session, keys string) error {
 	// Copy-mode consumes a non -X key as a mode command, so Stop's C-c would cancel the
 	// scroll-back instead of interrupting the process.
 	_ = t.exitCopyMode(session)
-	_, err := t.run("send-keys", "-t", session, keys)
+	_, err := t.effect("send-keys", "-t", session, keys)
 	return err
 }
 
@@ -605,11 +605,11 @@ func (t *Tmux) ClearHistory(pane string) error {
 }
 
 // RespawnPane kills the current process in a pane and starts a new command.
-func (t *Tmux) RespawnPane(pane, command string) error {
+func (t *Tmux) RespawnPane(pane, command string) error { //af:teardown:decl
 	if t.guardOp("respawn-pane", pane) {
 		return nil
 	}
-	_, err := t.run("respawn-pane", "-k", "-t", pane, command)
+	_, err := t.effect("respawn-pane", "-k", "-t", pane, command)
 	return err
 }
 

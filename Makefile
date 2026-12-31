@@ -1,4 +1,4 @@
-.PHONY: build build-webui install clean clean-venv test test-web conformance generate test-integration lock check-formulas sync-formulas install-hooks check-skills sync-skills check-formula-skills check-regen
+.PHONY: build build-webui install clean clean-venv test test-web conformance generate test-integration lock check-formulas sync-formulas install-hooks check-skills sync-skills check-formula-skills check-regen verify-teardown
 
 BINARY := af
 BUILD_DIR := .
@@ -109,7 +109,7 @@ $(VENV_MARKER): $(PY_REQS)
 
 test-integration: $(VENV_MARKER)
 	@mkdir -p $(AF_TEST_TMPDIR)
-	PATH="$(CURDIR)/$(VENV)/bin:$$PATH" TMPDIR=$(AF_TEST_TMPDIR) GOTMPDIR=$(AF_TEST_TMPDIR) CGO_ENABLED=0 go test -tags=integration -timeout=6m -skip '^TestRemoteonlyGuardLiveDenyProbe$$' ./...
+	PATH="$(CURDIR)/$(VENV)/bin:$$PATH" TMPDIR=$(AF_TEST_TMPDIR) GOTMPDIR=$(AF_TEST_TMPDIR) CGO_ENABLED=0 go test -tags=integration -timeout=7m -skip '^TestRemoteonlyGuardLiveDenyProbe$$' ./...
 	@# The remote-only live deny probe runs on its own with -v: its nested-session leg only logs covered or
 	@# uncovered, and the log of a passing test reaches the CI output only under -v.
 	PATH="$(CURDIR)/$(VENV)/bin:$$PATH" TMPDIR=$(AF_TEST_TMPDIR) GOTMPDIR=$(AF_TEST_TMPDIR) CGO_ENABLED=0 go test -tags=integration -timeout=6m -v -run '^TestRemoteonlyGuardLiveDenyProbe$$' ./internal/cmd
@@ -119,6 +119,18 @@ test-integration: $(VENV_MARKER)
 	@# (web/internal/server/bridge_integration_test.go) and t.Skips when docker is absent, so CI
 	@# (which runs `make test-integration` without a guaranteed docker host) stays green.
 	cd web && TMPDIR=$(AF_TEST_TMPDIR) GOTMPDIR=$(AF_TEST_TMPDIR) CGO_ENABLED=0 go test -tags=integration -timeout=5m ./...
+
+INSTALLED ?=
+VT_REV ?= $(shell git rev-parse HEAD 2>/dev/null)
+VT_BASE ?= $(if $(INSTALLED),,$(shell git merge-base HEAD origin/main 2>/dev/null))
+VT_SCRATCH ?=
+
+verify-teardown: $(VENV_MARKER)
+	@[ "$$(uname -s)" = Linux ] || { echo "verify-teardown: Linux only (it reads /proc)" >&2; exit 1; }
+	@mkdir -p $(AF_TEST_TMPDIR)
+	PATH="$(CURDIR)/$(VENV)/bin:$$PATH" TMPDIR=$(AF_TEST_TMPDIR) GOTMPDIR=$(AF_TEST_TMPDIR) CGO_ENABLED=0 \
+	  go test -tags verifyteardown -count=1 -timeout=20m -v -run '^TestVerifyTeardown$$' ./internal/verifyteardown \
+	  -args -vt.run -vt.rev='$(VT_REV)' -vt.base='$(VT_BASE)' -vt.installed='$(INSTALLED)' -vt.scratch='$(VT_SCRATCH)'
 
 # Recompiles both Python hash locks from their tracked .in inputs. The issue-store lock is compiled
 # first and is its own seed, so no pin moves unless an input forces it; the LiteLLM lock is then

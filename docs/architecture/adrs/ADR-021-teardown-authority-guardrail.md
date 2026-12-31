@@ -4,6 +4,7 @@
 **Date:** 2026-07-14
 **Updated:** 2026-07-18 (#548 — the scoped `af down <agent>` axis elevated from the
 #541 binary model into three tiers; factory-wide axis unchanged)
+**Amended:** 2026-12-27 (#908 — process-lineage caller signal, stops scoped to their own factory, limits restated; Proposed while OD-2a, OD-2b, OD-3, OD-8 and decision af-9fb9036c are open)
 
 ## Context
 
@@ -44,6 +45,7 @@ factory-wide shape.
 fail-closed authority guardrail — accepted deliberately as a guardrail, not a
 boundary — and authorize the scoped `af down <agent>` axis by a three-tier
 caller/target model.**
+*(Superseded in part by the Amendment (2026-12-27) below: the classifier gains a third signal and every stop is scoped to its own factory; the claim this ADR makes is the one that replaces the former guardrail paragraph after the authorization matrix.)*
 
 1. **Classify the caller (K3).** `callerAuthority` (`internal/cmd/authority.go:75`)
    returns `AuthorityAgent` if either signal fires: `AF_ROLE` is set, or the
@@ -155,14 +157,12 @@ shapes are refused for every non-operator caller and are not in this table.
 | Dispatcher agent | allow | **allow (dispatcher tier)** | refuse | refuse |
 | Non-dispatching sibling agent | allow | refuse | refuse | refuse |
 
-**This is a guardrail against accidental invocation, never a security boundary.**
-The phrase is normative and appears unqualified here and in
-`USING_AGENTFACTORY.md`. No doc may call the guardrail a "boundary" or say it
-"prevents" teardown. It applies to the new tiers exactly as to the factory-wide
-axis: every tier signal (`AF_ROLE`, cwd-derived identity, the agents.json roster,
-the provenance datum) is forgeable by a determined same-uid process, so the tiers
-raise the guardrail against *accidental* scoped stops, they do not bound a
-malicious one.
+**af refuses a factory-wide stop from any process that descends from an agent's session, whatever its environment, and a stop acts only on the factory it is run in. This is not a security boundary: a process of the same user can still signal others directly, detach itself from its session, or run an older af.**
+The scoped tiers above are unchanged by this: every tier signal (`AF_ROLE`, cwd-derived
+identity, the agents.json roster, the provenance datum) is still forgeable by a same-uid
+process, so a tier guards against an *accidental* scoped stop inside the caller's own
+factory; the session-ownership check of the Amendment (2026-12-27) keeps any stop, granted
+or forged, from reaching another factory. *(Introduced by the Amendment (2026-12-27) below.)*
 
 ## Consequences
 
@@ -178,7 +178,8 @@ malicious one.
 - **Owned residuals, accepted explicitly (none silently):** R1 `env -u AF_ROLE`
   outside any af pane; R2 raw `pkill`/`kill`/`tmux kill-server` at the same uid;
   R3 a loopback call to the web console's down endpoints; R4 a hermetic harness
-  that scrubs env and runs outside a pane. **R5 (mail-driven confused deputy) —
+  that scrubs env and runs outside a pane. *(Superseded in part by the Amendment (2026-12-27) below: R1 and R4 are closed for environment removal by any process that descends from an agent's session; R2 and R3 stand as rows of its limits table.)*
+  **R5 (mail-driven confused deputy) —
   reopened-narrow-accepted (C-5).** The manager-scoped tier means a manager acting on
   a forged or mistaken mailed request can scope-stop a worker it was told to stop.
   Corrected blast radius: scoped multi-target enumeration can reach the whole
@@ -197,7 +198,7 @@ malicious one.
     `agents.json` edit, and `sling --caller` (which mints `dispatch_owner` directly,
     `internal/cmd/sling.go:240,249`) are all forgeable at the same uid, so any tier
     signal can be spoofed. Uncloseable under ADR-019/ADR-021; this is the accepted
-    ceiling, not a defect.
+    ceiling, not a defect. *(Superseded in part by the Amendment (2026-12-27) below: a spoofed tier still acts only inside the caller's own factory, and what remains is listed in its limits table, not an accepted ceiling.)*
   - **Stale `dispatch_owner` after abnormal session death (RS-D1).** If a dispatched
     session dies without running its stop/reset/relaunch cleanup, its `dispatch_owner`
     can briefly outlive it. The window is bounded by the mandatory relaunch-clear
@@ -233,9 +234,9 @@ malicious one.
 
   See `.designs/541/design-doc.md` (Same-User Capability Boundary Decision, R1–R6
   table) and `.designs/548/design-doc.md` (tier model, corrected R5 blast radius) —
-  the guardrail must not be documented as closing R1–R5.
+  the guardrail must not be documented as closing R1–R5. *(Superseded in part by the Amendment (2026-12-27) below: R1 and R4 are closed for environment removal; R2, R3 and R5 stay open.)*
 - Because the guardrail is in-process at the same uid, it can be circumvented by a
-  determined same-user process; that is the accepted ceiling, not a defect.
+  determined same-user process; that is the accepted ceiling, not a defect. *(Superseded in part by the Amendment (2026-12-27) below: what a same-user process can still do is the limits table there.)*
 
 ## Alternatives considered
 
@@ -248,6 +249,101 @@ malicious one.
 - **A capability/authority enum** (a third `Authority` value). Rejected: existing
   `== AuthorityAgent` consumers would fail *open* if a new value slipped past them;
   the tiers live in the decision function and this ADR, not in the `Authority` type.
+
+## Amendment (2026-12-27): A third caller signal, stops scoped to their own factory, and the limits restated
+
+**Status:** Proposed. The wording follows the defaults of OD-1 to OD-8 recorded below.
+OD-1 and OD-4 to OD-7 are answered with their defaults; OD-2a, OD-2b, OD-3, OD-8 and the
+backgrounded-command route (decision af-9fb9036c) are open, and an answer that differs from
+its default changes the text that answer names. The Decision above stands: this amendment
+adds a signal to the classifier, narrows what a stop reaches, and replaces the normative
+paragraph after the authorization matrix.
+
+On 2026-12-26 a script an agent ran removed both environment signals, the classifier
+answered operator, and the factory-wide stop reached every factory on the machine (#908;
+design `.designs/908/design-doc.md`, cited as text: the OSS repository does not carry
+`.designs/`).
+
+**What changed.**
+
+1. **A third caller signal.** `callerAuthority` (`internal/cmd/authority.go:75`) also answers `AuthorityAgent` when
+   any ancestor of the calling process was launched with `AF_ROLE` in its environment, read
+   from `/proc` (`internal/cmd/agent_lineage_linux.go:23`). Signals only add up to agent; none subtracts. An
+   ancestor whose environment cannot be read is skipped; without `/proc` the signal is absent
+   and the two environment signals still apply. No `Authority` value is added (see
+   Alternatives). This reverses `.designs/541/design-doc.md:292` ("optional /proc ancestry
+   OFF in v1"; cited as text: the OSS repository does not carry `.designs/`).
+2. **The lineage reader is a signal inside `callerAuthority`, not a new site that trusts a session name.**
+   The RS-3/RS-3b inventory is unchanged, and its "a third site needs another entry here"
+   does not apply. The ownership check below trusts a different datum, the factory root each
+   af session records in its tmux session environment, and is recorded here.
+3. **Session ownership.** Every kill or respawn addressed by session name (`Manager.Stop`,
+   the zombie kill in `Manager.Start`, the watchdog and dispatcher kills, the by-name
+   respawns, `af done`'s self-terminate; `internal/cmd/helpers.go:627`,
+   `internal/session/ownership.go:25`) first compares the session's recorded factory root with the
+   caller's: the same root proceeds; another factory's session is refused, left running and
+   named; no recorded root with an agent role is refused; no recorded root without one
+   proceeds with a printed note. It applies to every caller, the operator included, and
+   never consults the classifier.
+4. **A factory-scoped process sweep.** `af down --all` signals only Claude launch processes
+   whose launch environment records the caller's factory root (`internal/cmd/orphan_sweep.go:79`). `pkill` and
+   the `runPkill` seam (Decision 3 and Corpus links above) are gone; PIDs are signalled
+   through the `signalProcess` seam. Without `/proc` the sweep is skipped with a message and
+   never falls back to an unscoped kill. This supersedes "Keep (WHO-not-WHAT)" in
+   `.designs/541/design-doc.md:301` (cited as text: the OSS repository does not carry
+   `.designs/`).
+5. **A refusal exits 3** (`internal/cmd/root.go:32`), departing from
+   `.designs/541/design-doc.md:296` ("no consumer exists for a dedicated code"; cited as
+   text: the OSS repository does not carry `.designs/`): `agent-gen-all.sh` run from an
+   agent session reports the refused stop, keeps regenerating and skips the rebuild of af.
+6. **The console's launch guard** (`web/internal/rendezvous/agentsession.go:50`) reads the same lineage signal.
+   Its stop endpoints are unchanged (R3).
+7. Every stop appends one line to `.runtime/teardown.log`
+   naming the caller, what was stopped and what was left alone.
+
+**Residuals R1-R5.** R1 (`env -u AF_ROLE` outside any af pane) and R4 (a hermetic harness
+that scrubs env and runs outside a pane) are closed for environment removal by any process
+that descends from an agent's session; a detached command is not (limits table). R2 and R3
+are unchanged and are rows of the limits table. R5 (mail-driven confused deputy) stays open:
+the manager tier and its mitigations are untouched. Tier-spoof (Gap 4) stays a residual for
+scoped stops inside the caller's own factory; the ownership check keeps it there.
+
+**The normative sentence.** The paragraph after the authorization matrix that limited the
+claim to accidental invocation and banned the word "prevents" is replaced by Decisions row
+10 of the design:
+
+af refuses a factory-wide stop from any process that descends from an agent's session, whatever its environment, and a stop acts only on the factory it is run in. This is not a security boundary: a process of the same user can still signal others directly, detach itself from its session, or run an older af.
+
+**Limits.** What a same-user process can still do. Each row needs an OS boundary between
+agents and the operator, which one shared user with passwordless sudo rules out for an
+existing container (ADR-019), or a change to what an old binary can find.
+
+| Limit | What remains possible | Why it is not closed here | Decision |
+|---|---|---|---|
+| Detached command | An agent that detaches a command from its session (`setsid -f` or a double fork), removes its environment and runs the stop in the factory's own folder is taken for the operator. In any other folder the stop no longer reaches this factory. | Closing it needs separate OS users for agents (a new container only) or a signal with false positives for operators (working directory). | OD-1 |
+| Backgrounded command | An agent that runs a command in the background (a trailing `&` whose shell exits before the command does), removes its environment and runs the stop in the factory's own folder is taken for the operator. In any other folder the stop no longer reaches this factory. | Open: the operator has not decided whether this route is closed or stated as a limit. | af-9fb9036c (open) |
+| Older af binary | An af built before this change still stops same-named tmux sessions on any tmux server it can see. Launch line unchanged: the process sweep of an older af still matches every Claude session af launches. | Only a tmux server per factory hides sessions from an older binary. | OD-2a, OD-2b, OD-3 |
+| Raw signals and sudo | `kill`, `pkill`, `tmux kill-server` or `kill-session` run directly, with or without the agent user's passwordless `sudo` (`.designs/908/codebase-snapshot.md:21`, fact 11; cited as text: the OSS repository does not carry `.designs/`). This is R2. | af cannot stop one process of a user from signalling another. | — |
+| Commands the tmux server runs | A command started through the tmux server (`tmux run-shell`, a new window) is a child of the server, not of the agent, and carries no agent signal (snapshot M-6). | Same as a raw tmux command. | — |
+| Console stop endpoint | Any same-user process can call the web console's loopback stop endpoint, or its generate endpoint (`POST /api/factory/generate`), which runs `af install --agents` from the console's own process, outside any agent's process tree. This is R3 (ADR-006). | Removing it refuses an operator action; authenticating it needs a secret the agent user cannot read. | OD-5 |
+| Non-Linux hosts | Without `/proc` the lineage signal is absent (the two environment signals remain) and `af down --all` skips the process sweep with a message. | No reader is measured on another OS; native macOS factories are assumed not to exist. | OD-4 |
+| Record rewritten by a same-user process | A same-user process can rewrite a session's recorded factory (`tmux set-environment`) or a process's memory (`ptrace`), so the ownership check reads what it was told. | It takes a deliberate raw command, not removing variables or running af; this is the raw-primitive class tracked in this repository's issue #720. | none (design-doc.md Risk Registry) |
+| quickstart.sh shared-name stops | `quickstart.sh:734` (`tmux kill-session -t =litellm`) and `:781` (`tmux kill-session -t telemetry`) stop by a name every factory on the machine shares; those sessions record no factory root. | Outside the key results (neither is the manager, supervisor, watchdog, dispatcher or an agent). Open for the operator: if `litellm` and `telemetry` are meant to be one per machine this row is by design; if one per factory it is a defect to file. | operator (open) |
+
+**Operator decisions.** The defaults this text follows; the operator's answers replace
+`pending` and move this amendment to Accepted.
+
+| OD | Question | Default taken | Operator answer |
+|---|---|---|---|
+| OD-1 | A detached (`setsid -f`, double fork), scrubbed command run in the real factory folder is a stated limit | Yes | default (af-984a37d7) |
+| OD-2a | Launch Claude with a command line no earlier af's sweep matches | Yes, if one interactive launch behaves the same | pending (af-26c13c81) |
+| OD-2b | Commission a separate design for a tmux server per factory | Not now | pending (af-8446131d) |
+| OD-3 | "Installed af" in KR-1 is the merged build, run after the operator installs it | Yes | pending (af-af9572dd) |
+| OD-4 | Factories run natively on macOS | Assumed no | default (af-84b85171) |
+| OD-5 | The console's loopback stop endpoint stays the limit R3 records | Yes | default (af-855620a0) |
+| OD-6 | `af install --agents` and `af plugin install` stay refused for agents; an agent regenerates a throwaway factory with `agent-gen-all.sh` | Yes | default (af-9fdba44f) |
+| OD-7 | `af dispatch stop` outside a factory folder fails with "not in an agentfactory workspace" | Yes | default (af-5dd6c4c6) |
+| OD-8 | Every stop appends one line to `.runtime/teardown.log` | Yes | pending (af-a4cc681a) |
 
 ## Corpus links
 
@@ -274,3 +370,12 @@ malicious one.
 - `internal/cmd/teardown_scanner_enforce_test.go` — K13 structural scanner
 - `.designs/541/design-doc.md` — Same-User Capability Boundary Decision; R1–R6 residuals
 - `.designs/548/design-doc.md` — scoped-stop tier model; corrected R5 blast radius
+- `internal/cmd/authority.go:75` — `callerAuthority`, third signal: an ancestor launched with `AF_ROLE` (Amendment 2026-12-27)
+- `internal/cmd/agent_lineage.go:12`, `internal/cmd/agent_lineage_linux.go:23`, `internal/cmd/agent_lineage_other.go:5` — the lineage reader seam, its `/proc` walk, and the `!linux` stub that reports no ancestor
+- `internal/cmd/helpers.go:627`, `internal/session/ownership.go:25` — session-ownership check (`checkSessionOwner`, `CheckOwner`); `Manager.Stop` and the zombie kill in `Manager.Start` call it at `internal/session/session.go:866,504`
+- `internal/cmd/orphan_sweep.go:79,34` — the factory-scoped sweep `killOrphanedClaudeProcesses` and the `signalProcess` seam; called from `runDown`
+- `internal/cmd/root.go:30,32` — `teardownRefusedExitCode` and `Execute`: a refusal exits 3
+- `agent-gen-all.sh:57-64,269` — the refused stop is reported and the rebuild of af is skipped
+- `web/internal/rendezvous/agentsession.go:50` — `InsideAgentSession`, the console launch guard, reads the lineage signal
+- `internal/cmd/teardown_record.go:28` — `writeTeardownRecord`, one `.runtime/teardown.log` line per stop
+- `quickstart.sh:734,781` — the shared-name `litellm` and `telemetry` stops (limits table)

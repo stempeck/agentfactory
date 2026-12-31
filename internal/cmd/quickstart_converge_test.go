@@ -659,7 +659,9 @@ func TestQuickstartOneConvergence(t *testing.T) {
 			"_pip_would_change", "_npm_install_pinned", "_apt_get", "_os_codename", "_pending_security",
 			"_ensure_nodesource_list", "_apt_converge", "_apt_security_upgrade", "converge_present_components",
 			"_gateway_stop", "_probe_openobserve", "_install_openobserve", "_telemetry_stop", "_factory_repo_dir",
-			"_converge_check", "_converge_report", "_webui_waiter", "_webui_job_active", "install_gh"} {
+			"_converge_check", "_converge_report", "_webui_waiter", "_webui_job_active", "install_gh",
+			"_write_gateway_relaunch_script", "_write_telemetry_relaunch_script", "_refresh_relaunch_scripts",
+			"_warn_superseded_aliases"} {
 			body := topLevelShellFunction(content, fn)
 			if body == "" {
 				t.Errorf("%s() is not defined at top level", fn)
@@ -2047,7 +2049,7 @@ func TestQuickstartTelemetryStopSigtermThenKill(t *testing.T) {
 			t.Error("_telemetry_stop: no kill-session may precede the SIGTERM")
 		}
 		if !strings.Contains(body, `list-panes -t telemetry -F '#{pane_pid}'`) {
-			t.Error("_telemetry_stop must find the pane with `tmux list-panes -t telemetry -F '#{pane_pid}'` (keeps has-session -t telemetry at 3)")
+			t.Error("_telemetry_stop must find the pane with `tmux list-panes -t telemetry -F '#{pane_pid}'` (it stops a session, so it never needs a has-session check)")
 		}
 		if !strings.Contains(body, "sleep 1") {
 			t.Error("_telemetry_stop must poll with `sleep 1` ticks")
@@ -2080,7 +2082,7 @@ func TestQuickstartTelemetryStopSigtermThenKill(t *testing.T) {
 			}
 		}
 		if len(launch) != 2 {
-			t.Errorf("want the relaunch heredoc and the setup_telemetry launch line (2 lines with ZO_HTTP_ADDR); got %d", len(launch))
+			t.Errorf("want the telemetry relaunch writer's launch line and the setup_telemetry launch line (2 lines with ZO_HTTP_ADDR); got %d", len(launch))
 		}
 		for _, l := range launch {
 			if !strings.Contains(l, `ZO_GRPC_ADDR="127.0.0.1"`) {

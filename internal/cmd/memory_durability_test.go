@@ -228,7 +228,7 @@ func TestMemoryDurability_NoteSurvivesEveryTeardownPath(t *testing.T) {
 			destroyed: assertWorktreeDestroyed,
 		},
 		{
-			// af down <agent> — the scoped stop, through cleanupAgentWorktree (down.go:229).
+			// af down <agent> — the scoped stop, through cleanupAgentWorktree (down.go:252).
 			name: "af down <agent>",
 			tearDown: func(t *testing.T, f durabilityFactory) {
 				setupHermeticSessions(t)
@@ -326,7 +326,7 @@ func TestMemoryDurability_NoteSurvivesEveryTeardownPath(t *testing.T) {
 				// Mandatory for any downAll row: an operator-tier runDown reaches
 				// killOrphanedClaudeProcesses, which would otherwise sweep matching
 				// processes across the whole host.
-				installPkillRecorder(t)
+				installSweepRecorder(t)
 				downAll = true
 				t.Cleanup(func() { downAll, downReset = false, false })
 				cmd, _, _ := capturedDownCmd()
@@ -371,7 +371,7 @@ func TestMemoryDurability_AttributionAndEvidenceSurviveTheTeardown(t *testing.T)
 		"--evidence", "commit:43e3724f")
 
 	setupHermeticSessions(t)
-	installPkillRecorder(t)
+	installSweepRecorder(t)
 	downAll = true
 	t.Cleanup(func() { downAll, downReset = false, false })
 	cmd, _, _ := capturedDownCmd()

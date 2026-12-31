@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -20,7 +21,12 @@ const (
 	decisionIntakePRLimit      = 1000
 	decisionIntakeCutError     = "cut by the 64 KB budget"
 	decisionIntakeUsage        = "af decision intake needs --json, --outline <branch> <path> or --section <branch> <path> <n>"
+	decisionIntakeUnlinkedMax  = 20
 )
+
+// A var, not a const: it is the only way a test can let a pull request go unreached before the
+// deadline without waiting the full minute.
+var decisionIntakeDiscussionDeadline = 60 * time.Second
 
 // decisionIntakeJSON has exactly the six source keys; a refusal or an error prints the write
 // verbs' envelope instead, which a consumer tells apart by its top-level state.
@@ -79,10 +85,39 @@ type decisionIntakePathJSON struct {
 }
 
 type decisionIntakePRsJSON struct {
-	State     string                 `json:"state"`
-	Error     string                 `json:"error,omitempty"`
-	Truncated bool                   `json:"truncated"`
-	Items     []decisionIntakePRJSON `json:"items"`
+	State     string                       `json:"state"`
+	Error     string                       `json:"error,omitempty"`
+	Truncated bool                         `json:"truncated"`
+	Items     []decisionIntakePRJSON       `json:"items"`
+	Replies   []decisionIntakePRReplyJSON  `json:"replies"`
+	Unlinked  []decisionIntakeUnlinkedJSON `json:"unlinked"`
+	Resolved  []decisionIntakeResolvedJSON `json:"resolved"`
+}
+
+type decisionIntakePRReplyJSON struct {
+	Decision       string `json:"decision"`
+	PR             int    `json:"pr"`
+	Comment        int64  `json:"comment"`
+	ID             int64  `json:"id"`
+	URL            string `json:"url"`
+	CreatedAt      string `json:"created_at"`
+	ByFactoryLogin bool   `json:"by_factory_login"`
+	Resolved       bool   `json:"resolved"`
+	After          string `json:"after,omitempty"`
+}
+
+type decisionIntakeUnlinkedJSON struct {
+	Decision string   `json:"decision"`
+	PR       int      `json:"pr"`
+	Comments []string `json:"comments"`
+	More     int      `json:"more"`
+	Reason   string   `json:"reason"`
+}
+
+type decisionIntakeResolvedJSON struct {
+	Decision string `json:"decision"`
+	PR       int    `json:"pr"`
+	Comment  int64  `json:"comment"`
 }
 
 type decisionIntakePRJSON struct {
@@ -291,36 +326,13 @@ func newDecisionIntakeRound(v *decisionVerb) (*decisionIntakeRound, error) {
 	read.tenancy = newDecisionTenancy(v.dstore, v.root)
 	r := &decisionIntakeRound{v: v, read: read, repo: decisionRepo(v.root)}
 
-	byLabel := func(label string) issuestore.Filter {
-		return issuestore.Filter{Assignee: decision.Assignee, Labels: []string{label}}
+	var err error
+	if r.roots, r.ledger, err = readDecisionLedger(v.ctx, v.dstore); err != nil {
+		return nil, err
 	}
-	roots, err := v.dstore.List(v.ctx, byLabel(decision.LabelDecision))
-	if err != nil {
-		return nil, fmt.Errorf("listing decision records: %w", err)
-	}
-	events, err := v.dstore.List(v.ctx, byLabel(decision.LabelEvent))
-	if err != nil {
-		return nil, fmt.Errorf("listing decision events: %w", err)
-	}
-	sweeps, err := v.dstore.List(v.ctx, byLabel(decision.LabelSweep))
+	sweeps, err := v.dstore.List(v.ctx, issuestore.Filter{Assignee: decision.Assignee, Labels: []string{decision.LabelSweep}})
 	if err != nil {
 		return nil, fmt.Errorf("listing decision sweep records: %w", err)
-	}
-
-	byParent := map[string][]issuestore.Issue{}
-	for _, ev := range events {
-		byParent[ev.Parent] = append(byParent[ev.Parent], ev)
-	}
-	for _, root := range roots {
-		if !isDecisionRoot(root) {
-			continue
-		}
-		d, err := decision.Fold(root, byParent[root.ID])
-		if err != nil {
-			return nil, err
-		}
-		r.roots = append(r.roots, root)
-		r.ledger = append(r.ledger, d)
 	}
 
 	if newest, ok := decisionNewestSweep(sweeps); ok {
@@ -344,10 +356,20 @@ func buildDecisionIntake(r *decisionIntakeRound) (decisionIntakeJSON, error) {
 		prs.State, prs.Error, prs.Items = decision.SourceStateError, decisionIntakeJoinError(prs.Error, r.prevErr), []decisionIntakePRJSON{}
 		prsCur = decisionIntakePRsCursor{}
 	}
+	disc := r.readDiscussions(prsCur.Open)
+	prs.Replies, prs.Unlinked, prs.Resolved = disc.replies, disc.unlinked, disc.resolved
+	if r.prevErr != "" {
+		prs.Replies, prs.Unlinked, prs.Resolved = []decisionIntakePRReplyJSON{}, []decisionIntakeUnlinkedJSON{}, []decisionIntakeResolvedJSON{}
+	}
+	// A discussion error keeps the listing complete, so located proposals and the branch mapping still run.
+	if disc.err != "" {
+		prs.State, prs.Error = decision.SourceStateError, decisionIntakeJoinError(prs.Error, disc.err)
+		prsCur.PRsThrough = r.prevPRsThrough()
+	}
 	prsCur.Located = r.locatedProposals(prsCur)
 	doc := decisionIntakeJSON{
 		Agents:   r.readAgents(),
-		Stale:    r.readStale(branches, prsCur.Open),
+		Stale:    r.readStale(branches, prsCur.Open, disc.deferred),
 		PRs:      prs,
 		Branches: branches.shell(),
 	}
@@ -412,6 +434,7 @@ func decisionIntakeCutPRs(p decisionIntakePRsJSON) decisionIntakePRsJSON {
 	p.Error = decisionIntakeJoinError(p.Error, decisionIntakeCutError)
 	p.State = decision.SourceStateError
 	p.Items = []decisionIntakePRJSON{}
+	p.Replies, p.Unlinked, p.Resolved = []decisionIntakePRReplyJSON{}, []decisionIntakeUnlinkedJSON{}, []decisionIntakeResolvedJSON{}
 	return p
 }
 

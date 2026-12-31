@@ -111,7 +111,7 @@ func telemetryRelaunchScriptPath(root string) string {
 // unreachable the same way — no existing test in this codebase exercises it; this
 // split is new territory, not a copied idiom). It invokes the script as an opaque
 // file — never reconstructing the tmux command inline — so the
-// credential-resolves-inside-the-pane-shell property (setup_telemetry's relaunch.sh launch line) survives
+// credential-resolves-inside-the-pane-shell property (the launch line _write_telemetry_relaunch_script writes) survives
 // unbroken (decisions.md D2, concern_blast.md §2.3).
 //
 // WaitDelay matters here and is not decorative. exec.CommandContext kills only the

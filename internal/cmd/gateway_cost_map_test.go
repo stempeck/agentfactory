@@ -15,7 +15,7 @@ func TestGatewayLoadsTheBundledCostMap(t *testing.T) {
 
 	t.Run("both gateway launches", func(t *testing.T) {
 		for _, mode := range []string{"api-key", "codex-subscription"} {
-			obs := gatewayLaunchUnderInheritedDBEnv(t, src, mode)
+			obs := gatewayLaunchUnderInheritedDBEnv(t, mode)
 			if got := obs.env["LITELLM_LOCAL_MODEL_COST_MAP"]; got != "True" {
 				t.Errorf("%s launch: LITELLM_LOCAL_MODEL_COST_MAP = %q, want \"True\": without it LiteLLM fetches the remote cost map through its embedded Rust TLS client", mode, got)
 			}

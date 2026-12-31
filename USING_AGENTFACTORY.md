@@ -73,7 +73,7 @@ AGENTS.md
 ### 4. Start the factory and attach to the manager
 
 ```bash
-af up                   # Start the agents in .agentfactory/startup.json (the manager and the supervisor) and the watchdog
+af up                   # Start the agents in .agentfactory/startup.json (the manager and the supervisor), the dispatcher and the watchdog
 af attach manager       # Attach to the manager
 ```
 
@@ -194,7 +194,7 @@ af dispatch status                   # Show dispatch state and agent availabilit
 af dispatch --dry-run                # Show what would be dispatched without acting
 ```
 
-Configuration lives in `.agentfactory/dispatch.json` (created by `af install --init`). Edit it to add repos, trigger label, and label-to-agent mappings before starting the dispatcher.
+Configuration lives in `.agentfactory/dispatch.json` (created by `af install --init`). `repos` is filled in at creation with the GitHub repository your project's `origin` remote names, so `af up` starts the dispatcher with nothing to edit in the factory. Its first cycle runs at once: open issues and pull requests that already carry the trigger label are dispatched straight away. Labels are not created for you: the trigger label, and for a workflow its own label and every phase label, must already exist on the repository. If the project has no `origin` on GitHub, `repos` is left empty, the install output says so, and `af up` skips the dispatcher until you set it with `af config dispatch set`. Edit the file to change the trigger label and the label-to-agent mappings.
 
 ```json
 {
@@ -226,7 +226,7 @@ Configuration lives in `.agentfactory/dispatch.json` (created by `af install --i
 
 | Field | Required | Default | Description |
 |-------|:--------:|---------|-------------|
-| `repos` | Yes | — | GitHub repos to poll (e.g. `["owner/repo"]`) |
+| `repos` | Yes | your project's GitHub repository, set at install | GitHub repos to poll (e.g. `["owner/repo"]`) |
 | `trigger_label` | Yes | — | Label used to query GitHub; only items with this label are fetched |
 | `notify_on_complete` | No | `"manager"` | Agent to notify (via `--caller`) when dispatched work finishes; a workflow also mails it `WORKFLOW_COMPLETE: <workflow label>` when its final phase completes |
 | `interval_seconds` | No | `300` | Polling interval (seconds) when running `af dispatch start` |
@@ -393,7 +393,7 @@ Then: `af install researcher && af up researcher`
 | `SessionStart` | Session opens | Three independent entries, in the order the settings declare them: `af prime --hook` (session header, worktree block, startup directive, current formula step, checkpoint, and the economics/advisory blocks; no identity, because the harness already loaded the agent's `CLAUDE.md`), `af mail check --inject` (mail not yet delivered to this session), and `af memory check --inject` (the agent's top notes from its learnings vault). Each entry is budgeted separately because the harness replaces any single hook string over roughly 10,000 characters with a short preview, and matching hooks run in parallel, so no entry may depend on another having run. |
 | `PreCompact` | Context compaction | `af compact-handoff` (interactive agents: `af compact-handoff --interactive`) — checkpoint and recycle the session. The fresh session gets its identity from `CLAUDE.md`, which the harness loads the way it does for any session, and the recycle prompt's `af prime` restores the current formula step. |
 | `UserPromptSubmit` | Each prompt | `af mail check --inject` — deliver mail not yet delivered to this session |
-| `PreToolUse` | Before a tool call | `af containment-check` (every `Bash`, `Write` and `Edit` call) tells the agent when a command reaches outside its worktree; while remote-only delivery is on (`af remoteonly on`), it also refuses a Bash command that would open a new pull request and tells the agent to push its branch instead. `af remoteonly guard` refuses an MCP tool that creates a pull request (`mcp__…__create_pull_request`) while remote-only delivery is on. `af dispatch-admit` (every `Task` or `Agent` launch) refuses a sub-agent launch that would oversubscribe the shared backend pool; while token economics is on, it also sets an `Agent` launch from a step `models.json` opts in to the Haiku-class model and never refuses one for that reason ([Sub-agent model routing](USING_TOKENOMICS.md#sub-agent-model-routing)). |
+| `PreToolUse` | Before a tool call | `af containment-check` (every `Bash`, `Write` and `Edit` call) tells the agent when a command reaches outside its worktree; while remote-only delivery is on (`af remoteonly on`), it also refuses a Bash command that would open a new pull request and tells the agent to push its branch instead. It also refuses an agent's `gh` review-thread reply whose body is written in the command without the `[agent: <role>]` signature line, and tells the agent to add it. `af remoteonly guard` refuses an MCP tool that creates a pull request (`mcp__…__create_pull_request`) while remote-only delivery is on. `af dispatch-admit` (every `Task` or `Agent` launch) refuses a sub-agent launch that would oversubscribe the shared backend pool; while token economics is on, it also sets an `Agent` launch from a step `models.json` opts in to the Haiku-class model and never refuses one for that reason ([Sub-agent model routing](USING_TOKENOMICS.md#sub-agent-model-routing)). |
 | `PermissionRequest`, `Elicitation` | An MCP permission prompt or elicitation (autonomous agents only) | `af plugin guard-event permission\|elicitation` — with an integration pin present, denies the prompt (an autonomous agent has nobody to answer it) and mails `INTEGRATION_GUARD_DENIED <integration>:` once; without a pin it passes the event through. See [USING_PLUGINS.md](USING_PLUGINS.md#integrations-af-integrationtoml). |
 | `Stop` | Each response | `quality-gate.sh` — haiku grades against 7 generic principles, mails verdict on failure. **Off by default** — `af quality on` (or `echo on > "$(af root)/.agentfactory/.quality-gate"`) to enable. |
 | `Stop` | Each response | `fidelity-gate.sh` — haiku grades against the *current formula step's* title + description and mails a `STEP_FIDELITY` verdict on failure. Fires only while a formula is active (`.runtime/hooked_formula`). **On by default** — `af fidelity off` to disable (an operator action, refused inside an af-managed agent session); `af fidelity off --agent <name>` records a per-agent override that `af fidelity status` lists. See [Fidelity gate not running](#fidelity-gate-not-running). |
@@ -661,8 +661,10 @@ yourself with `af agents list` — the confused-deputy risk is that a forged or
 mistaken mail directs a stop you would not otherwise make.
 
 An agent that attempts a factory-wide teardown sees a refusal message directing it to skip
-the step and tell its operator. This is a guardrail against accidental invocation, not a
-security boundary — a determined same-user process can still bypass it.
+the step and tell its operator. Commands run from your own shell are not affected. A stop
+acts only on the factory it is run in: a session of another factory on the same machine
+that has the same name is left running, and the stop says so. This is a guardrail against
+accidental invocation, not a security boundary.
 
 ### Dispatch path
 
@@ -826,18 +828,19 @@ af up
 
 ## Decisions
 
-When an agent needs you to choose, the question lands in one place: the supervisor's decision ledger.
+When an agent needs you to choose, the question goes to the supervisor's decision ledger.
 
 - Open the **Decisions page** in the web console to see every open question, with its options, and answer or ask for a rephrase there.
 - Or run `af attach supervisor` and ask "what needs me?". Answer in that chat; the supervisor quotes the question and the option you chose, records it, and delivers it to the agent or document that asked.
+- A question raised in a pull-request review thread can also be answered where it was asked: reply in the thread. The supervisor reads the reply on its next check, about every 15 minutes, and takes the question off your list; the Decisions page then shows it as settled on the pull request, with a link to the reply. If it is still listed after that, answer it on the Decisions page. An answer you give on the Decisions page or in the chat is posted on the pull request.
 - The supervisor never takes formula work. Do not sling a formula onto it; dispatch work to another agent.
-- Upgrading an existing factory: add `"supervisor"` to the `agents` list in `.agentfactory/startup.json`, set the supervisor's `description` in `.agentfactory/agents.json` to `Decision facilitator: keeps the operator's decision ledger and delivers the operator's answers; takes no formula work`, then run `af down --all` and `af up`. A running watchdog keeps its old code until it is restarted.
+- Upgrading an existing factory: add `"supervisor"` to the `agents` list in `.agentfactory/startup.json`, set the supervisor's `description` in `.agentfactory/agents.json` to `Decision facilitator: keeps the operator's decision ledger and delivers the operator's answers; takes no formula work`, then run `af down --all` and `af up`. A running watchdog keeps its old code until it is restarted. After upgrading `af`, restart the supervisor (`af down supervisor`, then `af up supervisor`) so that it follows its current instructions.
 
 ## Important: One Factory Per Repo
 
 Each repository is its own independent factory. Agents in `~/src/myproject/.agentfactory/agents/manager/` cannot mail agents in `~/src/mysecondproject/.agentfactory/agents/supervisor/` — they have separate mail stores. If you have 5 repos, you run `af install --init` in each one.
 
-You can run more than one factory for the same repository (`./quickdocker.sh <github-repo-path> --name <name>`). They share its issues, branches and pull requests, so list the repository in `repos` of only one factory's `.agentfactory/dispatch.json`.
+You can run more than one factory for the same repository (`./quickdocker.sh <github-repo-path> --name <name>`). They share its issues, branches and pull requests, and each one's install lists the repository in `repos`, so each one's `af up` starts a dispatcher. Let only one of them dispatch: in every other factory, once `af install --agents` has run there and before you run `af up`, turn the dispatcher off from the factory root with `jq '.start_dispatch = false' .agentfactory/startup.json | af config startup set`, or both will dispatch the same issue. The command sends the whole file back because `af config startup set` replaces all of `startup.json`. If that factory's dispatcher is already running, stop it with `af dispatch stop`, and do not run `af dispatch` by hand there.
 
 ## Feature Guides
 

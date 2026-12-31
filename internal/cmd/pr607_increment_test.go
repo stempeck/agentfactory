@@ -7,7 +7,6 @@ package cmd
 // softening never leaks onto the gateway path (#598 preservation).
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,6 +33,7 @@ func TestWatchdog_MailOnlyPostureDoesNotStarveCrashRespawn(t *testing.T) {
 	origTmux := newWatchdogTmux
 	newWatchdogTmux = func() watchdogTmux { return tx }
 	t.Cleanup(func() { newWatchdogTmux = origTmux })
+	installOwnedCmdSession(t, root, "test-worker")
 
 	failures := map[string]int{}
 	states := map[string]*watchdogAgentState{}
@@ -147,41 +147,38 @@ func TestConfigModelsCheck_DirectEndpoint_ClaudeAliasesDoNotHardFail(t *testing.
 	})
 }
 
-// TestCheckedInLitellm_HaikuAliasMatchesModelsJson pins T6/F1: every checked-in litellm.yaml haiku alias
-// must route to the lane models.json declares for the HAIKU class (gpt-5.6-luna), not the main lane.
+// TestCheckedInLitellm_HaikuAliasFollowsModelsJsonHaikuFamily pins T6/F1: every checked-in litellm.yaml
+// haiku alias must route to the small family models.json declares for the HAIKU class, never the main
+// lane. Within that family it routes to the newest lane the file serves: ADR-030's 2026-12-29 amendment
+// moves aliases to a family's newer model while the profiles stay where the operator put them.
 // wantLane is derived from models.json and aliases are matched by the claude-haiku- prefix, so neither
 // a re-laned HAIKU class nor a new haiku version needs a test edit.
-func TestCheckedInLitellm_HaikuAliasMatchesModelsJson(t *testing.T) {
+func TestCheckedInLitellm_HaikuAliasFollowsModelsJsonHaikuFamily(t *testing.T) {
 	moduleRoot := findModuleRoot(t)
 
 	yamlBytes, err := os.ReadFile(filepath.Join(moduleRoot, ".agentfactory", "litellm.yaml"))
 	if err != nil {
 		t.Fatalf("read checked-in .agentfactory/litellm.yaml: %v", err)
 	}
-	regBytes, err := os.ReadFile(filepath.Join(moduleRoot, ".agentfactory", "models.json"))
-	if err != nil {
-		t.Fatalf("read checked-in .agentfactory/models.json: %v", err)
-	}
-	var reg config.ModelsConfig
-	if err := json.Unmarshal(regBytes, &reg); err != nil {
-		t.Fatalf("parse checked-in .agentfactory/models.json: %v", err)
-	}
+	reg := checkedInModelsRegistry(t)
 
 	wantLane := reg.Models["codex"]["ANTHROPIC_DEFAULT_HAIKU_MODEL"]
 	if wantLane == "" {
 		t.Fatal("models.json codex profile names no ANTHROPIC_DEFAULT_HAIKU_MODEL to match the alias against")
 	}
 
+	entries := parseLitellmSeedEntries(t, string(yamlBytes))
+	served := servedLanes(entries)
 	haikuAliases := 0
-	for _, e := range parseLitellmSeedEntries(t, string(yamlBytes)) {
+	for _, e := range entries {
 		if !strings.HasPrefix(e.name, "claude-haiku-") {
 			continue
 		}
 		haikuAliases++
-		lane := e.backend[strings.LastIndex(e.backend, "/")+1:] // "openai/gpt-5.6-luna" -> "gpt-5.6-luna"
-		if lane != wantLane {
-			t.Errorf("%s aliases to lane %q; models.json routes the HAIKU class to %q — "+
-				"the checked-in alias must match the source of truth (T6/F1)", e.name, lane, wantLane)
+		lane := laneOfBackend(e.backend)
+		if !aliasFollowsProfileLane(lane, wantLane, served) {
+			t.Errorf("%s aliases to lane %q; models.json routes the HAIKU class to %q, so the alias must route to "+
+				"the newest lane of that family the file serves (T6/F1, ADR-030 2026-12-29)", e.name, lane, wantLane)
 		}
 	}
 	if haikuAliases == 0 {

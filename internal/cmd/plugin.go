@@ -897,7 +897,8 @@ func gatewayDeployed(root string) bool {
 }
 
 // runPluginInstall implements `af plugin install`. It relinks FIRST (it reinstalls the
-// af it runs as, like `af install --agents`), refuses a plugin named twice, validates the
+// af it runs as, like `af install --agents`), refuses an agent caller, refuses a plugin
+// named twice, validates the
 // whole batch, then runs preflightInstallAgents and refuses a subdirectory cwd — all
 // before its first write — and only then stages, records, runs the shared
 // installAgentsPipeline body with only --no-telemetry, and verifies (K9). A plugin
@@ -906,6 +907,12 @@ func gatewayDeployed(root string) bool {
 // write and the K15 report are `af install --agents` policy and never run here.
 func runPluginInstall(cmd *cobra.Command, args []string) error {
 	relinkSelfForReinstall(cmd)
+
+	// An agent is refused before anything else, as af install --agents and af down do, so an
+	// agent in another factory's folder is refused with a record rather than told the roots differ.
+	if err := requireOperatorTeardown("af plugin install"); err != nil {
+		return err
+	}
 
 	seen := map[string]bool{}
 	for _, name := range args {
@@ -947,8 +954,9 @@ func runPluginInstall(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	// Refusals run after validation (so validation errors keep their precedence) and
-	// before the first write, so a refused install leaves the store untouched (K5).
+	// The remaining refusals run after validation (so an operator's validation errors keep
+	// their precedence) and before the first write, so a refused install leaves the store
+	// untouched (K5).
 	_, _, afSrc, err := preflightInstallAgents(cmd, "af plugin install")
 	if err != nil {
 		return err

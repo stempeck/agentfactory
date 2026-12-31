@@ -14,7 +14,7 @@
 - `SessionID()` → `SessionName(agentName)` = `"af-" + agent` (`internal/session/session.go:64-66`, `internal/session/names.go:7-12`).
 - `WorkDir()` / `workDir()` — returns worktree agent dir if `SetWorktree` was called, otherwise factory agent dir (`internal/session/session.go:70-80`).
 - `Start()` — precondition-guarded lifecycle: worktree-set check → launch-contributions check (`ErrLaunchContributionsMissing`) → zombie detection → workspace stat → `tmux new-session` → `set-environment` of the identity vars (three, five with a worktree) → shell-ready poll → send startup command → wait-for-claude → bypass-permissions dismissal → optional nudge (`internal/session/session.go:466-580`).
-- `Stop()` — has-session check, Ctrl-C, sleep 100ms, kill-session, best-effort lock release (`internal/session/session.go:181-205`).
+- `Stop()` — has-session check, ownership check (`CheckOwner`: another factory's session is refused and left running), Ctrl-C, sleep 100ms, kill-session, best-effort lock release (`internal/session/session.go:855-907`, `internal/session/ownership.go:25`).
 - `IsRunning()` — single `HasSession` call (`internal/session/session.go:208-210`).
 - `BuildStartupCommand()` / `BuildNudge()` — test-only exports of unexported builders (`internal/session/session.go:213-215`, `:232-234`).
 
@@ -73,13 +73,13 @@ One exception: `internal/worktree/worktree.go:302` calls `tmux has-session -t me
 
 ## Zombie detection
 
-Location: `internal/session/session.go:90-100`, called at the top of `Start()` before any creation work.
+Location: `internal/session/session.go:498-514` (probe at `:917-921`), at the top of `Start()` before any creation work.
 
 Logic:
 1. `HasSession(sessionID)` — error ignored, treated as "not running".
 2. If running, `IsClaudeRunning(sessionID)` — matches `node`, `claude`, or `^\d+\.\d+\.\d+` (`internal/tmux/tmux.go:254-264`).
 3. If Claude is running → return `ErrAlreadyRunning`.
-4. If tmux alive but Claude dead → `KillSession`, fall through to recreate. Failure to kill returns a wrapped error.
+4. If tmux alive but Claude dead → ownership check (`CheckOwner`, `internal/session/ownership.go:25`): another factory's session is refused and left running, then `KillSession`, fall through to recreate. Failure to kill returns a wrapped error.
 
 Detection only runs on `Start()` — not continuously. Flagged this as a limitation ("Zombie detection only on Start"). `worktree.GC` (`internal/worktree/worktree.go:302-312`) provides the inverse: it removes worktree meta files for agents whose tmux session is gone.
 

@@ -1523,20 +1523,24 @@ func selfTerminate(cwd, factoryRoot string) {
 			fmt.Fprintf(os.Stderr, "warning: cannot detect agent for auto-terminate: %v (tmux session %q is not a factory session)\n", err, name)
 			return
 		}
-		terminateSession(name, cwd)
+		terminateSession(name, cwd, factoryRoot)
 		return
 	}
 
 	sessionID := session.SessionName(agentName)
-	terminateSession(sessionID, cwd)
+	terminateSession(sessionID, cwd, factoryRoot)
 }
 
-// terminateSession checks if a tmux session exists and kills it.
-func terminateSession(sessionID, cwd string) {
+// terminateSession kills the session when it exists and belongs to this factory.
+func terminateSession(sessionID, cwd, root string) {
 	t := newCmdTmux()
 
-	has, err := t.HasSession(sessionID)
-	if err != nil || !has {
+	present, err := checkSessionOwner(os.Stderr, t, sessionID, root)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: auto-terminate skipped: %v\n", err)
+		return
+	}
+	if !present {
 		return
 	}
 
@@ -1545,7 +1549,7 @@ func terminateSession(sessionID, cwd string) {
 
 	fmt.Printf("Auto-terminating dispatched session %s\n", sessionID)
 
-	if err := t.KillSession(sessionID); err != nil { //af:teardown:self
+	if err := t.KillSession(sessionID); err != nil { //af:teardown:owned
 		fmt.Fprintf(os.Stderr, "warning: auto-terminate failed: %v\n", err)
 	}
 }

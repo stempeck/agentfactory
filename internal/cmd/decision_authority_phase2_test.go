@@ -122,7 +122,7 @@ func (f *authzFixture) dapRefuseIntakeJSON(t *testing.T, want string) {
 }
 
 func TestDecisionAuthority_DeliverIntakeSweepRows(t *testing.T) {
-	// M1: these three verbs take the supervisor-session predicate with no client clause, so the
+	// M1: deliver, intake, sweep and settle take the supervisor-session predicate with no client clause, so the
 	// 0-client supervisor row must sit on the accepted side of the shared table.
 	for _, c := range authzCallers() {
 		if c.name != "sup-0" {
@@ -131,7 +131,7 @@ func TestDecisionAuthority_DeliverIntakeSweepRows(t *testing.T) {
 		if c.clients != 0 || c.probeErr {
 			t.Fatalf("authzCallers' sup-0 row = %+v, want 0 attached clients and no probe error", c)
 		}
-		for _, verb := range []string{"deliver", "intake", "sweep"} {
+		for _, verb := range []string{"deliver", "intake", "sweep", "settle"} {
 			if got := authzExpect(verb, c); got.refusal != "" || got.actor != "supervisor" || got.via != "chat" {
 				t.Fatalf("authzExpect(%s, sup-0) = %+v, want accepted as supervisor/chat", verb, got)
 			}

@@ -93,6 +93,11 @@ func TestE2E_Teardown_Tiers(t *testing.T) {
 			t.Fatalf("tmux new-session %s: %s\n%s", s, err, out)
 		}
 		t.Cleanup(func() { exec.Command("tmux", "kill-session", "-t", s).Run() })
+		// Production records the owning root on every session it creates; the ownership rule
+		// refuses an agent's stop of a session without one.
+		if out, err := exec.Command("tmux", "set-environment", "-t", "="+s, "AF_ROOT", workspace).CombinedOutput(); err != nil {
+			t.Fatalf("tmux set-environment %s AF_ROOT: %s\n%s", s, err, out)
+		}
 		return s
 	}
 	assertSessionGone := func(session, label string) {

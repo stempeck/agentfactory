@@ -16,7 +16,7 @@ import (
 // seed_starter_configs_pinning_test.go — fable-implement Phase 5 pinning tests for
 // Phase 4 (af-654 CFG-2/CFG-5/CFG-6/CFG-7): T1 (seed-from-source), T3
 // (no-overwrite / byte-identity on both channels), the
-// provenance-log test, and the dispatcher friendly-skip-over-seeded-config test.
+// provenance-log test, and the tests that the dispatcher starts on, or skips, a seeded config.
 //
 // All five call seedStarterConfigs(out, warn io.Writer, configDir, afSrc string, fallback
 // bool) error (investigation_report.md row 3), which does not exist until Phase 6
@@ -83,13 +83,13 @@ func TestSeedStarterConfigs_T1_SeedFromSource(t *testing.T) {
 		}
 	}
 
-	// dispatch.json: repos must be sanitized to [] even though the source marker set it.
+	// dispatch.json: without a checkout repos is empty even though the source marker set it.
 	var dispatch config.DispatchConfig
 	if err := json.Unmarshal(readSeeded(t, configDir, "dispatch.json"), &dispatch); err != nil {
 		t.Fatalf("seeded dispatch.json does not decode: %v", err)
 	}
 	if len(dispatch.Repos) != 0 {
-		t.Errorf("dispatch.json repos = %v, want empty (sanitizeSeed must clear repos even from a resolved-source seed)", dispatch.Repos)
+		t.Errorf("dispatch.json repos = %v, want empty (the clone's repos never reaches a factory root that is not a checkout)", dispatch.Repos)
 	}
 
 	// factory.json: name must be rewritten to the factory root's basename, not the
@@ -107,12 +107,35 @@ func TestSeedStarterConfigs_T1_SeedFromSource(t *testing.T) {
 	if !strings.Contains(out.String(), "source clone") {
 		t.Errorf("stdout provenance output %q does not mention the resolved source clone", out.String())
 	}
+
+	t.Run("checkout_repository", func(t *testing.T) {
+		root := t.TempDir()
+		configDir := config.ConfigDir(root)
+		if err := os.MkdirAll(configDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		seedTestCheckout(t, root, "https://github.com/acme/widget.git")
+		// t1SeedManifest's dispatch.json has no mappings, which would fail the resolved seed's load.
+		src := newAFSourceWithConfigs(t, seamManifest(map[string]string{
+			"dispatch.json": `{"repos":["marker-t1-source"],"trigger_label":"agentic","notify_on_complete":"manager","mappings":[{"labels":["bug"],"source":"issue","agent":"fable-implement"}],"interval_seconds":300,"retry_after_seconds":1800}`,
+		}))
+		if err := seedStarterConfigs(&bytes.Buffer{}, io.Discard, configDir, src, false); err != nil {
+			t.Fatalf("seedStarterConfigs (checkout): %v", err)
+		}
+		var dispatch config.DispatchConfig
+		if err := json.Unmarshal(readSeeded(t, configDir, "dispatch.json"), &dispatch); err != nil {
+			t.Fatalf("seeded dispatch.json does not decode: %v", err)
+		}
+		if len(dispatch.Repos) != 1 || dispatch.Repos[0] != "acme/widget" {
+			t.Errorf("dispatch.json repos = %v, want [acme/widget] from the checkout's origin, never marker-t1-source", dispatch.Repos)
+		}
+	})
 }
 
 // --- T3: no-overwrite / byte-identity, BOTH channels ----------------------------
 
 // t3PreExistingDispatch is deliberately different from what EITHER channel would
-// produce (a real seed's repos always sanitizes to []; this fixture's repos is
+// produce (a real seed's repos is the checkout's repository or []; this fixture's repos is
 // non-empty and its trigger_label/interval are operator-customized), so only a
 // genuine write-if-missing implementation — not a same-content coincidence — can pass
 // this test.
@@ -205,14 +228,37 @@ func TestSeedStarterConfigs_ProvenanceLogAppendsPerFilePerRun(t *testing.T) {
 	}
 }
 
-// --- Dispatcher friendly-skip over a seeded config ------------------------------
+// --- The dispatcher over a seeded config ----------------------------------------
 
-// TestSeedStarterConfigs_DispatcherFriendlySkipsSeededOutput proves the EXISTING
-// friendly-skip machinery (internal/config/dispatch.go, dispatch.go's startDispatch)
-// holds over the ACTUAL output of seedStarterConfigs — not a hand-rolled fixture that
-// merely resembles it (consumers.md row 49). sanitizeSeed always clears repos to [],
-// so a freshly seeded dispatch.json must always be politely skipped, never launched.
-func TestSeedStarterConfigs_DispatcherFriendlySkipsSeededOutput(t *testing.T) {
+// TestSeedStarterConfigs_SeededDispatchStartsDispatcher proves af up's dispatcher start
+// holds over the ACTUAL output of seedStarterConfigs, not a hand-rolled fixture: a
+// checkout whose origin names a GitHub repository seeds a dispatch.json that launches.
+func TestSeedStarterConfigs_SeededDispatchStartsDispatcher(t *testing.T) {
+	root := t.TempDir()
+	configDir := config.ConfigDir(root)
+	if err := os.MkdirAll(configDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	seedTestCheckout(t, root, "https://github.com/acme/widget.git")
+	src := newAFSourceWithConfigs(t, seamManifest(map[string]string{
+		"dispatch.json": seamDispatchWithMapping(`{"labels":["bug"],"source":"issue","agent":"fable-implement"}`, ""),
+	}))
+	if err := seedStarterConfigs(&bytes.Buffer{}, io.Discard, configDir, src, false); err != nil {
+		t.Fatalf("seedStarterConfigs: %v", err)
+	}
+
+	fake, _ := setupHermeticSessions(t)
+	if err := startDispatch(&cobra.Command{}, root, fake); err != nil {
+		t.Fatalf("startDispatch over a seeded dispatch.json: %v", err)
+	}
+	if !opRecorded(fake.ops, "NewSession "+dispatchSessionName) {
+		t.Errorf("a dispatch.json seeded from a GitHub checkout must launch the dispatcher; ops=%v", fake.ops)
+	}
+}
+
+// TestSeedStarterConfigs_CheckoutWithoutRepositoryFriendlySkips: when the factory root names no
+// repository the seed leaves repos empty, and af up skips the dispatcher saying which field is missing.
+func TestSeedStarterConfigs_CheckoutWithoutRepositoryFriendlySkips(t *testing.T) {
 	root := t.TempDir()
 	configDir := config.ConfigDir(root)
 	if err := os.MkdirAll(configDir, 0755); err != nil {
@@ -223,10 +269,17 @@ func TestSeedStarterConfigs_DispatcherFriendlySkipsSeededOutput(t *testing.T) {
 	}
 
 	fake, _ := setupHermeticSessions(t)
-	if err := startDispatch(&cobra.Command{}, root, fake); err != nil {
-		t.Fatalf("startDispatch over a freshly seeded dispatch.json must friendly-skip, got error: %v", err)
+	cmd := &cobra.Command{}
+	var out, errBuf bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&errBuf)
+	if err := startDispatch(cmd, root, fake); err != nil {
+		t.Fatalf("startDispatch over a seeded dispatch.json must friendly-skip, got error: %v", err)
 	}
 	if opRecorded(fake.ops, "NewSession "+dispatchSessionName) {
-		t.Errorf("a freshly seeded dispatch.json (repos always sanitized to []) must not launch a dispatcher session; ops=%v", fake.ops)
+		t.Errorf("a dispatch.json seeded without a checkout repository must not launch a dispatcher session; ops=%v", fake.ops)
+	}
+	if !strings.Contains(out.String()+errBuf.String(), "must have at least one repo") {
+		t.Errorf("the skip must name the missing repos; got %q", out.String()+errBuf.String())
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -188,9 +189,10 @@ var litellmAuthModeLanePrefixRe = regexp.MustCompile(`^\s+model:\s*([^\s#]+)`)
 // litellm.yaml's model_list lane prefix, only when neither handle exists; (5) default api-key.
 // The handles outrank the yaml because `af install --init` seeds litellm.yaml from the
 // agentfactory clone, and a file af wrote itself is weaker evidence than a credential the
-// operator imported. Migration never writes the record itself (quickstart's setup_litellm, K13,
-// is the only writer in the tree); it reports migrated=true so callers can log "mode inferred
-// (no record yet)".
+// operator imported. Migration never writes the record itself (quickstart.sh writes it: from
+// setup_litellm's mode ladder, and from an older gateway-relaunch.sh's baked line on every
+// bootstrap run that finds that mode's config file); it reports migrated=true so callers can log
+// "mode inferred (no record yet)".
 func gatewayAuthMode(root string) (mode string, migrated bool, err error) {
 	recPath := gatewayAuthModeRecordPath(root)
 	data, statErr := os.ReadFile(recPath)
@@ -609,6 +611,16 @@ type gatewayLaunchIdentityJSON struct {
 	PanePID        int    `json:"pane_pid,omitempty"`
 }
 
+// panePID reads launch.json's pane_pid, which a gateway launched before the record-writer fix
+// stores as a digit string; anything that is not a number reads as 0, so the record still shows.
+func panePID(raw json.RawMessage) int {
+	n, err := strconv.Atoi(strings.Trim(string(raw), `"`))
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
 // runGatewayAuthStatus is `af gateway auth status`. Offline audit only, ungated (read-only).
 func runGatewayAuthStatus(cmd *cobra.Command, _ []string) error {
 	wd, err := getWd()
@@ -675,17 +687,17 @@ func runGatewayAuthStatus(cmd *cobra.Command, _ []string) error {
 	var launchIdentity *gatewayLaunchIdentityJSON
 	if data, readErr := os.ReadFile(filepath.Join(root, ".runtime", "gateway", "launch.json")); readErr == nil {
 		var lj struct {
-			Mode           string `json:"mode"`
-			ConfigSHA256   string `json:"config_sha256"`
-			LitellmVersion string `json:"litellm_version"`
-			PanePID        int    `json:"pane_pid"`
+			Mode           string          `json:"mode"`
+			ConfigSHA256   string          `json:"config_sha256"`
+			LitellmVersion string          `json:"litellm_version"`
+			PanePID        json.RawMessage `json:"pane_pid"`
 		}
 		if json.Unmarshal(data, &lj) == nil {
 			launchIdentity = &gatewayLaunchIdentityJSON{
 				Mode:           lj.Mode,
 				ConfigSHA256:   lj.ConfigSHA256,
 				LitellmVersion: lj.LitellmVersion,
-				PanePID:        lj.PanePID,
+				PanePID:        panePID(lj.PanePID),
 			}
 		}
 	}

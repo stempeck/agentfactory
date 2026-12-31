@@ -2,7 +2,9 @@ package cmd
 
 import (
 	"bytes"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -16,7 +18,7 @@ import (
 
 // Phase 3 (#541) command-gate tests. The Phase 2 authority core is proven in
 // authority_test.go; these assert the K5/K11, K6, and K7 gates wired at the three
-// teardown-class command entries, plus the K16 in-band guidance echo. Every agent-context
+// teardown-class command entries, plus the redeploy script's stop-section outcomes. Every agent-context
 // row re-introduces the classifier signal with t.Setenv("AF_ROLE", …) (the internal/cmd
 // TestMain scrubs the ambient value) and keeps signal 2 quiet with t.Setenv("TMUX", "").
 
@@ -48,6 +50,7 @@ func setupDownGateFactory(t *testing.T) (string, *fakeTmux) {
   "sibling":{"type":"autonomous","description":"sib","formula":"factoryworker"}}}`)
 	t.Chdir(root)
 	fake, _ := setupHermeticSessions(t)
+	fake.ownerRoot = root
 	return root, fake
 }
 
@@ -70,12 +73,12 @@ func TestDown_AgentContext_RefusesBareAllReset_ZeroOps(t *testing.T) {
 	fake.present[session.WatchdogSessionName()] = true
 
 	// This is the only downAll=true test in the default suite. The K5 gate refuses above the
-	// orphan sweep (down.go), so the sweep is never reached — but install the runPkill recorder
+	// orphan sweep (down.go), so the sweep is never reached — but install the orphan-sweep signal recorder
 	// anyway so the zero-host-kill posture is STRUCTURAL, not merely a consequence of the K5/K10
-	// gates staying correct: the recorder guarantees a refused --all can never shell out to a real
+	// gates staying correct: the recorder guarantees a refused --all can never reach a real
 	// host-process sweep (outline File-2 "orphan-sweep seam zero-exec on refused --all"; IMPLREADME
 	// AC-7 forbids any default-suite test reaching a real host-process sweep).
-	pkillCalls := installPkillRecorder(t)
+	pkillCalls := installSweepRecorder(t)
 
 	cases := []struct {
 		name        string
@@ -102,8 +105,8 @@ func TestDown_AgentContext_RefusesBareAllReset_ZeroOps(t *testing.T) {
 			if opRecorded(fake.ops, "KillSession") {
 				t.Errorf("refused %s must record zero KillSession; ops=%v", tc.name, fake.ops)
 			}
-			if len(*pkillCalls) != 0 {
-				t.Errorf("refused %s must reach zero runPkill orphan-sweep calls; the gate forecloses the sweep, so no real host-process sweep may run; calls=%v", tc.name, *pkillCalls)
+			if pkillCalls.Lists != 0 || len(pkillCalls.Signals) != 0 {
+				t.Errorf("refused %s must reach zero orphan-sweep signal calls; the gate forecloses the sweep, so no real host-process sweep may run; calls=%v", tc.name, *pkillCalls)
 			}
 			if strings.Contains(errb.String(), "WARNING: --reset") {
 				t.Errorf("refused %s must print no preResetScan warning; stderr=%q", tc.name, errb.String())
@@ -263,6 +266,42 @@ func TestInstallAgents_AgentContext_RefusesBeforeSeam(t *testing.T) {
 	}
 }
 
+// TestInstallAgents_AgentInForeignFolder_RefusedBeforeRootResolution pins #908 Phase 2: an
+// agent whose AF_ROOT names another factory gets the teardown refusal, which leaves a record,
+// not the root-mismatch error the invoker-root resolution would return first.
+func TestInstallAgents_AgentInForeignFolder_RefusedBeforeRootResolution(t *testing.T) {
+	events := installSeamHygiene(t)
+	afSrc := newAFSourceDir(t, []string{"agent-gen-all.sh", "quickstart.sh"}, nil)
+	t.Setenv("AF_SOURCE_ROOT", afSrc)
+	t.Setenv("AF_ROLE", "minimalworker")
+	t.Setenv("TMUX", "")
+	t.Setenv("AF_ROOT", setupFactoryDir(t))
+
+	out, err := runInstallInDir(t, setupFactoryDir(t), "--agents")
+	assertTeardownRefused(t, err, "af install --agents")
+	if len(*events) != 0 {
+		t.Errorf("the refusal must come before the runAgentGenScript seam; events=%v out=%s", *events, out)
+	}
+}
+
+// TestPluginInstall_AgentInForeignFolder_RefusedBeforeRootResolution pins #908 Phase 2 D28 (b):
+// af plugin install refuses an agent before anything else, as af install --agents does, so an
+// agent whose AF_ROOT names another factory gets the recorded refusal, not the root mismatch.
+func TestPluginInstall_AgentInForeignFolder_RefusedBeforeRootResolution(t *testing.T) {
+	s := g1StubCountingPipeline(t)
+	t.Setenv("AF_ROLE", "minimalworker")
+	t.Setenv("TMUX", "")
+	t.Chdir(g1AcmeFactory(t))
+	t.Setenv("AF_ROOT", setupFactoryDir(t))
+
+	out, err := runPlugin(t, "install", nil, "acme")
+	assertTeardownRefused(t, err, "af plugin install")
+	if strings.Contains(out, "installing 1 plugin(s)") {
+		t.Errorf("the refusal must come before the set is narrated:\n%s", out)
+	}
+	s.assertNoneRan(t)
+}
+
 // TestInstallAgents_OperatorContext_RegenAllowed pins AC-7 (REGEN SAFETY): an operator (no
 // AF_ROLE, no af-identity $TMUX) still runs the teardown-bearing regeneration — agent-gen
 // then quickstart. A false positive here would break make check-regen / the regen CI job.
@@ -345,42 +384,85 @@ func locateRepoFile(t *testing.T, name string) string {
 	}
 }
 
-// --- K16: in-band script guidance (AC-6) ---
+// --- agent-gen-all.sh stop section: each `af down --all` outcome ---
 
-// TestAgentGenAll_K16GuidanceEcho pins AC-6: a guidance echo appears on a line ABOVE the
-// af down --all command, and that command's text stays byte-identical (K5 forecloses the
-// teardown; K16 only closes the 2>/dev/null delivery gap).
-func TestAgentGenAll_K16GuidanceEcho(t *testing.T) {
-	scriptPath := locateRepoFile(t, "agent-gen-all.sh")
-	data, err := os.ReadFile(scriptPath)
+// stopSectionBlock returns the script's stop section, from its header up to the next section.
+func stopSectionBlock(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile(locateRepoFile(t, "agent-gen-all.sh"))
 	if err != nil {
 		t.Fatalf("read agent-gen-all.sh: %v", err)
 	}
-	lines := strings.Split(string(data), "\n")
+	var block []string
+	in := false
+	for _, l := range strings.Split(string(data), "\n") {
+		switch {
+		case strings.HasPrefix(l, "# --- Stop running agents"):
+			in = true
+		case strings.HasPrefix(l, "# --- Sync formulas from source"):
+			if !in {
+				t.Fatal("sync section precedes the stop section in agent-gen-all.sh")
+			}
+			return strings.Join(block, "\n")
+		}
+		if in {
+			block = append(block, l)
+		}
+	}
+	t.Fatal("agent-gen-all.sh has no stop section followed by the sync section")
+	return ""
+}
 
-	teardown := "af down --all 2>/dev/null || true"
-	teardownIdx := -1
-	for i, l := range lines {
-		if l == teardown {
-			teardownIdx = i
-			break
-		}
+// The stub af bakes each row's exit code into its body and the environment is built from
+// scratch, so neither a real af on the host PATH nor an inherited AF_* or TMUX can take part.
+func TestAgentGenAll_StopSectionOutcomes(t *testing.T) {
+	block := stopSectionBlock(t)
+	if strings.Contains(block, "2>/dev/null") {
+		t.Errorf("the stop section still discards af down's stderr:\n%s", block)
 	}
-	if teardownIdx < 0 {
-		t.Fatalf("the byte-identical teardown command %q is missing from agent-gen-all.sh", teardown)
+	const notStopped = "agents not stopped: stopping the factory is an operator action and this is an agent session. Continuing; af will not be rebuilt."
+	rows := []struct {
+		name        string
+		rc          int
+		wantDoBuild string
+		wantLine    bool
+		wantStderr  string
+	}{
+		{"rc0_stopped", 0, "true", false, ""},
+		{"rc3_refused", 3, "false", true, ""},
+		{"rc1_failed", 1, "true", false, "warning: 'af down --all' exited 1; continuing\n"},
 	}
-	// A guidance echo must precede the teardown command.
-	sawEchoAbove := false
-	for i := 0; i < teardownIdx; i++ {
-		if strings.HasPrefix(strings.TrimSpace(lines[i]), "echo ") {
-			sawEchoAbove = true
-		}
-	}
-	if !sawEchoAbove {
-		t.Errorf("K16: no guidance echo found on a line above %q", teardown)
-	}
-	// The K16 echo must sit immediately above the teardown command (its dedicated line).
-	if teardownIdx == 0 || !strings.HasPrefix(strings.TrimSpace(lines[teardownIdx-1]), "echo ") {
-		t.Errorf("K16: the line directly above the teardown command must be the guidance echo; got %q", lines[teardownIdx-1])
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			bin := t.TempDir()
+			stub := fmt.Sprintf("#!/bin/sh\nexit %d\n", row.rc)
+			if err := os.WriteFile(filepath.Join(bin, "af"), []byte(stub), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			c := exec.Command("bash", "-c", "set -euo pipefail\nDO_BUILD=true\n"+block+"\necho DO_BUILD=$DO_BUILD")
+			c.Env = []string{"PATH=" + bin + ":/usr/bin:/bin"}
+			c.Dir = t.TempDir()
+			var stdout, stderr bytes.Buffer
+			c.Stdout, c.Stderr = &stdout, &stderr
+			if err := c.Run(); err != nil {
+				t.Fatalf("stop section exited non-zero for af rc %d: %v\nstdout=%q\nstderr=%q", row.rc, err, stdout.String(), stderr.String())
+			}
+			lines := strings.Split(strings.TrimRight(stdout.String(), "\n"), "\n")
+			if got := lines[len(lines)-1]; got != "DO_BUILD="+row.wantDoBuild {
+				t.Errorf("last stdout line = %q, want %q", got, "DO_BUILD="+row.wantDoBuild)
+			}
+			sawLine := false
+			for _, l := range lines {
+				if l == notStopped {
+					sawLine = true
+				}
+			}
+			if sawLine != row.wantLine {
+				t.Errorf("stdout has the not-stopped line = %v, want %v; stdout=%q", sawLine, row.wantLine, stdout.String())
+			}
+			if stderr.String() != row.wantStderr {
+				t.Errorf("stderr = %q, want %q", stderr.String(), row.wantStderr)
+			}
+		})
 	}
 }

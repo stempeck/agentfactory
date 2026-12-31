@@ -153,7 +153,7 @@ func TestReproduce_ManagerKillVector(t *testing.T) {
 		}
 		t.Cleanup(func() { exec.Command("tmux", "kill-session", "-t", "="+sessionName).Run() })
 
-		terminateSession(sessionName, cwd) // guard OFF → HasSession true → breadcrumb then KillSession
+		terminateSession(sessionName, cwd, cwd) // guard OFF → HasSession true → breadcrumb then KillSession
 
 		if _, err := os.Stat(filepath.Join(cwd, ".runtime", "last_termination")); err != nil {
 			t.Errorf("terminateSession did not write the last_termination breadcrumb: %v", err)
