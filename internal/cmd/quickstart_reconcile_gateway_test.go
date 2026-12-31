@@ -345,32 +345,42 @@ func hermeticGatewayBinDir(t *testing.T) string {
 // portableToolsDir is TestMain's process-lifetime directory for the tools the suite builds itself.
 var portableToolsDir string
 
-var portableFlock struct {
+type portableTool struct {
 	once sync.Once
 	path string
 	err  error
 }
 
+var portableTools sync.Map
+
+// buildPortableTool returns a build of internal/testsupport/<name>, made once per test binary.
+func buildPortableTool(t *testing.T, name string) string {
+	t.Helper()
+	root := findModuleRoot(t)
+	v, _ := portableTools.LoadOrStore(name, &portableTool{})
+	tool := v.(*portableTool)
+	tool.once.Do(func() {
+		tool.path = filepath.Join(portableToolsDir, name)
+		build := exec.Command("go", "build", "-o", tool.path, "./internal/testsupport/"+name)
+		build.Dir = root
+		if out, err := build.CombinedOutput(); err != nil {
+			tool.err = fmt.Errorf("%w\n%s", err, out)
+		}
+	})
+	if tool.err != nil {
+		t.Fatalf("building internal/testsupport/%s: %v", name, tool.err)
+	}
+	return tool.path
+}
+
 // flockTool returns the host's flock(1), or a build of internal/testsupport/flock on a host that
-// has none, as vanilla macOS has none. The build happens once per test binary.
+// has none, as vanilla macOS has none.
 func flockTool(t *testing.T) string {
 	t.Helper()
 	if real, err := exec.LookPath("flock"); err == nil {
 		return real
 	}
-	root := findModuleRoot(t)
-	portableFlock.once.Do(func() {
-		portableFlock.path = filepath.Join(portableToolsDir, "flock")
-		build := exec.Command("go", "build", "-o", portableFlock.path, "./internal/testsupport/flock")
-		build.Dir = root
-		if out, err := build.CombinedOutput(); err != nil {
-			portableFlock.err = fmt.Errorf("%w\n%s", err, out)
-		}
-	})
-	if portableFlock.err != nil {
-		t.Fatalf("building internal/testsupport/flock for a host without flock(1): %v", portableFlock.err)
-	}
-	return portableFlock.path
+	return buildPortableTool(t, "flock")
 }
 
 // writeIdentityStubs writes stub `litellm`, `openobserve`, `webui` and `tmux` binaries into bin,

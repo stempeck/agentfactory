@@ -62,6 +62,7 @@ func gate6StandInCases(t *testing.T, dir string) []gate6Case {
 
 // A writer that ends in `exit` hides the SIGPIPE that kills it, and a short one finishes before an
 // early-closing reader can kill it, so only an exec'd writer past the pipe buffer dies as a runner does.
+// The writer is gocat, not cat, because the system cat need not die of SIGPIPE.
 func gate6BigGreenRun(t *testing.T, dir string) string {
 	t.Helper()
 	p := filepath.Join(dir, "go-v-green.out")
@@ -69,7 +70,7 @@ func gate6BigGreenRun(t *testing.T, dir string) string {
 	if err := os.WriteFile(p, []byte(big), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	return "exec cat " + p
+	return "exec " + buildPortableTool(t, "gocat") + " " + p
 }
 
 const cargoMultiBinary = "running 1 test\ntest tests::target ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n" +
