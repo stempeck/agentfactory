@@ -1,0 +1,141 @@
+# Cycle af-d58272f2 — Execution Log
+
+## Assignment (bead af-d58272f2, urgent)
+
+Bead text, verbatim: "https://github.com/stempeck/agentfactory/pull/165"
+
+Reading applied to this cycle: a full marketing cycle whose subject is the work merged in PR #165
+(resolves #164). PR #165 merged 2026-12-31T21:24:20Z as `50565df2`. No `flagship_hint` was passed, so
+the story is ranked, proposed and held for approval at GATE 2.
+
+## Step 1 — Load context and verify assignment
+
+- Authenticated identity: `gh api user -q .login` → `stempeck`. This matches the runbook `## Operator`
+  section (GitHub `stempeck`). No mismatch.
+- Repository: `gh repo view` → `stempeck/agentfactory`.
+- Runbook: `.marketing/approach.md` is present and was read in full. It has `Runbook-Decision: APPROVED`
+  and `Privacy-Decision: COMMITTED`.
+- Ledger: `.marketing/announced-ledger.md` is present. The last row is the v0.8.0 release (2026-12-27,
+  tag → `772c2862`). Cycle af-2c7791e3's state PR #163 has since merged (`563fde1c`).
+
+## Steps 2–5
+
+- Step 2: runbook present and approved (`grep '^Runbook-Decision: APPROVED$'` and the
+  `Privacy-Decision: COMMITTED` grep both pass; `git check-ignore --no-index` is clean).
+- Step 3: on worktree branch `af/marketing-cycle-ec6488`; `HEAD == origin/main == 50565df2`, so the
+  rebase is a no-op. The one unstaged change is the factory's rewrite of the agent `CLAUDE.md`
+  working-directory line; it is never committed.
+- Step 4: no `.designs/af-d58272f2/design-doc.md`; the runbook is the contract.
+- Step 5: `make test` on `50565df2` → exit 0, 24 packages ok, none failed. Main CI `test` on `50565df2`
+  is green.
+
+## GATE-1
+
+1. **Is every STALE claim backed by quoted evidence from the Claim Verification Map commands?** Yes.
+   - README:343 "Twenty-eight formulas": `ls internal/cmd/install_formulas/*.formula.toml | wc -l` → `29`.
+   - README:356 "Thirteen skills": `ls -d internal/cmd/install_skills/*/ | wc -l` → `14` (adds `singularity`).
+   - README:145–146 `repos` of only one factory: USING_AGENTFACTORY.md:843 "each one's install lists the
+     repository in `repos`, so each one's `af up` starts a dispatcher"; `internal/cmd/install.go:64–65`
+     "dispatch.json's repos is set to this project's own GitHub repository, read from its origin remote".
+   - README:186 `af up` comment: `internal/cmd/up.go:512` "start the dispatcher when configured";
+     `.agentfactory/startup.json` `"start_dispatch": true`.
+   - docs/agent-lifecycle.md:111 "stop everything": `af down --help` "A stop acts only on the sessions of
+     the factory it is run in."
+   - CHANGELOG.md: `sed -n '1,8p' CHANGELOG.md` → the top section is `## v0.8.0 — 2026-12-27`; `git show
+     --stat 50565df2` lists no CHANGELOG.md.
+2. **Is every NEW feature absent from `announced-ledger.md`?** Yes, checked with `grep -ciF`:
+   `singularity` 0, `Settled on the pull request` 0, `settle` 0, `LiteLLM import` 0, `login shell` 0,
+   `dispatches at once` 0, `tmux servers` 0, `Codex 0.180` 0, `gpt-6` 0, `models-behind` 0, `GATE 6` 0,
+   `verify-teardown` 0, `ADR-033` 0, `ADR-021` 0. `teardown` has 4 hits: line 13 is the v0.2.0 row
+   "operator-only factory teardown" (the earlier feature; #165's lineage detection, per-factory scoping,
+   exit 3 and `.runtime/teardown.log` are not in it), and lines 167/180/187 are the memory vault's
+   "remember across teardowns". `recovering` has 3 hits, all "self-recovering agents", not #165's
+   `recovering` signal fix. `repos` has 1 hit, the af-2c7791e3 `quickdocker.sh --name` row, which does
+   not mention `repos` being filled at install.
+3. **Does the snapshot record description, topic count, latest release and homepage right now?** Yes. The
+   audit snapshot quotes `gh repo view --json description,repositoryTopics,latestRelease,homepageUrl`
+   run 2026-12-31: the description verbatim, 18 topics, latest release v0.8.0 published
+   2026-12-27T17:28:48Z, homepage the cycle af-2c7791e3 Medium URL, and pinned items `agentfactory`,
+   `stempeck`.
+4. **Were any gh calls skipped due to auth/scope errors?** No. `gh api user`, `gh repo view`,
+   `gh api graphql` (pinnedItems), `gh pr view 165`, `gh pr list`, `gh issue list`, `gh label list` and
+   `gh run list` all returned data.
+
+GATE-1 VERDICT: PASS
+
+## Step 6 — Phase 1 audit (summary)
+
+- `.marketing/cycle-af-d58272f2-audit.md` written: NEW (11 items from #165), STALE (6, each with a fix),
+  STORY-WORTHY (4).
+- Real output captured for the flagship candidate: `singularity.py prove` run against a throwaway git repo
+  in the git-ignored agent dir (`--repo …/sgrepo --state …/sgstate`) → 92 `ok` lines, "92 of 92 known
+  cases judged correctly. Ruler d1d03b9ffb43.", real 42.6 s, exit 0, no model calls. The copy inside this
+  checkout refused, by design: "refused: this copy of the ruler is inside the work being judged. Run the one
+  under /home/dev/af/agentfactory/.claude/skills/singularity".
+
+## Step 8 — Phase 2 story proposal
+
+- `.marketing/cycle-af-d58272f2-story.md` written: pick = **singularity** (#165 headline); ranking of 7;
+  default plan = Tier A now, Medium draft waits for one real singularity cycle the operator starts;
+  alternative "prove only"; channels default Medium only; v0.9.0 flagged for the deliver gate.
+
+## GATE 2 — HOLD for operator story approval
+
+- Notify issue: **#166** https://github.com/stempeck/agentfactory/issues/166 (proposal inline, signed
+  `[agent: marketing-cycle]`).
+- Decisions page: raised **af-9c38e658** "Marketing story for #165: singularity?" (`--issue 166`, options
+  approve / prove-only / end-cycle, each with its implication; non-blocking).
+- HOLD: `af done --phase-complete --gate` is not run until an operator keyword is recorded in the story
+  file's `## Operator Decision` form.
+- **2026-12-31T22:40:03Z — resolved: APPROVE** by `stempeck` (OWNER, unsigned, not via an app) on #166,
+  https://github.com/stempeck/agentfactory/issues/166#issuecomment-8267173498. Verbatim: "APPROVE". No
+  notes: defaults hold (singularity; Medium only; the draft waits for one real singularity cycle the operator
+  starts). Recorded in the story form; #166 closed with a signed comment; Decisions twin af-9c38e658:
+  `af decision withdraw` refused ("af decision withdraw is for the supervisor or the operator"), so the
+  supervisor was mailed to withdraw it as answered on #166.
+
+## Step 10 — Phase 3 Tier A refresh
+
+Commit `e91cce03` on `af/marketing-cycle-ec6488` (README.md, docs/agent-lifecycle.md, CHANGELOG.md). Every
+audit STALE item is fixed:
+1. README:343 → "Twenty-nine formulas"; new table row "Self-improvement | `singularity`".
+2. README:356 → "Fourteen skills"; new `/singularity` row.
+3. README Docker `--name`: each install lists the repository in `repos`; turn the dispatcher off in every
+   other factory with `jq '.start_dispatch = false' .agentfactory/startup.json | af config startup set`
+   (USING_AGENTFACTORY.md:843, verbatim).
+4. README §2 `af up` comment adds "and the dispatcher", plus `repos` is filled from `origin` at install,
+   linked to USING_AGENTFACTORY.md#dispatch-commands--configuration.
+5. docs/agent-lifecycle.md: `af down --all` → "stop every agent of this factory, and orphaned agent
+   processes", plus a paragraph: per-factory stops, agent-run factory stops refused with exit 3,
+   `.runtime/teardown.log`.
+6. CHANGELOG: `## Unreleased` for #165.
+
+Additions: README §7 "Let an agent improve your repository, one proven pull request at a time" (singularity);
+README §6 one paragraph on PR-reply settlement; Command Reference `af down` comment.
+
+New claims verified before writing (source → claim):
+- `internal/cmd/install_formulas/singularity.formula.toml:590–595` three judges; `singularity.py` `tally`
+  `need = len(side) // 2 + 1` (two of three) and any blocker sinks it; `PROBE_RUNS = 3`; `quality()` caps at
+  10 (`max(1, 10 - …)` for a landed PR, 0 otherwise); `FOUND`/`SAID` costs.
+- formula:827–833 loop via `af handoff`, stops on `af down singularity` or removing the schedule;
+  `internal/config/dispatch.go:28,59,61` `crons` with `name`/`every`; formula:142 default label
+  `pr-review-increment-workflow`; role template "you do not comment on it, label it, approve it, merge it or
+  close it"; `agent-gen-all.sh:168` generates every shipped formula.
+- `singularity.py` `factory_root` + main: the factory-root copy runs at the factory root
+  (`top == root`), so README uses `S="$(af root)/.claude/skills/singularity/scripts/singularity.py"`; the
+  skill is tracked at `.claude/skills/singularity/SKILL.md`.
+- `internal/cmd/root.go:30` `teardownRefusedExitCode = 3`; `agent-gen-all.sh:59`;
+  `internal/cmd/teardown_record.go:32–36` `.runtime/teardown.log`; `af down --help` per-factory text;
+  `.github/workflows/test.yml:227–228` `make verify-teardown`.
+- `app.js:3765` "Settled on the pull request"; `af decision reopen --help` (operator only);
+  `af decision track --help`; `reply_signature_guard.go:19,31`; fable-review / gpt-fable-review /
+  ultra-review added "a question is answered by a reply in its thread; resolving a thread without a reply…".
+- `quickstart.sh:100` `CODEX_VERSION="0.180.0"` (was `0.164.0` at `50565df2^`); `.agentfactory/litellm.yaml`
+  `gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6-luna`; `.github/advisory-audit.sh:632,684` `models-behind`;
+  `internal/cmd/gateway_backend.go:100` `gatewayRelaunchBound = 120 * time.Second`.
+
+Issues filed: none. The audit found no real gap beyond the stale claims fixed here.
+
+Release decision (noted, not executed): #165 is merged at `50565df2`, unreleased, and main is green. A new
+agent, the teardown guard and PR-reply settlement is a meaningful boundary for **v0.9.0**. Asked at the
+deliver gate.
