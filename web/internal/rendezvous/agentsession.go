@@ -1,4 +1,4 @@
-// The console launch guard (K19). A console started inside an agent's pane hands its af children
+// The console launch guard. A console started inside an agent's pane hands its af children
 // that agent's context, so every operator answer it relays is either refused or, once AF_ROLE is
 // scrubbed, recorded as the operator's. The guard declines that launch before anything else runs.
 //
@@ -9,6 +9,8 @@
 //     internal/cmd/authority.go:75-94
 //   - the "af-" + AF_ROLE name when no tmux session names the caller:
 //     internal/cmd/decision_authority.go:133-135
+//   - the agent-ancestor walk: internal/cmd/agent_lineage.go, agent_lineage_linux.go and
+//     agent_lineage_other.go, pinned by internal/cmd/lineage_copy_pin_test.go
 
 package rendezvous
 
@@ -40,6 +42,9 @@ var agentSessionFn = func() (role, tmuxSession string) {
 	return role, strings.TrimSpace(string(out))
 }
 
+// A seam because agents run these tests from inside agent panes, whose real ancestry is an agent.
+var agentLineageFn = func() agentLineage { return readAgentLineage() }
+
 // InsideAgentSession reports whether this process runs in an agent's context, and names the session
 // the operator has to leave.
 func InsideAgentSession() (name string, inside bool) {
@@ -49,6 +54,9 @@ func InsideAgentSession() (name string, inside bool) {
 	}
 	if role != "" {
 		return agentSessionPrefix + role, true
+	}
+	if l := agentLineageFn(); l.Role != "" {
+		return agentSessionPrefix + l.Role, true
 	}
 	return "", false
 }

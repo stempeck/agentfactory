@@ -34,7 +34,6 @@ const (
 // Service ensure constants (decisions D8).
 const (
 	integrationServiceGrace          = 120 * time.Second
-	integrationServiceStartTimeout   = 10 * time.Second
 	integrationServicesWatchdogBound = 30 * time.Second
 	integrationServiceBackoffBase    = 30 // seconds; cronRetryBackoff(30, n, time.Hour)
 	integrationServiceCap            = 8  // first n where the backoff reaches 1h
@@ -67,6 +66,10 @@ var integrationMailFn = func(to, subject, body string) error {
 
 // integrationNowFn is the clock the grace window and backoff read.
 var integrationNowFn = time.Now
+
+// integrationServiceStartTimeout bounds one service launch (D8). A var so that a test can prove the
+// bound fires without waiting out the real ten seconds.
+var integrationServiceStartTimeout = 10 * time.Second
 
 // servicePanePIDFn returns the pane pid of a service session (decisions D23).
 var servicePanePIDFn = func(session string) (int, error) {

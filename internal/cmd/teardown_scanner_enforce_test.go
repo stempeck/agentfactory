@@ -2,6 +2,9 @@ package cmd
 
 import (
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -28,21 +31,27 @@ import (
 // *tests*; K13 enforces classification of every production teardown call site. The two scanners
 // are complementary. This file self-exempts from the #309 pkill scan via skipIsolationSelfFiles.
 //
-// SCOPE (Gap #1, shape-bounded): the scanner matches only the three AUDITED call shapes below
-// (KillSession(, mgr.Stop(/Manager.Stop(, pgrep/pkill). A novel teardown primitive — e.g. a raw
-// exec.Command("tmux","kill-server"), a pkill outside the runPkill seam, or a new
-// run("kill-session",…) inside internal/tmux — would NOT match and would pass silently. That is
-// a bounded, owned residual (design-doc R2); widening to the teardown-verb family is future work.
+// SCOPE (Gap #1, shape-bounded): the scanner matches only the five AUDITED call shapes below
+// (KillSession(, mgr.Stop(/Manager.Stop(, pgrep/pkill, by-name respawn, signalProcess(). A novel
+// teardown primitive — e.g. a raw exec.Command("tmux","kill-server"), a syscall.Kill outside the
+// signalProcess seam, or a new run("kill-session",…) inside internal/tmux — would NOT match and
+// would pass silently. That is a bounded, owned residual (design-doc R2); widening to the
+// teardown-verb family is future work.
 
-// teardownCallPattern matches the three audited teardown call SHAPES:
+// teardownCallPattern matches the five audited teardown call SHAPES:
 //   - KillSession(  — anchored to the capital-K method/call token; it deliberately does NOT
 //     match tmux.go's lowercase "kill-session" string literals in guardOp/run.
 //   - mgr.Stop( / Manager.Stop(  — the Manager teardown call; the trailing "(" excludes the
 //     bare "Manager.Stop interlock" prose at session.go:289, and comment-skipping excludes the
 //     "Manager.Stop() call" comment at session.go:261. ticker.Stop() never matches.
-//   - pgrep / pkill  — the K10 runPkill orphan-sweep seam (down.go). "\b" keeps it off the
-//     "runPkill" identifier (capital P) and off pkill inside _test.go (not scanned here).
-var teardownCallPattern = regexp.MustCompile(`KillSession\(|\bmgr\.Stop\(|Manager\.Stop\(|\b(pgrep|pkill)\b`)
+//   - pgrep / pkill  — an exec of either binary, which no production site may contain. "\b" keeps
+//     it off identifiers that merely contain the word, and _test.go files are not scanned here.
+//   - RespawnPane( / PaneID: session.SessionName(  — respawn-pane -k kills the pane's process.
+//     Every respawn funnels through one RespawnPane( call, so the by-name callers are found by
+//     the line that addresses the pane by session name.
+//   - signalProcess(  — the orphan sweep's signal seam (orphan_sweep.go). The "(" keeps it off the
+//     seam's own declaration.
+var teardownCallPattern = regexp.MustCompile(`KillSession\(|\bmgr\.Stop\(|Manager\.Stop\(|\b(pgrep|pkill)\b|RespawnPane\(|PaneID:\s*session\.SessionName\(|\bsignalProcess\(`)
 
 // teardownAuditSentinel is the load-bearing marker every production teardown call/decl site of an
 // audited shape MUST carry on its own line: a trailing `//af:teardown:<class>` naming its
@@ -63,12 +72,13 @@ var teardownCallPattern = regexp.MustCompile(`KillSession\(|\bmgr\.Stop\(|Manage
 // Classes (design-doc.md Authority Matrix L188-213):
 //
 //	decl        — interface/method declaration (matches the token but is not a call)
-//	self        — permitted self-scope (guarded self-forward / af done self-terminate)
+//	self        — permitted self-scope (guarded self-forward)
 //	restorative — kill-and-recreate / failure cleanup during Start()/respawn (not teardown)
 //	gated       — teardown gated by scopedStopAllowed (an authority gate): the af down per-agent
 //	              Stop loop (K5/K9) and the af sling --reset stop (#548 P2/P5)
 //	dispatch    — dispatcher-session teardown / orphan sweep (K5/K7/K10 down --all path)
-var teardownAuditSentinel = regexp.MustCompile(`//af:teardown:(decl|self|restorative|gated|dispatch)\b`)
+//	owned       — by-name kill or respawn whose function checks session ownership first
+var teardownAuditSentinel = regexp.MustCompile(`//af:teardown:(decl|self|restorative|gated|dispatch|owned)\b`)
 
 // scanTeardownCallSites walks root for PRODUCTION (non-_test.go) .go files and returns
 // "relpath:line: reason" findings for any audited teardown call SHAPE whose own line does NOT
@@ -121,14 +131,14 @@ func scanTeardownCallSites(root, repoRoot string) []string {
 
 // TestTeardownScannerAllowlistedCallSites is the K13 clean-tree gate (AC-1): every audited
 // teardown call site under internal/ must carry a teardownAuditSentinel classifying it. A new,
-// unclassified KillSession(/Manager.Stop(/pkill site fails the build here.
+// unclassified KillSession(/Manager.Stop(/pkill/signalProcess( site fails the build here.
 func TestTeardownScannerAllowlistedCallSites(t *testing.T) {
 	root := findRepoRoot(t)
 	internalDir := filepath.Join(root, "internal")
 	findings := scanTeardownCallSites(internalDir, root)
 	if len(findings) > 0 {
 		t.Errorf("found %d unclassified production teardown call site(s) of an audited shape "+
-			"(KillSession(/mgr.Stop(/pgrep|pkill).\nEach new site MUST be classified: add a trailing "+
+			"(KillSession(/mgr.Stop(/pgrep|pkill/RespawnPane(/PaneID: session.SessionName(/signalProcess().\nEach new site MUST be classified: add a trailing "+
 			"//af:teardown:<class> sentinel on the site's own line, choosing the Authority-Matrix "+
 			"class (design-doc.md L188-213). (#541 K13 / constraint C-1)\nFindings:\n  %s",
 			len(findings), strings.Join(findings, "\n  "))
@@ -188,5 +198,208 @@ func TestControlPlaneTypeManagerInteractive(t *testing.T) {
 	if len(interactive) != 1 || interactive[0] != "manager" {
 		t.Errorf("interactive-typed agents = %v, want exactly [manager] — K9's manager "+
 			"protection assumes manager is the only interactive control plane (L-4)", interactive)
+	}
+}
+
+func plantFixture(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatalf("writing planted fixture %s: %v", name, err)
+		}
+	}
+	return dir
+}
+
+// TestTeardownScannerCatchesPlantedRespawnByName is the non-vacuity proof for the by-name respawn
+// shapes: a pane addressed by session name and an unmarked RespawnPane( call are both findings.
+func TestTeardownScannerCatchesPlantedRespawnByName(t *testing.T) {
+	dir := plantFixture(t, map[string]string{"planted.go": "package planted\n\n" +
+		"func recycle(tx respawner, c string) {\n" +
+		"\to := struct{ PaneID string }{\n" +
+		"\t\tPaneID: session.SessionName(\"x\"),\n" +
+		"\t}\n" +
+		"\t_ = o\n" +
+		"\t_ = tx.RespawnPane(\"af-x\", c)\n" +
+		"}\n"})
+	if got := scanTeardownCallSites(dir, dir); len(got) != 2 {
+		t.Fatalf("scan found %d finding(s), want 2 (the PaneID-by-name line and the RespawnPane( line):\n  %s",
+			len(got), strings.Join(got, "\n  "))
+	}
+}
+
+// TestTeardownScannerCatchesPlantedSignalProcess is the non-vacuity proof for the sweep seam.
+func TestTeardownScannerCatchesPlantedSignalProcess(t *testing.T) {
+	dir := plantFixture(t, map[string]string{"planted.go": "package planted\n\n" +
+		"func sweep() {\n" +
+		"\t_ = signalProcess(1, 9)\n" +
+		"}\n"})
+	if got := scanTeardownCallSites(dir, dir); len(got) != 1 {
+		t.Fatalf("scan found %d finding(s), want 1 for an unmarked signalProcess( call:\n  %s",
+			len(got), strings.Join(got, "\n  "))
+	}
+}
+
+// TestTeardownScannerAcceptsOwnedClass: the owned class must classify a line, or every
+// ownership-checked site would be an unclassified finding.
+func TestTeardownScannerAcceptsOwnedClass(t *testing.T) {
+	dir := plantFixture(t, map[string]string{"planted.go": "package planted\n\n" +
+		"func recycle(tx killer, c string) {\n" +
+		"\t_ = tx.KillSession(\"af-x\") //af:teardown:owned\n" +
+		"\to := struct{ PaneID string }{\n" +
+		"\t\tPaneID: session.SessionName(\"x\"), //af:teardown:owned\n" +
+		"\t}\n" +
+		"\t_ = o\n" +
+		"}\n"})
+	if got := scanTeardownCallSites(dir, dir); len(got) != 0 {
+		t.Fatalf("lines marked //af:teardown:owned were reported as unclassified:\n  %s", strings.Join(got, "\n  "))
+	}
+}
+
+// sessionCreationExempt names the creation sites that need no root record. Integration service
+// sessions may not take an af- name (config/integration.go), so no ownership rule ever reads them.
+var sessionCreationExempt = map[string]bool{"integration_services.go NewSessionWithCommand": true}
+
+// scanSessionCreationSites reports every production NewSession( / NewSessionWithCommand( call whose
+// enclosing function does not write the session's AF_ROOT record with its error checked. The
+// ownership rule reads that record, so a creation site that can skip it makes a session this
+// factory can no longer prove it owns.
+func scanSessionCreationSites(root, repoRoot string) []string {
+	var findings []string
+	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		data, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return readErr
+		}
+		if isIntegrationOnlyFile(string(data)) {
+			return nil
+		}
+		fset := token.NewFileSet()
+		f, parseErr := parser.ParseFile(fset, path, data, 0)
+		if parseErr != nil {
+			findings = append(findings, fmt.Sprintf("%s: parse: %v", path, parseErr))
+			return nil
+		}
+		rel, relErr := filepath.Rel(repoRoot, path)
+		if relErr != nil {
+			rel = path
+		}
+		rel = filepath.ToSlash(rel)
+		for _, decl := range f.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			var creations []*ast.CallExpr
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				if call, ok := n.(*ast.CallExpr); ok {
+					if name := calledMethod(call); (name == "NewSession" || name == "NewSessionWithCommand") &&
+						!sessionCreationExempt[filepath.Base(path)+" "+name] {
+						creations = append(creations, call)
+					}
+				}
+				return true
+			})
+			if len(creations) == 0 || recordsRootChecked(fn.Body) {
+				continue
+			}
+			for _, call := range creations {
+				findings = append(findings, fmt.Sprintf("%s:%d: %s creates a session without a checked AF_ROOT record",
+					rel, fset.Position(call.Pos()).Line, fn.Name.Name))
+			}
+		}
+		return nil
+	})
+	return findings
+}
+
+func calledMethod(call *ast.CallExpr) string {
+	if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
+		return sel.Sel.Name
+	}
+	return ""
+}
+
+// recordsRootChecked reports whether body assigns the result of a SetEnvironment(_, "AF_ROOT", _)
+// call to a named variable. A bare call or a `_ =` discard leaves the record optional.
+func recordsRootChecked(body *ast.BlockStmt) bool {
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		asn, ok := n.(*ast.AssignStmt)
+		if !ok || found {
+			return !found
+		}
+		named := false
+		for _, lhs := range asn.Lhs {
+			if id, ok := lhs.(*ast.Ident); ok && id.Name != "_" {
+				named = true
+			}
+		}
+		for _, rhs := range asn.Rhs {
+			call, ok := rhs.(*ast.CallExpr)
+			if !ok || calledMethod(call) != "SetEnvironment" || len(call.Args) < 2 {
+				continue
+			}
+			if lit, ok := call.Args[1].(*ast.BasicLit); ok && lit.Kind == token.STRING && lit.Value == `"AF_ROOT"` && named {
+				found = true
+			}
+		}
+		return !found
+	})
+	return found
+}
+
+// TestSessionCreationSitesRecordRoot: every production session creation under internal/ records
+// its factory root and fails when the record fails (K4: the record is mandatory).
+func TestSessionCreationSitesRecordRoot(t *testing.T) {
+	root := findRepoRoot(t)
+	if findings := scanSessionCreationSites(filepath.Join(root, "internal"), root); len(findings) > 0 {
+		t.Errorf("found %d session creation site(s) whose AF_ROOT record is optional:\n  %s",
+			len(findings), strings.Join(findings, "\n  "))
+	}
+}
+
+// TestSessionCreationScannerCatchesPlantedSite is the non-vacuity proof for the creation scanner:
+// a discarded record and a missing record are findings, a checked record and the exempt
+// integration-service site are not.
+func TestSessionCreationScannerCatchesPlantedSite(t *testing.T) {
+	dir := plantFixture(t, map[string]string{
+		"planted.go": "package planted\n\n" +
+			"func discarded(t tx, root string) error {\n" +
+			"\tif err := t.NewSession(\"af-x\", root); err != nil {\n" +
+			"\t\treturn err\n" +
+			"\t}\n" +
+			"\t_ = t.SetEnvironment(\"af-x\", \"AF_ROOT\", root)\n" +
+			"\treturn nil\n" +
+			"}\n\n" +
+			"func checked(t tx, root string) error {\n" +
+			"\tif err := t.NewSession(\"af-y\", root); err != nil {\n" +
+			"\t\treturn err\n" +
+			"\t}\n" +
+			"\tif err := t.SetEnvironment(\"af-y\", \"AF_ROOT\", root); err != nil {\n" +
+			"\t\treturn err\n" +
+			"\t}\n" +
+			"\treturn nil\n" +
+			"}\n",
+		"other.go": "package planted\n\n" +
+			"func unrecorded(t tx) error {\n" +
+			"\treturn t.NewSessionWithCommand(\"af-z\", \"/\", \"sleep 1\")\n" +
+			"}\n",
+		"integration_services.go": "package planted\n\n" +
+			"func service(t tx) error {\n" +
+			"\treturn t.NewSessionWithCommand(\"svc\", \"/\", \"serve\")\n" +
+			"}\n",
+	})
+	got := scanSessionCreationSites(dir, dir)
+	if len(got) != 2 || !strings.Contains(strings.Join(got, "\n"), "planted.go:4: discarded") ||
+		!strings.Contains(strings.Join(got, "\n"), "other.go:4: unrecorded") {
+		t.Fatalf("findings = %q, want exactly planted.go:4 (discarded) and other.go:4 (unrecorded)", got)
 	}
 }

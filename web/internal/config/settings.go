@@ -349,8 +349,8 @@ func (s *Service) checkPrecondition(row Row, ifContentHash string) error {
 // afHashMismatchMarker is the one sentence af-core prints when ITS --if-content-hash precondition
 // fails (internal/cmd/config_set.go:585). Matching on error TEXT is the module's least favourite
 // idiom, and it is confined to this one function for a reason that cannot be designed away: af exits
-// 1 for every failure (internal/cmd/root.go:29-39), so the exit code cannot tell a stale-read
-// conflict from a validation rejection, and this module cannot import af-core's sentinel across the
+// 1 for every failure except a teardown refusal (exitCode in internal/cmd/root.go), so the exit code cannot
+// tell a stale-read conflict from a validation rejection, and this module cannot import af-core's sentinel across the
 // C-2 boundary. It is DEFENCE IN DEPTH only — checkPrecondition above catches the ordinary case
 // without any string knowledge, and this covers just the race window.
 //
@@ -371,8 +371,9 @@ func isAfHashMismatch(err error) bool {
 // (Phase-7 sideways probe: `af config dispatch set --if-content-hash=…` → exactly this, exit 1). It is
 // matched as a FULL phrase, never a bare "unknown", so a genuine validation rejection (`unknown agent
 // "ghost"`) is NOT swallowed and still earns its 422. Same C-2 rationale as afHashMismatchMarker: af
-// exits 1 for every failure, so only the text can tell "this af is too old" from "your document is
-// invalid", and that text-matching is confined here.
+// exits 1 for every failure except a teardown refusal (exitCode in internal/cmd/root.go), so only the text
+// can tell "this af is too old" from "your document is invalid", and that text-matching is confined
+// here.
 //
 // A too-old af lacking the NEW `messaging` subcommand is deliberately NOT matched: verified against
 // the real af, a missing subcommand prints `af config` usage and exits 0 (no error text, no non-zero

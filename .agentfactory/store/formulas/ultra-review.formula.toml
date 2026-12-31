@@ -18,10 +18,10 @@ which is user-triggered and billed. The agent orchestrates:
    or, when no finding survives the filter, ONE plain PR comment saying the
    review completed and passed, so the PR itself shows the review ran
 
-The review is built for human triage: every finding lands as its own resolvable
-inline thread, so the operator can reply, request tweaks, or resolve threads
-they don't care about directly on the PR — then dispatch ultra-implement to
-address the comments that remain.
+The review is built for human triage: every finding lands as its own inline thread.
+A question is answered by a reply in its thread; resolving a thread without a reply
+dismisses the finding for the implementing agent and answers nothing. Then the
+operator dispatches an implementing agent to address the comments that remain.
 
 The defining property of ultrareview is the separation of finding from judging:
 reviewers generate candidates without seeing each other's output, and an
@@ -638,8 +638,8 @@ description = """
 Post ONE review with each finding as an inline comment anchored to the diff
 line it concerns. This is the only externally visible action of the entire
 formula — get the anchors and format exactly right. The inline threads are the
-deliverable: the operator triages them on GitHub (reply, tweak, or resolve
-individually), then dispatches ultra-implement for the comments left standing.
+deliverable: a question is answered by a reply in its thread; resolving a thread without a reply
+answers nothing. The operator then dispatches an implementing agent for the comments left standing.
 
 **Early exit:** If eligibility.md says INELIGIBLE, close this step with that reason.
 
@@ -923,8 +923,8 @@ af bead update <bead-id> --notes "Completed: ultra-review of <owner/repo>#<numbe
 Outcome: <POSTED <review-url> (N inline, N in body) | NO_ISSUES <review-passed-comment-url> | INELIGIBLE: reason>
 Findings reviewed: <N>, survived filter (>= {{min_confidence}}): <N>.
 Audit trail: .reviews/pr-<number>/ committed on local branch <branch> (not pushed).
-Next: operator triages the inline threads on the PR (reply/tweak/resolve), then
-dispatches ultra-implement to address the comments left unresolved."
+Next: a question is answered by a reply in its thread; resolving a thread without a reply answers nothing.
+The operator then dispatches an implementing agent to address the comments left unresolved."
 ```
 
 If no bead exists (direct dispatch), the WORK_DONE mail from `af done` carries

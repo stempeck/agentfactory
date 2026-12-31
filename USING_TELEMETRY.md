@@ -130,17 +130,25 @@ telemetry from a host browser:** the web console has a Telemetry panel that read
 over the console's existing connection. See *Reading telemetry from the console* below.
 
 **`af up` and the watchdog relaunch it for you when the recording gate is on — for the bundled
-backend on this machine.** There is still no service manager, but `af up`'s telemetry step and the
-watchdog's periodic tick (roughly every 30 seconds, when `watchdog_agents` is non-empty) both check
-the backend and relaunch it if the tmux session is gone. `quickstart.sh`'s guard on
-`~/.bash_profile` remains as a manual fallback for the one case neither can autonomously clear — a
-session that is alive but wedged, not exited: start a login shell (`bash -l`), or check it directly
-with `tmux attach -t telemetry`.
+backend on this machine.** There is no service manager. The backend runs in a tmux session that
+ends with the container, and nothing restarts it at the moment the container starts. It comes back
+at the first of:
+
+- a login shell of the user who ran the bootstrap — an agent pane `af up` opens, a Claude Code
+  session start, or `docker exec -u <user> <container> bash -l` — through `quickstart.sh`'s guard
+  on `~/.bash_profile`, whether the recording gate is on or off;
+- a bare `af up`, with the gate on. `af up <agent>` runs no relaunch of its own; the pane it opens
+  is a login shell (first bullet);
+- while a factory runs, the watchdog's tick, about every 30 seconds, with the gate on.
+
+The watchdog is itself started by `af up` and ends with the container: it is what keeps the backend
+up while a factory runs, not what brings it back after a restart. To look at the session, use
+`tmux attach -t telemetry`.
 
 If you pointed `endpoint` at your own stack instead, none of that applies: agentfactory never
 starts, stops, or watches a backend it did not install, so a remote address that stops answering
-stays down until you bring it back. `bash -l` would start the bundled backend here rather than
-reach yours.
+stays down until you bring it back. A login shell here starts the bundled backend when its session
+is gone; it never reaches yours.
 
 ### Reading telemetry from the console
 
@@ -182,7 +190,7 @@ prints a single reassurance line instead, ending in `Nothing to act on.`
 | The backend was not probed | No measurement was taken, usually because the credential could not be read — so no state shown is a verdict | Check `.agentfactory/secrets/telemetry.root`, or re-run the quickstart credential step |
 | A backend address answered `401` or `403` | The address was reachable but rejected the credential | Check `.agentfactory/secrets/telemetry.root`, or re-run the quickstart credential step |
 | A backend address answered `404` | The address is reachable but the path is wrong | Check that the configured endpoint ends in `/api/default` |
-| A backend address did not answer at all | Nothing is listening — usually the backend died | For the bundled backend on this machine: `af up` (cold start) or the next watchdog tick (~30s) relaunches it automatically when the recording gate is on. Still down after that? Start a login shell (`bash -l`) as a manual fallback, or `tmux attach -t telemetry` if it is alive but unresponsive. If `endpoint` is your own stack, nothing here restarts it — check that the address is up and reachable from this machine |
+| A backend address did not answer at all | Nothing is listening — usually the backend died | For the bundled backend on this machine, it comes back at the first of: a login shell of the user who ran the bootstrap (`bash -l`), a bare `af up` with the recording gate on, or, while a factory runs, the watchdog's tick (~30s) with the gate on. Look at the session with `tmux attach -t telemetry`. If `endpoint` is your own stack, nothing here restarts it — check that the address is up and reachable from this machine |
 
 Two states are deliberately not reported as healthy. An unprobed backend prints "no measurement was
 taken" rather than a green verdict, because a check that never ran is not a check that passed. A log
@@ -473,7 +481,7 @@ What the verdicts mean for you:
   status line quotes the code it returned.
 - **unreachable** — nothing answered. The backend is probably not running; see
   **`af up` and the watchdog relaunch it for you when the recording gate is on — for the
-  bundled backend on this machine** above.
+  bundled backend on this machine.** above.
 - **not probed** — no address was contacted at all, because a credential named in `headers` could
   not be resolved first. The line says which of the four causes it was: the file could not be read,
   it is empty, its `file:` reference has no path, or it resolves outside the factory root and was
@@ -613,11 +621,11 @@ so step timing is kept locally and nothing is sent anywhere — re-run `quicksta
 on keep running without it** — that is the single most common cause of a factory that looks
 enabled and reports nothing; restart them with `af down <agent>` then `af up <agent>`. Then
 check the backend is actually up: `tmux has-session -t telemetry` and
-`curl -s http://127.0.0.1:5080/healthz`; for the bundled backend on this machine, `af up` and the
-watchdog's periodic tick relaunch it automatically when the gate is on, so a reboot should
-self-heal within the next `af up` or the next ~30s tick — if it is still down after that, fall
-back to a login shell (`bash -l`). If `endpoint` points at your own stack, none of that applies —
-nothing here restarts it, and `bash -l` would start the bundled backend instead. If the
+`curl -s http://127.0.0.1:5080/healthz`. For the bundled backend on this machine, a reboot heals at
+the first login shell of the user who ran the bootstrap (`bash -l`), the first bare `af up` with the
+gate on, or, while a factory runs, the watchdog's tick with the gate on. If `endpoint` points at
+your own stack, none of that applies — nothing here restarts it, and a login shell would start the
+bundled backend, if its session is gone, instead of reaching yours. If the
 timing views are empty while the token and
 cost views have data, read step timing locally with `af telemetry report` and look for a
 `warning: telemetry export failed:` line on stderr from the last `af done` — that message names

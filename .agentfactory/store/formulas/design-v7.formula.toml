@@ -285,6 +285,11 @@ A sibling can move the shared branch while the suite runs, and a run that stradd
 tree and reads another: print `git rev-parse --short HEAD` before and after the run, and discard and
 repeat any run whose HEAD changed. A failure that reports a file as missing while the file is on disk is
 the mark of that race, not a pre-existing failure; do not file a bead for it.
+Another session on this machine can be running the same suite while yours runs (a sibling's pre-flight starts
+within minutes of yours), and a suite that writes to fixed temporary paths fails when two runs overlap. Before
+calling any failure pre-existing, list the running test processes (`pgrep -af` with the test runner's program
+name); when another run overlapped yours, wait for it to end and re-run the failing test alone. A test that
+passes alone is not a pre-existing failure: no bead and no mail to the supervisor.
 
 **2. If tests PASS:**
 ```bash
@@ -543,6 +548,17 @@ they MUST appear with verbatim quotes. An empty section (all three sub-sections 
 "none found") is valid only if the searches were actually run and returned nothing —
 record the search commands and their output.
 
+**4b. Find the repository's checks that read your output directory.** `preflight-tests` ran before any artifact
+existed and `run-tests` runs at the end. In between, a repository test or lint that scans design or
+documentation files (a dependency-policy tripwire, a wording or link check) can go red on a file you or a
+sub-agent wrote, and in a shared worktree that breaks every sibling's test run from your first commit on.
+Search the repository's test sources and CI configuration for the top-level name of the output directory, run
+the tests that match now that the first artifacts exist, and record in the investigation notes the command and
+its result, or the search and its zero count. Run that command again before every commit of the output
+directory, after sub-agent and verifier files land as well as your own. A hit in a file a sub-agent wrote is
+cleared with a bracketed note marked as yours on the flagged line, never by rewriting its finding; a merged file
+is rebuilt from its sources.
+
 **5. Determine scope:**
 
 | Scope | Dimensions to Analyze | Depth |
@@ -615,6 +631,22 @@ echo "GATE A (count equality) passed."
 **If FAIL:** STOP. Add missing rows, re-copy verbatim text, assign owners. Do NOT proceed.
 **If PASS:** Close this step with plain `af done` and continue. This gate is a checkpoint named in the
 step's title, not a gate bead: it has no gate id, so `--phase-complete --gate` does not apply.
+
+**Where the rest of the run happens.** Everything later steps need from Phase 1 is on disk, and every request
+from here to the last step re-reads whatever this session's window holds. Before closing, read what Phase 1
+left in it:
+```bash
+af telemetry report --instance "$(cat .runtime/hooked_formula)" --json | jq -r '.rows[] | select(.kind == "step") | [.step_title, (.peak_ctx_tokens | tostring), (.ctx_bound_tokens | tostring)] | @tsv'
+```
+When the Phase 1 row's `peak_ctx_tokens` is at or above three quarters of its `ctx_bound_tokens` (or both read
+`null` and the snapshot is above 60 KB or the scope is Large), run `af done` and then hand off instead of
+running `af prime`, so that Phase 2 to the end run in a fresh window:
+```bash
+af handoff -s "Gate A closed — Phase 2 not started" -m "Issue: {{issue}}
+Completed: Phase 1 and Gate A; source, snapshot, investigation notes and verification table are on disk
+Ready for: phase-2-parallel-analysis. Launch the analysts first; while they run, read the investigation notes and the snapshot completely, once."
+```
+Below that threshold, continue in this session.
 
 **Exit criteria:** `$OUTPUT_DIR/verification.md` exists. Every AC and constraint
 from `source.md` is in the verification tables with an assigned dimension owner."""
@@ -1229,6 +1261,8 @@ final, so the elevation and six-sigma files are verified while the Dimensions an
    for Step 3.1 and is not read again in Phase 3; the wait is otherwise idle context time.
 4. **When both reports exist**, run the merge block below. Do not close this step while any sub-agent is
    still running: a step close can hand the session off, and a handoff ends running sub-agents.
+   Before any commit of sub-agent or verifier files, run the output-directory check Phase 1 recorded (item 4b);
+   after annotating a line in a verifier report, run the merge block again so the merged report matches.
 
 **Fidelity Verifier prompt** (fill in $OUTPUT_DIR, $FILES, $REPORT and $CROSS before passing):
 
@@ -1243,7 +1277,10 @@ Read ALL of these files from $OUTPUT_DIR/:
 - codebase-snapshot.md (ground truth from Phase 1)
 - $FILES (the analysis files whose claims you verify)
 - $CROSS (unless "none": the other verifier's report — read its Claim Details table for the Cross-analysis
-  contradictions section only, comparing its verdicts with the claims in $FILES; do not re-verify the files it covers)
+  contradictions section only, comparing its verdicts with the claims in $FILES; do not re-verify the files it covers).
+  When it names a file that is not on disk yet, the other verifier is still writing it: verify your own files
+  first and read it last; if it is still absent then, look for it once a minute for up to ten minutes before
+  writing in the Cross-analysis section that it was not available
 
 ## Your Process
 
@@ -1466,7 +1503,8 @@ count line appears, so the content actually enters your context:
 OUTPUT_DIR="${AF_WORKTREE:-$(git rev-parse --show-toplevel)}/.designs/{{issue}}"
 awk -F'|' '{ plain = 0
   for (i = 2; i < NF; i++) { c = $i; gsub(/[ *]/, "", c)
-    if (c == "VERIFIED") { d = $(i + 1); gsub(/[ *]/, "", d); plain = (i + 1 < NF && d == ""); break } }
+    if (c == "VERIFIED") { d = tolower($(i + 1)); gsub(/[ *]/, "", d)
+      plain = (i + 1 < NF && (d == "" || d == "—" || d == "–" || d == "-" || d == "none" || d == "n/a")); break } }
   if (plain) { n++; next }
   print }
   END { print "(" n + 0 " plain VERIFIED rows not shown; grep the report for a claim to see its row)" }' "$OUTPUT_DIR/verification-report.md" | sed -n '1,160p'
@@ -1549,7 +1587,8 @@ in ways none could detect alone.
    History section of codebase-snapshot.md. This is the primary defense against
    designs that violate existing architectural decisions.
    The snapshot holds one line per prior-design decision, without the options that design rejected.
-   Print the full row of each one now, with the `sed` form of `phase-4-finalize` Step 4.3b, and give
+   Print the full row of each one now, one `sed` per cited line
+   (`( cd "${AF_WORKTREE:-.}" && sed -n '<line>p' <cited-design-path> | cut -c1-1200 )`), and give
    every recommendation that takes a rejected alternative, narrows a choice or moves a placement its
    Decisions Made row at first writing. Step 4.3b checks exactly this; found there, it is a rewrite.
 
@@ -1684,6 +1723,9 @@ Every conflict row MUST have a resolution. "Unresolved" is NOT acceptable.
 | Risk | Severity | Likelihood | Mitigation | Owner | Source | Phase |
 | [risk] | ... | ... | ... | ... | [dimension / elevation / gap analysis] | [implementation phase that carries the mitigation] |
 
+(Give every row a phase number at first writing. A risk the design accepts with no new mitigation goes to the
+phase whose text states it to the operator or whose check shows it; a dash in the `Phase` cell fails Step 4.6.)
+
 ## Six-Sigma Caveats
 
 | Gap | Category | Impact | Feasibility | Constraint |
@@ -1742,6 +1784,24 @@ writer and the reader you rely on, and note beside the sentence what the value i
 whose value taken at which moment, how many entries the reader returns and in what order. A field named for
 one kind of thing can hold another, and a reader can return a bounded tail where the sentence assumes the
 whole file. A rule built on the name alone passes every count check in Phase 4 and is wrong against the code.
+
+**A design that reverses a behaviour.** When the design changes what existing code does or what a recorded
+policy says, three searches come before the document claims to list every affected test, comment or document,
+and each table that says every or all carries its search command and count:
+- by the behaviour itself, not only by the names the source cites: the field, value or message being changed,
+  as a test would assert it (the old value, its emptiness, the absence of an output);
+- over every test source, including the ones the default test command skips (build-tagged, marked or CI-only
+  suites) and packages other than the one being edited. A test that keeps passing but whose name or message
+  states the reversed behaviour is listed with a rename; a test the design's own sketch would break is listed
+  with its new expectation;
+- for the old policy's wording in comments, messages, help text and documents across the repository. Each hit is
+  scheduled in a phase or declined by name.
+
+**A claim that nothing more is needed.** Before the document says a flow works with no further operator step,
+trace its first real use past the code under change and list every outside thing that path reads, edits or
+expects to exist (an object on a remote service, a credential, an environment variable that redirects a tool).
+For each, say who creates it and what the path does when it is missing. One that nothing creates is a Risk
+Registry row and a sentence in the operator-facing text, and the claim is narrowed to what holds.
 
 **Fallbacks and limits:** write every fallback, limit or residual together with its precondition and
 with what happens when the precondition fails (no match, several matches, a stale file, no upstream,
@@ -1927,7 +1987,7 @@ In the agent-driven formula context, the PR IS the review workflow (the operator
 reviews the PR). Commit now. Durability commits made during Phase 2 usually mean every artifact is already
 in HEAD; a bare `git commit` with nothing staged exits 1 and would fail this chain, so the commit is
 conditional, and it names the output directory so that a sibling agent's staged files in a shared
-worktree are neither counted nor committed:
+worktree are neither counted nor committed. Run the output-directory check Phase 1 recorded (item 4b) first:
 
 ```bash
 OUTPUT_DIR="${AF_WORKTREE:-$(git rev-parse --show-toplevel)}/.designs/{{issue}}"
@@ -2048,6 +2108,8 @@ session. If `git diff --name-only origin/{{default_branch}}...HEAD` lists only `
 `.analysis/` files, HEAD is main plus documents and the failure is pre-existing by construction:
 file the bead and skip the probe. First rule out a branch that moved under the run: compare
 `git rev-parse --short HEAD` taken before and after it, and repeat the run if the two differ.
+The overlap rule of `preflight-tests` applies here too: check that no other run of the suite is in progress
+before you start, and re-run alone a test that failed while one was.
 Only in a worktree you alone occupy:
 ```bash
 # Check if failure exists on main (private worktree only; tagged stash, never bare pop):
@@ -2275,6 +2337,15 @@ Create a PR and signal completion.
 **Ephemeral Agent Model:**
 Once you submit, you're done. The operator reviews the PR, and the operator (or a merge
 agent) merges it.
+
+**0. Put open decisions on the operator's ledger.** For each decision the design document leaves to the
+operator, raise it before posting, so that it reaches them outside the pull request too:
+```bash
+af decision raise --issue {{issue}} --file <repo-relative path of the design document> --section "<the section's heading>" --title "<short title>" --question "<the question, readable with no other context>" --option "A=<label>" --option "B=<label>" --implication "A=<what follows>" --implication "B=<what follows>" || af mail send supervisor -s "DECISION NEEDED: <short title>" -m "Issue: {{issue}}. <the question>. Options: A=<label>, B=<label>"
+```
+Mark the recommended option in its label, leave `--blocking` off, and cite each id the raise prints in the PR
+body or comment. A design with no open decision skips this. When the raise is refused, the fallback mail carries
+the decision instead; list it in the PR body as well.
 
 **1. Create a pull request:**
 ```bash

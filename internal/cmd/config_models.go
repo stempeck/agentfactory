@@ -1086,13 +1086,13 @@ func gatewayErrorSuffix(body []byte) string {
 
 // firstProbeVerdict is --first's classified outcome (issue #693 K14, decisions D1-D3): a distinct,
 // grep-able bucket per HTTP status class so a bash caller can branch on stdout text — Execute()
-// (root.go:29-39) collapses every command failure to exit code 1, so the verdict cannot travel
-// through the exit code. quickstart.sh's forced-relogin ladder anchors on the printed verdict
-// token — `--first → (AUTH|TIMEOUT)`, or `--first → UNEXPECTED` followed on the same line by
-// LiteLLM's device-code refusal, which must fall inside gatewayErrorSuffix's cut — so only these
-// drive a re-login and an unrelated "auth" substring (e.g. ANTHROPIC_AUTH_TOKEN in an error)
-// cannot; keep the AUTH, TIMEOUT and UNEXPECTED names and runFirstProbe's `--first → ` prefix
-// exactly as printed.
+// (root.go:32-42) collapses every command failure except a teardown refusal to exit code 1, so the
+// verdict cannot travel through the exit code. quickstart.sh's forced-relogin ladder anchors on the
+// printed verdict token — `--first → (AUTH|TIMEOUT)`, or `--first → UNEXPECTED` followed on the
+// same line by LiteLLM's device-code refusal, which must fall inside gatewayErrorSuffix's cut — so
+// only these drive a re-login and an unrelated "auth" substring (e.g. ANTHROPIC_AUTH_TOKEN in an
+// error) cannot; keep the AUTH, TIMEOUT and UNEXPECTED names and runFirstProbe's `--first → `
+// prefix exactly as printed.
 type firstProbeVerdict string
 
 const (

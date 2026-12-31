@@ -66,7 +66,8 @@ line alone: no explanation, no progress narrative, no extra `af prime`, no `af m
 -- the fidelity gate flags any of those as a deviation. Waiting on the loop is NOT idleness
 and NOT a deviation. Do not relaunch it while it is alive, do not hand off, do not `af done`,
 do not read or act on child mail yourself. The same one-line rule governs finalize's
-`AWAITING_RULING` / `BLOCKED_BY_RULING` state (`$ME/.work/ci/ruling.pending` exists), the phase
+`AWAITING_RULING` / `BLOCKED_BY_RULING` state (`$ME/.work/ci/ruling.pending` exists), finalize's
+`AWAITING_COMPLETION` and execute-phases' `CHILD_UNFINISHED` while every child they name is running, the phase
 gate's `AWAITING_RED_RULING` (`$ME/.work/designed_red.pending` exists) and load-and-plan's
 `BLOCKED_BY_PLAN`: that line names the red or blocker and whose decision is needed. The only
 exception is a mail that delivers the ruling, which you act on (finalize 5e, execute-phases 5).
@@ -259,7 +260,8 @@ line alone: no explanation, no progress narrative, no extra `af prime`, no `af m
 -- the fidelity gate flags any of those as a deviation. Waiting on the loop is NOT idleness
 and NOT a deviation. Do not relaunch it while it is alive, do not hand off, do not `af done`,
 do not read or act on child mail yourself. The same one-line rule governs finalize's
-`AWAITING_RULING` / `BLOCKED_BY_RULING` state (`$ME/.work/ci/ruling.pending` exists), the phase
+`AWAITING_RULING` / `BLOCKED_BY_RULING` state (`$ME/.work/ci/ruling.pending` exists), finalize's
+`AWAITING_COMPLETION` and execute-phases' `CHILD_UNFINISHED` while every child they name is running, the phase
 gate's `AWAITING_RED_RULING` (`$ME/.work/designed_red.pending` exists) and load-and-plan's
 `BLOCKED_BY_PLAN`: that line names the red or blocker and whose decision is needed. The only
 exception is a mail that delivers the ruling, which you act on (finalize 5e, execute-phases 5).

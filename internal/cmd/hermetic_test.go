@@ -41,6 +41,11 @@ type fakeTmux struct {
 	claudeRunning  map[string]bool
 	env            map[string]map[string]string // session -> key -> value (K9b GetEnvironment)
 	currentSession string                       // spoofed self-session name (K2 CurrentSessionName)
+	// ownerRoot answers an AF_ROOT read on a present session with no stored value, so a test
+	// factory owns the sessions it finds without every test seeding a record.
+	ownerRoot string
+	setEnvErr map[string]error // key -> error SetEnvironment returns for that key
+	getEnvErr error
 
 	attachedClients    map[string]int
 	attachedClientsErr map[string]error
@@ -54,6 +59,7 @@ func newFakeTmux() *fakeTmux {
 		running:       map[string]bool{},
 		claudeRunning: map[string]bool{},
 		env:           map[string]map[string]string{},
+		setEnvErr:     map[string]error{},
 
 		attachedClients:    map[string]int{},
 		attachedClientsErr: map[string]error{},
@@ -94,12 +100,31 @@ func (f *fakeTmux) SendKeysDelayed(sess, keys string, delayMs int) error {
 
 func (f *fakeTmux) SetEnvironment(sess, key, value string) error {
 	f.record(fmt.Sprintf("SetEnvironment %s %s=%s", sess, key, value))
+	if err := f.setEnvErr[key]; err != nil {
+		return err
+	}
+	if f.env[sess] == nil {
+		f.env[sess] = map[string]string{}
+	}
+	f.env[sess][key] = value
 	return nil
 }
 
+// GetEnvironment strips one leading "=" because the ownership read uses tmux's exact-match
+// target form, while sessions are seeded and recorded by bare name.
 func (f *fakeTmux) GetEnvironment(sess, key string) (string, error) {
+	sess = strings.TrimPrefix(sess, "=")
 	f.record(fmt.Sprintf("GetEnvironment %s %s", sess, key))
-	return f.env[sess][key], nil
+	if f.getEnvErr != nil {
+		return "", f.getEnvErr
+	}
+	if v, ok := f.env[sess][key]; ok {
+		return v, nil
+	}
+	if key == "AF_ROOT" && f.present[sess] {
+		return f.ownerRoot, nil
+	}
+	return "", nil
 }
 
 // --- tmuxClient-only methods ---

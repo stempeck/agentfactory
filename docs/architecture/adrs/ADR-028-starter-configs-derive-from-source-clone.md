@@ -3,6 +3,7 @@
 **Status:** Proposed
 **Date:** 2026-10-18 (issue #654, `.designs/654/design-doc.md` — cited as text: the OSS repository
 does not carry `.designs/`; revised by the PR #655 review)
+**Amended:** 2026-12-28 (#880, the dispatcher half of decision 7)
 
 ## Context
 
@@ -67,7 +68,7 @@ wrong — and in the dispatcher's case actively harmful — anywhere else.
    pre-existing `agents.json` is a warning, because that file is the operator's, not the seed's.
 
 7. **The sanitizer is a property, not a key list.** A seeded config must not carry the agentfactory
-   repo's project identity or machine substrate, and must not arm the dispatcher:
+   repo's project identity or machine substrate, and must not arm the dispatcher (reversed by the 2026-12-28 amendment below):
    - identity and substrate keys are rewritten — the factory `name` is re-derived from the project
      directory, model pins to non-portable profiles are dropped, startup `telemetry` `"on"`
      becomes `"default"` when the factory has no `telemetry.json`, and startup `improvement` `"on"`
@@ -75,20 +76,53 @@ wrong — and in the dispatcher's case actively harmful — anywhere else.
      never arms the improvement hook);
    - dispatcher triggers are neutralised — `repos` is emptied and `crons` dropped — so the seeded
      `dispatch.json` loads as not-configured and the dispatcher friendly-skips until the operator
-     opts in;
+     opts in (reversed by the 2026-12-28 amendment below);
    - every effective rewrite is reported as a `sanitized:` record on stdout and in
      `.agentfactory/.config-seed.log`.
 
    The dispatcher half of the property is enforced at seed time, not only in CI. The seam
    re-parses its sanitized `dispatch.json` with `config.ParseDispatchConfig`, the loader's own
    validation, and refuses to write it unless the verdict is the `ErrMissingField`
-   not-configured skip. A trigger section added to `DispatchConfig` later therefore fails the seed
-   loudly instead of slipping through because the sanitizer's list does not name it.
+   not-configured skip (reversed by the 2026-12-28 amendment below). Run on the seed with its
+   repository removed, a section that arms the dispatcher without `repos` therefore fails the
+   seed loudly.
 
 **Rejected alternative:** an embedded mirror of the tracked configs (`internal/cmd/install_configs/`)
 kept by a `make sync-configs` target and a drift test, as the no-clone fallback. It shipped one
 variant's agent names into every binary built from the tree, including the OSS one, and stayed
 current only by hand.
+
+## Amendment (2026-12-28 — issue #880)
+
+The dispatcher half of decision 7 is reversed. The new rule:
+- the clone's `repos` is always discarded;
+- `repos` is the GitHub repository that the factory root's own `origin` remote names, or empty
+  when the root is not the top of a git checkout, its origin cannot be read, or its origin is not
+  a plain GitHub URL;
+- `crons` is still dropped;
+- the seed-time gate still runs, on the seed without its repository, and refuses a section that
+  arms the dispatcher without `repos`. It runs before the checkout's repository is attached, so
+  it cannot catch a section that only works alongside `repos`; a test that classifies every
+  `DispatchConfig` field, and every field of its kept element structs, is that guard.
+
+Why: the operator's correction on issue #880 was that the empty list and a dispatcher that stays
+off were never requirements. The one standing rule is that a new factory must not work on
+agentfactory's own issues, and the clone's `repos` is what named them. A factory dispatching on
+its own project's repository breaks no rule, and a seeded factory now starts its dispatcher at
+`af up` with nothing to edit.
+
+Against the question [ADR-026](ADR-026-most-secure-way-to-run-an-agent.md) asks of every
+change, which control it touches and whether it keeps or strengthens it: the control touched is
+decision 7's seed property, and the part that changes is "must not arm the dispatcher". What the
+empty list stopped, the clone's repository transplanted into a new factory, stays stopped, so the
+standing rule above (the design's C-3) is kept by construction: the clone's `repos` is discarded
+unconditionally, and the only value the seed can write is the one read from the factory root's
+own `origin`, so nothing the clone holds can name the repository a new factory works on. What is
+dropped is the dispatcher staying off, which the operator ruled was never a requirement. The
+surface this opens, whoever can apply the trigger label, is an accepted cost below (design risk
+R6).
+
+Design: `.designs/880/design-doc.md` (cited as text, as the Date line does for `.designs/654`).
 
 ## Consequences
 
@@ -100,6 +134,16 @@ current only by hand.
   agents the factory does not have yet; `af up` warns about them until `--agents` runs.
 - A clone newer than the binary that adds a formula agent to `startup.json` or `dispatch.json` is
   refused until `af` is rebuilt from that clone, the same remedy as an unknown key.
+- Two factories on one repository both dispatch, unless every factory but one turns its dispatcher
+  off with `start_dispatch: false` in `startup.json` (`af config startup set`, once
+  `af install --agents` has run there) and stops one that is already running (`af dispatch stop`).
+- Issues already carrying the trigger label are dispatched at the first `af up`.
+- Anyone who can apply the trigger label (`agentic` in agentfactory's own `dispatch.json`) to an
+  issue or pull request in the repository starts autonomous work on a new factory at its first
+  `af up`, and that issue's text reaches the agents (design risk R6).
+- A workflow item stalls until the repository has that workflow's phase labels, which nothing
+  creates.
+- In a gh-cloned fork the dispatcher polls the fork while agents' pull requests go to the parent.
 
 **Earned properties:**
 - A fresh factory starts from the configs of the agentfactory variant it was bootstrapped from,

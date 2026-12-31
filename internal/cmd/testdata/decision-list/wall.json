@@ -716,6 +716,80 @@
       }
     },
     {
+      "id": "mem-69",
+      "kind": "REVIEW",
+      "detected": "scan",
+      "blocking": false,
+      "status": "settled",
+      "raised_at": "2026-12-01T11:52:00Z",
+      "title": "Settled on the pull request",
+      "question": "Settled on the pull request?",
+      "original": null,
+      "raised_by": {
+        "agent": "supervisor",
+        "running": true,
+        "run_current": false,
+        "holding": false
+      },
+      "issue": null,
+      "pr": {
+        "num": 808,
+        "state": "merged",
+        "comment": 2
+      },
+      "branch": "feat/docs",
+      "source": {
+        "label": "review",
+        "subject": "Review thread on #808",
+        "file": "",
+        "section": "",
+        "mail_id": ""
+      },
+      "excerpt": "Excerpt for Settled on the pull request",
+      "options": [
+        {
+          "key": "a",
+          "label": "Per profile",
+          "implication": "one entry per profile"
+        },
+        {
+          "key": "b",
+          "label": "Global",
+          "implication": "one shared entry"
+        }
+      ],
+      "rephrase": null,
+      "destination": {
+        "method": "review",
+        "target": "808",
+        "file": "",
+        "section": ""
+      },
+      "thread": [
+        {
+          "who": "supervisor",
+          "at": "2026-12-01T11:52:01Z",
+          "text": "Raised."
+        },
+        {
+          "who": "supervisor",
+          "at": "2026-12-01T11:56:00Z",
+          "text": "Settled on the pull request."
+        }
+      ],
+      "answer": null,
+      "delivery": null,
+      "settlement": {
+        "ref": "https://github.com/acme/widgets/pull/808#discussion_r3",
+        "comment": 2,
+        "matched": "a",
+        "text": "Go with a.",
+        "basis": "first-eligible-reply",
+        "by_factory_login": true,
+        "at": "2026-12-01T11:56:00Z"
+      }
+    },
+    {
       "id": "mem-60",
       "kind": "MAIL",
       "detected": "agent",

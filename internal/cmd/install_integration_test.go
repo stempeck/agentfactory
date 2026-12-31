@@ -23,102 +23,125 @@ import (
 func TestInstallInit_CreatesDispatchJson(t *testing.T) {
 	requirePython3WithServerDeps(t)
 
-	dir := t.TempDir()
-	ensurePySymlink(t, dir)
-	t.Cleanup(func() { terminateMCPServer(dir) })
+	type dispatchSeedCase struct {
+		origin     string
+		wantRepos  []interface{}
+		wantStdout string
+	}
+	runCase := func(t *testing.T, c dispatchSeedCase) {
+		t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+		t.Setenv("GIT_CONFIG_SYSTEM", "/dev/null")
+		dir := t.TempDir()
+		ensurePySymlink(t, dir)
+		t.Cleanup(func() { terminateMCPServer(dir) })
 
-	// git init — kept for repo-parity. mcpstore does not require git.
-	for _, args := range [][]string{
-		{"init", "-q"},
-		{"config", "user.email", "test@test.test"},
-		{"config", "user.name", "Test"},
-	} {
-		cmd := exec.Command("git", args...)
-		cmd.Dir = dir
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %s: %s\n%s", strings.Join(args, " "), err, out)
+		// The factory root is a real checkout: the seed reads repos from its origin.
+		gitSteps := [][]string{
+			{"init", "-q"},
+			{"config", "user.email", "test@test.test"},
+			{"config", "user.name", "Test"},
+		}
+		if c.origin != "" {
+			gitSteps = append(gitSteps, []string{"remote", "add", "origin", c.origin})
+		}
+		for _, args := range gitSteps {
+			cmd := exec.Command("git", args...)
+			cmd.Dir = dir
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %s: %s\n%s", strings.Join(args, " "), err, out)
+			}
+		}
+
+		// dispatch.json derives from the agentfactory clone, so bootstrap from this one.
+		clone := findModuleRoot(t)
+		t.Setenv("AF_SOURCE_ROOT", clone)
+		output, err := runInstallInDir(t, dir, "--init")
+		// Reset flag to avoid affecting subsequent tests (cobra doesn't reset bool flags)
+		installInitFlag = false
+		if err != nil {
+			t.Fatalf("install --init failed: %v\nOutput: %s", err, output)
+		}
+
+		// Verify dispatch.json was created
+		dispatchPath := filepath.Join(dir, ".agentfactory", "dispatch.json")
+		data, err := os.ReadFile(dispatchPath)
+		if err != nil {
+			t.Fatalf("dispatch.json not created: %v", err)
+		}
+
+		// Verify valid JSON with expected structure
+		var cfg map[string]interface{}
+		if err := json.Unmarshal(data, &cfg); err != nil {
+			t.Fatalf("dispatch.json is not valid JSON: %v", err)
+		}
+
+		repos, ok := cfg["repos"].([]interface{})
+		if !ok || !reflect.DeepEqual(repos, c.wantRepos) {
+			t.Errorf("repos = %v, want %v (this checkout's GitHub repository, never the clone's)", cfg["repos"], c.wantRepos)
+		}
+		if !strings.Contains(output, c.wantStdout) {
+			t.Errorf("install output must record the repos outcome %q; got:\n%s", c.wantStdout, output)
+		}
+		// #654 seeds the clone's dispatch.json mappings and settings verbatim (design-doc.md,
+		// integration.md:68) rather than blanking them — compared dynamically against
+		// the clone's file so a future tracked edit does not re-break this test,
+		// matching the idiom in install_configs_seedworthy_test.go.
+		wantPath := filepath.Join(clone, ".agentfactory", "dispatch.json")
+		wantRaw, err := os.ReadFile(wantPath)
+		if err != nil {
+			t.Fatalf("reading %s: %v", wantPath, err)
+		}
+		var wantCfg map[string]interface{}
+		if err := json.Unmarshal(wantRaw, &wantCfg); err != nil {
+			t.Fatalf("%s is not valid JSON: %v", wantPath, err)
+		}
+		wantMappings, ok := wantCfg["mappings"].([]interface{})
+		if !ok {
+			t.Fatalf("%s mappings is not an array: %v", wantPath, wantCfg["mappings"])
+		}
+
+		mappings, ok := cfg["mappings"].([]interface{})
+		if !ok {
+			t.Fatalf("mappings should be an array, got: %v", cfg["mappings"])
+		}
+		gotMappingsJSON, err := json.Marshal(mappings)
+		if err != nil {
+			t.Fatalf("marshaling seeded mappings: %v", err)
+		}
+		wantMappingsJSON, err := json.Marshal(wantMappings)
+		if err != nil {
+			t.Fatalf("marshaling tracked mappings: %v", err)
+		}
+		if string(gotMappingsJSON) != string(wantMappingsJSON) {
+			t.Errorf("mappings should match the clone's dispatch.json (%d entries), got %d entries: %s",
+				len(wantMappings), len(mappings), gotMappingsJSON)
+		}
+		for _, key := range []string{"trigger_label", "interval_seconds", "retry_after_seconds", "notify_on_complete"} {
+			if !reflect.DeepEqual(cfg[key], wantCfg[key]) {
+				t.Errorf("%s should match the clone's dispatch.json (%v), got: %v", key, wantCfg[key], cfg[key])
+			}
+		}
+
+		// The learnings vault root (issue #515 Phase 3) rides along on this --init run rather than
+		// getting its own test: every end-to-end --init spawns the Python MCP server, and the unit
+		// tier cannot reach runInstallInit at all. Without this assertion the vault-root creation is
+		// the one Phase 3 change no test covers.
+		vaultRoot := config.MemoryDir(dir)
+		info, err := os.Stat(vaultRoot)
+		if err != nil {
+			t.Fatalf("install --init must create the memory vault root at %s: %v", vaultRoot, err)
+		}
+		if !info.IsDir() {
+			t.Errorf("%s must be a directory", vaultRoot)
 		}
 	}
 
-	// dispatch.json derives from the agentfactory clone, so bootstrap from this one.
-	clone := findModuleRoot(t)
-	t.Setenv("AF_SOURCE_ROOT", clone)
-	output, err := runInstallInDir(t, dir, "--init")
-	// Reset flag to avoid affecting subsequent tests (cobra doesn't reset bool flags)
-	installInitFlag = false
-	if err != nil {
-		t.Fatalf("install --init failed: %v\nOutput: %s", err, output)
-	}
-
-	// Verify dispatch.json was created
-	dispatchPath := filepath.Join(dir, ".agentfactory", "dispatch.json")
-	data, err := os.ReadFile(dispatchPath)
-	if err != nil {
-		t.Fatalf("dispatch.json not created: %v", err)
-	}
-
-	// Verify valid JSON with expected structure
-	var cfg map[string]interface{}
-	if err := json.Unmarshal(data, &cfg); err != nil {
-		t.Fatalf("dispatch.json is not valid JSON: %v", err)
-	}
-
-	repos, ok := cfg["repos"].([]interface{})
-	if !ok || len(repos) != 0 {
-		t.Errorf("repos should be empty array, got: %v", cfg["repos"])
-	}
-	// #654 seeds the clone's dispatch.json mappings and settings verbatim (design-doc.md,
-	// integration.md:68) rather than blanking them — compared dynamically against
-	// the clone's file so a future tracked edit does not re-break this test,
-	// matching the idiom in install_configs_seedworthy_test.go.
-	wantPath := filepath.Join(clone, ".agentfactory", "dispatch.json")
-	wantRaw, err := os.ReadFile(wantPath)
-	if err != nil {
-		t.Fatalf("reading %s: %v", wantPath, err)
-	}
-	var wantCfg map[string]interface{}
-	if err := json.Unmarshal(wantRaw, &wantCfg); err != nil {
-		t.Fatalf("%s is not valid JSON: %v", wantPath, err)
-	}
-	wantMappings, ok := wantCfg["mappings"].([]interface{})
-	if !ok {
-		t.Fatalf("%s mappings is not an array: %v", wantPath, wantCfg["mappings"])
-	}
-
-	mappings, ok := cfg["mappings"].([]interface{})
-	if !ok {
-		t.Fatalf("mappings should be an array, got: %v", cfg["mappings"])
-	}
-	gotMappingsJSON, err := json.Marshal(mappings)
-	if err != nil {
-		t.Fatalf("marshaling seeded mappings: %v", err)
-	}
-	wantMappingsJSON, err := json.Marshal(wantMappings)
-	if err != nil {
-		t.Fatalf("marshaling tracked mappings: %v", err)
-	}
-	if string(gotMappingsJSON) != string(wantMappingsJSON) {
-		t.Errorf("mappings should match the clone's dispatch.json (%d entries), got %d entries: %s",
-			len(wantMappings), len(mappings), gotMappingsJSON)
-	}
-	for _, key := range []string{"trigger_label", "interval_seconds", "retry_after_seconds", "notify_on_complete"} {
-		if !reflect.DeepEqual(cfg[key], wantCfg[key]) {
-			t.Errorf("%s should match the clone's dispatch.json (%v), got: %v", key, wantCfg[key], cfg[key])
-		}
-	}
-
-	// The learnings vault root (issue #515 Phase 3) rides along on this --init run rather than
-	// getting its own test: every end-to-end --init spawns the Python MCP server, and the unit
-	// tier cannot reach runInstallInit at all. Without this assertion the vault-root creation is
-	// the one Phase 3 change no test covers.
-	vaultRoot := config.MemoryDir(dir)
-	info, err := os.Stat(vaultRoot)
-	if err != nil {
-		t.Fatalf("install --init must create the memory vault root at %s: %v", vaultRoot, err)
-	}
-	if !info.IsDir() {
-		t.Errorf("%s must be a directory", vaultRoot)
-	}
+	t.Run("with_github_origin", func(t *testing.T) {
+		runCase(t, dispatchSeedCase{"https://github.com/acme/widgets.git", []interface{}{"acme/widgets"}, "repos set to acme/widgets from this checkout's origin"})
+	})
+	t.Run("without_remote", func(t *testing.T) {
+		runCase(t, dispatchSeedCase{"", []interface{}{}, "repos left empty, its origin remote could not be read (none is set, or git cannot run)"})
+	})
 }
 
 // TestInstallInit_AgentsMdRelocation_Behavioral is the behavioral half of issue

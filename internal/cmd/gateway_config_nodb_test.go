@@ -60,12 +60,12 @@ type gatewayLaunchObservation struct {
 	argv string
 }
 
-// gatewayLaunchUnderInheritedDBEnv writes the relaunch script from quickstart's setup_litellm and runs
+// gatewayLaunchUnderInheritedDBEnv writes the relaunch script with quickstart's gateway writer and runs
 // it in mode with every scrubbed name inherited. The tmux stub runs the pane command in that inherited
 // environment, as a tmux server holding it in its global environment would.
-func gatewayLaunchUnderInheritedDBEnv(t *testing.T, quickstart, mode string) gatewayLaunchObservation {
+func gatewayLaunchUnderInheritedDBEnv(t *testing.T, mode string) gatewayLaunchObservation {
 	t.Helper()
-	writer := relaunchWriterSource(t, extractShellFunction(quickstart, "setup_litellm"))
+	writer := relaunchWriterSource(t)
 	root := t.TempDir()
 	secrets := filepath.Join(root, ".agentfactory", "secrets")
 	for path, body := range map[string]string{
@@ -183,7 +183,7 @@ func TestGatewayConfigHasNoUserDatabase(t *testing.T) {
 
 	t.Run("an inherited database variable never reaches the gateway", func(t *testing.T) {
 		for _, mode := range []string{"api-key", "codex-subscription"} {
-			obs := gatewayLaunchUnderInheritedDBEnv(t, src, mode)
+			obs := gatewayLaunchUnderInheritedDBEnv(t, mode)
 			for _, name := range gatewayDBEnvNames {
 				if _, ok := obs.env[name]; ok {
 					t.Errorf("%s launch: the inherited %s reached litellm: %s", mode, name, consequence)

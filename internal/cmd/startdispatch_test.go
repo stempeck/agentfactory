@@ -67,7 +67,7 @@ func TestStartDispatch_AbsentConfigFriendlySkip(t *testing.T) {
 	}
 }
 
-// HIGH-1: the install-default dispatch.json (empty repos + empty mappings) fails
+// HIGH-1: an unfilled dispatch.json (empty repos + empty mappings) fails
 // validateDispatchConfig with ErrMissingField and must also friendly-skip.
 func TestStartDispatch_EmptyDefaultConfigFriendlySkip(t *testing.T) {
 	root := t.TempDir()
@@ -75,11 +75,100 @@ func TestStartDispatch_EmptyDefaultConfigFriendlySkip(t *testing.T) {
 
 	fake, _ := setupHermeticSessions(t)
 
-	if err := startDispatch(&cobra.Command{}, root, fake); err != nil {
-		t.Fatalf("empty-default dispatch.json must friendly-skip, got error: %v", err)
+	cmd := &cobra.Command{}
+	var out, errBuf bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&errBuf)
+
+	if err := startDispatch(cmd, root, fake); err != nil {
+		t.Fatalf("unfilled dispatch.json must friendly-skip, got error: %v", err)
 	}
 	if opRecorded(fake.ops, "NewSession "+dispatchSessionName) {
-		t.Errorf("empty-default config must not launch a session; ops=%v", fake.ops)
+		t.Errorf("unfilled config must not launch a session; ops=%v", fake.ops)
+	}
+	if want := "not configured: missing required field: dispatch config must have at least one repo"; !strings.Contains(out.String(), want) {
+		t.Errorf("the skip line must name the missing field %q; got %q", want, out.String())
+	}
+}
+
+func TestStartDispatch_NotConfiguredNamesTheMissingField(t *testing.T) {
+	t.Run("missing repos", func(t *testing.T) {
+		root := t.TempDir()
+		writeDispatchJSON(t, root, `{"repos":[],"trigger_label":"agentic","mappings":[{"labels":["bug"],"agent":"worker"}]}`)
+		fake, _ := setupHermeticSessions(t)
+		cmd, out, errBuf := phase3Cmd()
+
+		if err := startDispatch(cmd, root, fake); err != nil {
+			t.Fatalf("a not-configured dispatch.json must friendly-skip, got error: %v", err)
+		}
+		want := "skipping dispatch (dispatch.json not configured: missing required field: dispatch config must have at least one repo)\n"
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("stdout = %q, want it to contain %q", out.String(), want)
+		}
+		if combined := out.String() + errBuf.String(); strings.Contains(combined, "warning") {
+			t.Errorf("a not-configured dispatch.json must not warn; got %q", combined)
+		}
+		if opRecorded(fake.ops, "NewSession "+dispatchSessionName) {
+			t.Errorf("a not-configured dispatch.json must not launch a session; ops=%v", fake.ops)
+		}
+	})
+
+	t.Run("absent file", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(root, ".agentfactory"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		fake, _ := setupHermeticSessions(t)
+		cmd, out, _ := phase3Cmd()
+
+		if err := startDispatch(cmd, root, fake); err != nil {
+			t.Fatalf("absent dispatch.json must friendly-skip, got error: %v", err)
+		}
+		if got := out.String(); got != "skipping dispatch (dispatch.json not configured)\n" {
+			t.Errorf("absent dispatch.json stdout = %q, want exactly %q", got, "skipping dispatch (dispatch.json not configured)\n")
+		}
+	})
+}
+
+func TestStartDispatch_WarnsWhenAMappingNamesAMissingAgent(t *testing.T) {
+	const dispatchBody = `{"repos":["acme/widget"],"trigger_label":"agentic","mappings":[{"labels":["bug"],"agent":"worker"}],"interval_seconds":300}`
+	const warnPrefix = "warning: dispatch cycles will fail until this is fixed:"
+	for _, c := range []struct {
+		name     string
+		agents   string
+		wantWarn []string
+	}{
+		{"mapped agent missing", agentsBody("manager"), []string{warnPrefix, `unknown agent "worker"`}},
+		{"no agents.json", "", []string{warnPrefix, "agents.json"}},
+		{"mapped agent and notify agent present", agentsBody("worker", "manager"), nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeDispatchJSON(t, root, dispatchBody)
+			if c.agents != "" {
+				writeAgentsJSON(t, root, c.agents)
+			}
+			fake, _ := setupHermeticSessions(t)
+			cmd, out, errBuf := phase3Cmd()
+
+			if err := startDispatch(cmd, root, fake); err != nil {
+				t.Fatalf("startDispatch must launch anyway and return nil, got: %v", err)
+			}
+			if !opRecorded(fake.ops, "NewSession "+dispatchSessionName) {
+				t.Errorf("the dispatcher must still launch; ops=%v", fake.ops)
+			}
+			if c.wantWarn == nil {
+				if combined := out.String() + errBuf.String(); strings.Contains(combined, "warning") {
+					t.Errorf("a config whose cycles will pass must not warn; got %q", combined)
+				}
+				return
+			}
+			for _, want := range c.wantWarn {
+				if !strings.Contains(errBuf.String(), want) {
+					t.Errorf("stderr = %q, want it to contain %q", errBuf.String(), want)
+				}
+			}
+		})
 	}
 }
 

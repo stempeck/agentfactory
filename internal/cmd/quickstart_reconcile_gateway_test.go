@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -9,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -176,8 +178,8 @@ exit "$STUB_PIP_RC"
 // --- AC #5 bullet 2: write ordering -------------------------------------------------------------
 
 // TestQuickstartLoginGuardBodyIsRelaunchOnly pins K15-b: the login-shell guard body must contain
-// ONLY the relaunch-script invocation — the inline `tmux has-session -t =litellm || …` check must
-// be dropped, since the relaunch script now no-ops on its own via internal has-session logic.
+// ONLY the relaunch-script invocation. The generated script's first act is its own session check,
+// so a check in the guard would only repeat it.
 func TestQuickstartLoginGuardBodyIsRelaunchOnly(t *testing.T) {
 	root := findModuleRoot(t)
 	setup := setupLitellmSource(t, root)
@@ -298,25 +300,18 @@ func TestQuickstartHasSessionBareFormNeverAppears(t *testing.T) {
 
 // --- AC #5 bullet 1: identity JSON + launch.json harness ----------------------------------------
 
-// relaunchWriterSource extracts the gateway-relaunch.sh writer block from setup_litellm()'s
-// source — from the `local relaunch_script=...` declaration through the `chmod 0700
-// "$relaunch_script"` line, inclusive. This bounding pair is stable across the K10 diff: the
-// heredocs' CONTENT gains the --identity branch and the launch.json write, but the declaration
-// and the chmod line bracket the whole writer both before and after that change.
-func relaunchWriterSource(t *testing.T, setup string) string {
+// relaunchWriterSource returns the body of quickstart.sh's _write_gateway_relaunch_script, between
+// its opening `{` line and its closing `}`. Callers splice it into a wrapper function of their own
+// and then print "$relaunch_script", so the body must bind relaunch_script itself.
+func relaunchWriterSource(t *testing.T) string {
 	t.Helper()
-	const startMarker = `local relaunch_script="$factory_root/.agentfactory/gateway-relaunch.sh"`
-	start := strings.Index(setup, startMarker)
-	if start < 0 {
-		t.Fatal("could not find the gateway-relaunch.sh writer's start (`local relaunch_script=...`) in setup_litellm()")
+	fn := topLevelShellFunction(quickstartScriptContent(t), "_write_gateway_relaunch_script")
+	if fn == "" {
+		t.Fatal("quickstart.sh does not define _write_gateway_relaunch_script() at top level")
 	}
-	const endMarker = `chmod 0700 "$relaunch_script"`
-	relIdx := strings.Index(setup[start:], endMarker)
-	if relIdx < 0 {
-		t.Fatal("could not find `chmod 0700 \"$relaunch_script\"` after the writer's start in setup_litellm()")
-	}
-	end := start + relIdx + len(endMarker)
-	return setup[start:end]
+	start := strings.Index(fn, "{\n")
+	end := strings.LastIndex(fn, "\n}")
+	return fn[start+2 : end]
 }
 
 // shq shell-quotes a string for safe embedding in a single-quoted bash literal.
@@ -325,13 +320,14 @@ func shq(s string) string {
 }
 
 // hermeticGatewayBinDir extends hermeticCodexBinDir with the additional real coreutils the
-// gateway-relaunch.sh writer's own text needs to actually execute (`cat >`/`cat >>` to perform
-// the heredoc writes, `chmod`/`mkdir` for the file-mode and .runtime/gateway/ setup) — none of
-// which the codex-consent harness ever needed, since it never writes a file to disk.
+// generated relaunch scripts and their writers need to actually execute. The PATH is exclusive, so
+// a tool missing here silently changes what the script does: without flock the launch lock is
+// skipped, and without sort or awk the telemetry version check refuses every version.
 func hermeticGatewayBinDir(t *testing.T) string {
 	t.Helper()
 	bin := hermeticCodexBinDir(t)
-	for _, tool := range []string{"cat", "chmod", "mkdir", "rm", "mv", "sed", "tr", "od", "openssl", "date", "dirname", "basename", "head"} {
+	for _, tool := range []string{"cat", "chmod", "mkdir", "rm", "mv", "sed", "tr", "od", "openssl", "date", "dirname", "basename", "head",
+		"sort", "awk", "sha256sum", "readlink"} {
 		real, err := exec.LookPath(tool)
 		if err != nil {
 			t.Fatalf("resolving real %s for the hermetic gateway bin dir: %v", tool, err)
@@ -340,19 +336,100 @@ func hermeticGatewayBinDir(t *testing.T) string {
 			t.Fatalf("symlinking %s into the hermetic gateway bin dir: %v", tool, err)
 		}
 	}
+	if err := os.Symlink(flockTool(t), filepath.Join(bin, "flock")); err != nil {
+		t.Fatalf("symlinking flock into the hermetic gateway bin dir: %v", err)
+	}
 	return bin
 }
 
-// writeIdentityStubs writes stub `litellm` and `tmux` binaries into bin, generalizing the
-// hermeticCodexBinDir/writeCodexStub idiom (those two helpers are already mechanism-generic,
-// nothing codex-specific in them — reused here rather than duplicated). The tmux stub logs every
-// invocation to TMUX_LOG and is controlled by TMUX_HAS_SESSION / TMUX_PANE_PID env vars.
+// portableToolsDir is TestMain's process-lifetime directory for the tools the suite builds itself.
+var portableToolsDir string
+
+var portableFlock struct {
+	once sync.Once
+	path string
+	err  error
+}
+
+// flockTool returns the host's flock(1), or a build of internal/testsupport/flock on a host that
+// has none, as vanilla macOS has none. The build happens once per test binary.
+func flockTool(t *testing.T) string {
+	t.Helper()
+	if real, err := exec.LookPath("flock"); err == nil {
+		return real
+	}
+	root := findModuleRoot(t)
+	portableFlock.once.Do(func() {
+		portableFlock.path = filepath.Join(portableToolsDir, "flock")
+		build := exec.Command("go", "build", "-o", portableFlock.path, "./internal/testsupport/flock")
+		build.Dir = root
+		if out, err := build.CombinedOutput(); err != nil {
+			portableFlock.err = fmt.Errorf("%w\n%s", err, out)
+		}
+	})
+	if portableFlock.err != nil {
+		t.Fatalf("building internal/testsupport/flock for a host without flock(1): %v", portableFlock.err)
+	}
+	return portableFlock.path
+}
+
+// writeIdentityStubs writes stub `litellm`, `openobserve`, `webui` and `tmux` binaries into bin,
+// generalizing the hermeticCodexBinDir/writeCodexStub idiom. `litellm`, `openobserve` and `webui`
+// append their argv to STUB_LOG; the tmux stub appends to TMUX_LOG.
+//
+// The tmux stub answers has-session from the single TMUX_HAS_SESSION flag unless TMUX_STATE_DIR is
+// set. With TMUX_STATE_DIR it keeps one directory per session, so one service can be present while
+// the other is absent, `-t =name` matches exactly while a bare `-t name` matches a prefix (as tmux
+// does), and a second new-session of the same name fails as tmux's duplicate-name refusal does.
+// STUB_NEW_SESSION_BLOCK=<path> makes new-session touch <path>.started and wait for
+// <path>.release before creating the session, so a concurrency test controls the interleaving.
+// STUB_LITELLM_PROBE_WAIT=<path> does the same for `litellm --version`. Both waits end when
+// <path>.started disappears, so a stub orphaned by a killed run exits with its test's temp dir.
 func writeIdentityStubs(t *testing.T, bin string) {
 	t.Helper()
-	writeCodexStub(t, bin, "litellm", `if [ "$1" = "--version" ]; then echo "litellm-fake 1.93.0"; fi
+	writeCodexStub(t, bin, "litellm", `echo "litellm $*" >> "${STUB_LOG:-/dev/null}"
+if [ "$1" = "--version" ]; then
+  if [ -n "${STUB_LITELLM_PROBE_WAIT:-}" ]; then
+    : > "$STUB_LITELLM_PROBE_WAIT.started"
+    while [ ! -e "$STUB_LITELLM_PROBE_WAIT.release" ] && [ -e "$STUB_LITELLM_PROBE_WAIT.started" ]; do sleep 0.05; done
+  fi
+  printf '%s\n' "${STUB_LITELLM_VERSION-litellm-fake 1.93.0}"
+fi
+exit 0
+`)
+	writeCodexStub(t, bin, "openobserve", `echo "openobserve $*" >> "${STUB_LOG:-/dev/null}"
+if [ "$1" = "--version" ]; then echo "openobserve ${STUB_OO_VERSION-v1.2.0}"; fi
+exit 0
+`)
+	writeCodexStub(t, bin, "webui", `echo "webui $*" >> "${STUB_LOG:-/dev/null}"
 exit 0
 `)
 	writeCodexStub(t, bin, "tmux", `echo "tmux $*" >> "${TMUX_LOG:-/dev/null}"
+if [ -n "${TMUX_STATE_DIR:-}" ]; then
+  target="" name="" prev=""
+  for a in "$@"; do
+    case "$prev" in -t) target="$a" ;; -s) name="$a" ;; esac
+    prev="$a"
+  done
+  case "$1" in
+    has-session)
+      case "$target" in
+        =*) [ -d "$TMUX_STATE_DIR/${target#=}" ] && exit 0 || exit 1 ;;
+      esac
+      for s in "$TMUX_STATE_DIR/$target"*; do [ -d "$s" ] && exit 0; done
+      exit 1 ;;
+    new-session)
+      if [ -n "${STUB_NEW_SESSION_BLOCK:-}" ]; then
+        : > "$STUB_NEW_SESSION_BLOCK.started"
+        while [ ! -e "$STUB_NEW_SESSION_BLOCK.release" ] && [ -e "$STUB_NEW_SESSION_BLOCK.started" ]; do sleep 0.02; done
+      fi
+      mkdir "$TMUX_STATE_DIR/$name" 2>/dev/null || { echo "duplicate session: $name" >&2; exit 1; }
+      exit 0 ;;
+    kill-session) rm -rf "$TMUX_STATE_DIR/${target#=}"; exit 0 ;;
+    list-panes) echo "${TMUX_PANE_PID:-4242}"; exit 0 ;;
+    *) exit 0 ;;
+  esac
+fi
 case "$1" in
   has-session) [ "${TMUX_HAS_SESSION:-0}" = "1" ] && exit 0 || exit 1 ;;
   list-panes) echo "${TMUX_PANE_PID:-4242}"; exit 0 ;;
@@ -366,9 +443,7 @@ esac
 // real file's mode bits. This extracts the real writer heredocs, executes them for real (writing
 // an actual gateway-relaunch.sh to a temp factory root), then runs the generated script.
 func TestGatewayRelaunchScriptIdentityAndLaunchJSON(t *testing.T) {
-	root := findModuleRoot(t)
-	setup := setupLitellmSource(t, root)
-	writer := relaunchWriterSource(t, setup)
+	writer := relaunchWriterSource(t)
 
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, ".agentfactory", "secrets"), 0o755); err != nil {
@@ -395,6 +470,19 @@ func TestGatewayRelaunchScriptIdentityAndLaunchJSON(t *testing.T) {
 	bin := hermeticGatewayBinDir(t)
 	writeIdentityStubs(t, bin)
 	tmuxLog := filepath.Join(t.TempDir(), "tmux.log")
+	stubLog := filepath.Join(t.TempDir(), "stub.log")
+	versionProbes := func() int {
+		t.Helper()
+		data, err := os.ReadFile(stubLog)
+		if err != nil {
+			t.Fatalf("reading the litellm stub log: %v", err)
+		}
+		n := strings.Count(string(data), "litellm --version")
+		if err := os.WriteFile(stubLog, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
 
 	script := "set -euo pipefail\n" +
 		"_write_relaunch() {\n" +
@@ -408,7 +496,7 @@ func TestGatewayRelaunchScriptIdentityAndLaunchJSON(t *testing.T) {
 		"\"$script_path\" --identity\n"
 
 	cmd := exec.Command("bash", "-c", script)
-	cmd.Env = hermeticCodexEnv(bin, "TMUX_LOG="+tmuxLog)
+	cmd.Env = hermeticCodexEnv(bin, "TMUX_LOG="+tmuxLog, "STUB_LOG="+stubLog)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("writing+running gateway-relaunch.sh --identity failed: %v\n%s", err, out)
@@ -426,6 +514,9 @@ func TestGatewayRelaunchScriptIdentityAndLaunchJSON(t *testing.T) {
 	if strings.Contains(string(out), fakeOpenAIKey) || strings.Contains(string(out), fakeMasterKey) {
 		t.Error("--identity output leaked secret bytes")
 	}
+	if n := versionProbes(); n != 1 {
+		t.Errorf("--identity ran litellm --version %d times, want 1", n)
+	}
 
 	// Second run, no args: a successful tmux new-session must write launch.json (identity fields +
 	// launched_at + pane_pid) under 0600, per K10-c.
@@ -440,7 +531,7 @@ func TestGatewayRelaunchScriptIdentityAndLaunchJSON(t *testing.T) {
 		"script_path=\"$(_write_relaunch2 " + shq(dir) + " 45999 api-key)\"\n" +
 		"\"$script_path\"\n"
 	cmd2 := exec.Command("bash", "-c", launchScript)
-	cmd2.Env = hermeticCodexEnv(bin, "TMUX_LOG="+tmuxLog, "TMUX_HAS_SESSION=0", "TMUX_PANE_PID=9999")
+	cmd2.Env = hermeticCodexEnv(bin, "TMUX_LOG="+tmuxLog, "STUB_LOG="+stubLog, "TMUX_HAS_SESSION=0", "TMUX_PANE_PID=9999")
 	out2, err2 := cmd2.CombinedOutput()
 	if err2 != nil {
 		t.Fatalf("running gateway-relaunch.sh (no args, launch path) failed: %v\n%s", err2, out2)
@@ -466,6 +557,12 @@ func TestGatewayRelaunchScriptIdentityAndLaunchJSON(t *testing.T) {
 		if _, ok := launch[field]; !ok {
 			t.Errorf("launch.json missing field %q; got: %v", field, launch)
 		}
+	}
+	if pid, ok := launch["pane_pid"].(float64); !ok || pid != 9999 {
+		t.Errorf("launch.json pane_pid = %#v, want the JSON number 9999: `af gateway auth status` decodes it as a number", launch["pane_pid"])
+	}
+	if n := versionProbes(); n != 1 {
+		t.Errorf("the launch path ran litellm --version %d times, want 1", n)
 	}
 }
 
@@ -510,7 +607,7 @@ if [ "$1" = "--identity" ]; then
 fi
 echo "launch $*" >> "${LAUNCH_LOG:-/dev/null}"
 mkdir -p "${STUB_FACTORY_ROOT:-/tmp}/.runtime/gateway"
-printf '{"v":1,"mode":"api-key","config_sha256":"%s","litellm_version":"1.93.0","credential_ref":"ref","port":4000,"factory_root":"%s","launched_at":1,"pane_pid":"${STUB_PANE_PID:-4242}"}' \
+printf '{"v":1,"mode":"api-key","config_sha256":"%s","litellm_version":"1.93.0","credential_ref":"ref","port":4000,"factory_root":"%s","launched_at":1,"pane_pid":${STUB_PANE_PID:-4242}}' \
   "${STUB_IDENTITY_SHA:-aaa}" "${STUB_FACTORY_ROOT:-/tmp}" > "${STUB_FACTORY_ROOT:-/tmp}/.runtime/gateway/launch.json"
 exit 0
 `
@@ -551,7 +648,7 @@ func TestQuickstartReconcileGatewayRestartsOnIdentityMismatch(t *testing.T) {
 			t.Fatal(err)
 		}
 		// Pre-seed a launch.json whose config_sha256 differs from the stub's --identity report.
-		seeded := `{"v":1,"mode":"api-key","config_sha256":"OLD","litellm_version":"1.93.0","credential_ref":"ref","port":4000,"factory_root":"` + dir + `","launched_at":1,"pane_pid":"1"}`
+		seeded := `{"v":1,"mode":"api-key","config_sha256":"OLD","litellm_version":"1.93.0","credential_ref":"ref","port":4000,"factory_root":"` + dir + `","launched_at":1,"pane_pid":1}`
 		if err := os.WriteFile(filepath.Join(dir, ".runtime", "gateway", "launch.json"), []byte(seeded), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -768,5 +865,58 @@ func TestQuickstartGatewayStopTrapComposesWithCleanup(t *testing.T) {
 	if _, statErr := os.Stat(sentinel); !os.IsNotExist(statErr) {
 		t.Errorf("sentinel CLEANUP_DIRS entry %s still exists after the script exited — "+
 			"_reconcile_gateway's EXIT trap clobbered the global `trap cleanup EXIT` instead of composing with it (JC-8)", sentinel)
+	}
+}
+
+// TestReconcileGatewayWaitsForAHeldRelaunchLock: a login shell can take the relaunch lock in the
+// window after _reconcile_gateway stops the gateway. The bootstrap's own relaunch then has to
+// wait for it and launch, not exit silently and report a cause it never had.
+func TestReconcileGatewayWaitsForAHeldRelaunchLock(t *testing.T) {
+	r := newRelaunchRig(t)
+	r.seedGateway("api-key")
+	port := freeLoopbackPort(t)
+	script := r.writeGatewayScript(port)
+	holdRelaunchLock(t, r, 2)
+
+	call := fmt.Sprintf("LITELLM_PORT=%d\ncd %s\n_reconcile_gateway %s\n", port, shq(r.root), shq(script))
+	cmd := exec.Command("bash", "-c", reconcileHarness(t, quickstartScriptContent(t))+call)
+	cmd.Env = r.env()
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("_reconcile_gateway failed: %v\n%s", err, out)
+	}
+	if n := countLines(r.calls(), "tmux new-session"); n != 1 {
+		t.Errorf("tmux new-session count = %d, want 1: the bootstrap's relaunch must wait out a held lock\ncalls:\n%s\noutput:\n%s",
+			n, strings.Join(r.calls(), "\n"), out)
+	}
+	if strings.Contains(string(out), "missing subscription handle") {
+		t.Errorf("_reconcile_gateway reported a missing handle that was present:\n%s", out)
+	}
+}
+
+// TestQuickstartBootstrapRelaunchCallersWaitForTheLock: only the two bootstrap callers that stop
+// the gateway and relaunch it pass --wait. The login guard must stay non-blocking, or every login
+// shell would queue behind a launching one.
+func TestQuickstartBootstrapRelaunchCallersWaitForTheLock(t *testing.T) {
+	content := quickstartScriptContent(t)
+	reconcile := extractShellFunction(content, "_reconcile_gateway")
+	if !strings.Contains(reconcile, `"$relaunch_script" --wait`+"\n") {
+		t.Errorf("_reconcile_gateway does not relaunch with --wait:\n%s", reconcile)
+	}
+	if strings.Contains(reconcile, "missing subscription handle") {
+		t.Error("_reconcile_gateway still guesses a missing handle as the cause; the script prints its own reason")
+	}
+	converge := topLevelShellFunction(content, "converge_present_components")
+	if !strings.Contains(converge, ".agentfactory/gateway-relaunch.sh --wait || log_warn") {
+		t.Errorf("converge_present_components does not relaunch the gateway with --wait:\n%s", converge)
+	}
+	setup := setupLitellmSource(t, findModuleRoot(t))
+	bi := strings.Index(setup, "# BEGIN agentfactory litellm login guard")
+	ei := strings.Index(setup, "# END agentfactory litellm login guard")
+	if bi < 0 || ei < bi {
+		t.Fatal("login guard markers not found in setup_litellm()")
+	}
+	if strings.Contains(setup[bi:ei], "--wait") {
+		t.Errorf("the login guard passes --wait; login shells must not wait for the lock:\n%s", setup[bi:ei])
 	}
 }

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -69,6 +71,128 @@ func (r *decisionIntakeRound) readPRs() (decisionIntakePRsJSON, decisionIntakePR
 		cur.PRsThrough = newest.Format(time.RFC3339)
 	}
 	return src, cur
+}
+
+type decisionIntakeDiscussions struct {
+	replies  []decisionIntakePRReplyJSON
+	unlinked []decisionIntakeUnlinkedJSON
+	resolved []decisionIntakeResolvedJSON
+	deferred map[string]bool // decision ids readStale must not list this round
+	err      string
+}
+
+// readDiscussions is its own step, outside readPRs' early returns, so a failed or truncated listing
+// still reads the replies of every open question. One deadline bounds all the reads of a round.
+func (r *decisionIntakeRound) readDiscussions(open map[int]bool) decisionIntakeDiscussions {
+	out := decisionIntakeDiscussions{replies: []decisionIntakePRReplyJSON{}, unlinked: []decisionIntakeUnlinkedJSON{},
+		resolved: []decisionIntakeResolvedJSON{}, deferred: map[string]bool{}}
+	want := map[int]bool{}
+	for _, d := range r.ledger {
+		if d.Kind != decision.KindReview || d.PR == nil {
+			continue
+		}
+		switch {
+		case d.Status == decision.StatusOpen || d.Status == decision.StatusRephrasing:
+			want[d.PR.Num] = true
+		case d.Status == decision.StatusSettled && open[d.PR.Num]:
+			want[d.PR.Num] = true
+		}
+	}
+	ctx, cancel := context.WithTimeout(r.v.ctx, decisionIntakeDiscussionDeadline)
+	defer cancel()
+	read := map[int]prDiscussion{}
+	var unread []string
+	var firstErr error
+	for _, n := range slices.Sorted(maps.Keys(want)) {
+		var err error = errors.New(decisionIntakeNoRepoError)
+		if r.repo != "" {
+			if err = ctx.Err(); err == nil {
+				var disc prDiscussion
+				if disc, err = ghPRDiscussion(ctx, r.repo, n); err == nil {
+					read[n] = disc
+				}
+			}
+		}
+		if err != nil {
+			unread = append(unread, fmt.Sprintf("#%d", n))
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	for _, d := range r.ledger {
+		if d.Kind != decision.KindReview || d.PR == nil {
+			continue
+		}
+		n := d.PR.Num
+		disc, ok := read[n]
+		switch {
+		case d.Status == decision.StatusOpen || d.Status == decision.StatusRephrasing:
+			if !ok {
+				out.deferred[d.ID] = true
+				continue
+			}
+			r.projectOpen(&out, d, disc)
+		case d.Status == decision.StatusSettled && ok && open[n]:
+			r.projectSettled(&out, d, disc)
+		}
+	}
+	// With no repository prs already carries decisionIntakeNoRepoError; a second line would repeat it.
+	if len(unread) > 0 && r.repo != "" {
+		out.err = fmt.Sprintf("could not read the replies on pull request %s: %v", strings.Join(unread, ", "), firstErr)
+	}
+	return out
+}
+
+func (r *decisionIntakeRound) projectOpen(out *decisionIntakeDiscussions, d decision.Decision, disc prDiscussion) {
+	n := d.PR.Num
+	f := decisionReviewInputs(r.ledger, d.ID, n)
+	if a := decisionLink(d); a != 0 {
+		th := disc.threadHolding(a)
+		if th == nil {
+			// The verb refuses every reply of a decision whose asking comment is gone, so none is offered.
+			out.unlinked = append(out.unlinked, decisionIntakeUnlinkedJSON{Decision: d.ID, PR: n, Comments: []string{},
+				Reason: fmt.Sprintf("comment %d is not on pull request #%d", a, n)})
+			return
+		}
+		if c := decisionLinkedCandidate(d, disc, f); c != nil {
+			out.replies = append(out.replies, decisionIntakeReply(d, a, *c, th.Resolved, ""))
+			out.deferred[d.ID] = true
+		} else if th.Resolved {
+			out.resolved = append(out.resolved, decisionIntakeResolvedJSON{Decision: d.ID, PR: n, Comment: a})
+		}
+		return
+	}
+	entry := decisionIntakeUnlinkedJSON{Decision: d.ID, PR: n, Comments: []string{}}
+	for _, c := range decisionUnlinkedCandidates(d, disc, f) {
+		if len(entry.Comments) == decisionIntakeUnlinkedMax {
+			entry.More++
+			continue
+		}
+		entry.Comments = append(entry.Comments, c.URL)
+	}
+	if len(entry.Comments) > 0 {
+		out.deferred[d.ID] = true
+	}
+	out.unlinked = append(out.unlinked, entry)
+}
+
+// projectSettled lists the first eligible reply after the settling comment, which may be the answer
+// the settlement missed. A named-comment settlement has no thread to read on.
+func (r *decisionIntakeRound) projectSettled(out *decisionIntakeDiscussions, d decision.Decision, disc prDiscussion) {
+	a := decisionLink(d)
+	th := disc.threadHolding(a)
+	if th == nil {
+		return
+	}
+	if c := decisionLinkedCandidate(d, disc, decisionReviewInputs(r.ledger, d.ID, d.PR.Num)); c != nil {
+		out.replies = append(out.replies, decisionIntakeReply(d, a, *c, th.Resolved, d.Settlement.Ref))
+	}
+}
+
+func decisionIntakeReply(d decision.Decision, asked int64, c decision.Comment, resolved bool, after string) decisionIntakePRReplyJSON {
+	return decisionIntakePRReplyJSON{Decision: d.ID, PR: d.PR.Num, Comment: asked, ID: c.ID, URL: c.URL,
+		CreatedAt: decisionWireTime(c.CreatedAt), ByFactoryLogin: c.ViewerDidAuthor, Resolved: resolved, After: after}
 }
 
 func (r *decisionIntakeRound) readAgents() decisionIntakeAgentsJSON {
@@ -200,7 +324,7 @@ func (r *decisionIntakeRound) toDeliverEntry(d decision.Decision) (decisionIntak
 // but one unreadable PR does not hide the others. A pull request in the round's open listing needs
 // no call of its own; one absent from it is still asked about, because absence is no evidence that
 // it merged or closed.
-func (r *decisionIntakeRound) readStale(branches *decisionIntakeBranchRead, open map[int]bool) decisionIntakeStaleJSON {
+func (r *decisionIntakeRound) readStale(branches *decisionIntakeBranchRead, open map[int]bool, deferred map[string]bool) decisionIntakeStaleJSON {
 	src := decisionIntakeStaleJSON{State: decision.SourceStateOK, Items: []decisionIntakeStaleItemJSON{}}
 	onOrigin, fetched := branches.originBranches()
 	var unread []string
@@ -213,6 +337,10 @@ func (r *decisionIntakeRound) readStale(branches *decisionIntakeBranchRead, open
 		switch derived.Status {
 		case decision.StatusOpen, decision.StatusRephrasing, decision.StatusAnswered, decision.StatusFailed:
 		default:
+			continue
+		}
+		// A question with replies still to read, or on a pull request whose replies went unread, is not stale yet.
+		if deferred[d.ID] {
 			continue
 		}
 		if d.PR != nil && r.repo != "" && !open[d.PR.Num] {

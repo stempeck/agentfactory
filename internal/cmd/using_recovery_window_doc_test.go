@@ -61,3 +61,24 @@ func TestUsingRecoveryWindowReset(t *testing.T) {
 		}
 	})
 }
+
+// TestUsingRecovery_RecoveringNamesTheReStallHalt holds PR #902 T1: the breaker has two halts, and
+// `recovering` reflects only the re-stall one, so the manual must say which.
+func TestUsingRecovery_RecoveringNamesTheReStallHalt(t *testing.T) {
+	var found bool
+	for _, s := range t5RecoverySentences(t) {
+		if !strings.Contains(s, "`recovering` lasts while") {
+			continue
+		}
+		found = true
+		if !strings.Contains(s, "max_attempts") {
+			t.Errorf("the `recovering` sentence does not name the re-stall halt (`max_attempts`):\n%s", s)
+		}
+		if !strings.Contains(strings.ToLower(s), "rate cap") {
+			t.Errorf("the `recovering` sentence does not say the rate cap is not reflected:\n%s", s)
+		}
+	}
+	if !found {
+		t.Fatal("USING_RECOVERY.md has no sentence containing \"`recovering` lasts while\"")
+	}
+}

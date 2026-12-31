@@ -798,12 +798,27 @@ needs = ["phase-6-implement-green"]
 description = """
 **MANDATORY GATE CHECK** — Do NOT close this step until the check passes.
 
-Run this command:
+Run this command. `<TEST_PATTERN_CMD>` is the bare runner command, as phase 5 runs it: no pipe after it (no `| head`, `| tail` or `| grep`) and no `-json`. The gate captures the whole output itself and prints its last 20 lines when it fails. A reader that closes early kills a green run, and trimmed or JSON output hides the tests that ran.
 ```bash
-<TEST_PATTERN_CMD> 2>&1 | grep -qiE "pass|ok" && echo "GATE 6 PASS" || echo "GATE 6 FAIL: return to phase-6-implement-green, attempt N+1"
+# The runner's exit status is the verdict: a red run's output often says PASS or ok somewhere.
+OUT=$( ( set -o pipefail; <TEST_PATTERN_CMD> ) 2>&1 ); RC=$?
+NO_TESTS='no tests to run|no test files|running 0 tests|^No tests found|^Tests: +[0-9]+ skipped, [0-9]+ total|^(=+ )?[0-9]+ skipped(, [0-9]+ deselected)?(, [0-9]+ warnings?)? in |^[[:space:]]+[^[:space:]]+[[:space:]]+coverage: 0[.]0% of statements$'
+# A non-zero exit is an attempt unless the whole run collected nothing and nothing failed: another package's no-test-files line, or a red test's own output, must not excuse a red run.
+NONE_COLLECTED='^(=+ )?no tests ran in |^No tests found|^(=+ )?[0-9]+ deselected(, [0-9]+ warnings?)? in '
+FAILED='[1-9][0-9]* (failed|errors?)|^--- FAIL|^FAIL([[:space:]]|$)'
+RAN='^ok[[:space:]]|[1-9][0-9]* passed'
+if [ "$RC" -eq 141 ]; then
+  printf '%s\\n' "$OUT" | tail -n 20; echo "GATE 6 FAIL: a reader closed the pipe early and killed the runner (exit 141): drop the pipe after TEST_PATTERN_CMD, then run this gate again"
+elif [ "$RC" -ne 0 ] && ! { printf '%s\\n' "$OUT" | grep -qE "$NONE_COLLECTED" && ! printf '%s\\n' "$OUT" | grep -qE "$RAN|$FAILED"; }; then
+  printf '%s\\n' "$OUT" | tail -n 20; echo "GATE 6 FAIL: the target tests exited $RC: return to phase-6-implement-green, attempt N+1"
+elif [ "$RC" -ne 0 ] || { printf '%s\\n' "$OUT" | grep -qE "$NO_TESTS" && ! printf '%s\\n' "$OUT" | grep -E "$RAN" | grep -qvE "$NO_TESTS"; }; then
+  printf '%s\\n' "$OUT" | tail -n 20; echo "GATE 6 FAIL: no target test ran: make TEST_PATTERN_CMD select the target tests, then run this gate again (if it trims its output with tail or head, or uses -json, drop that: this gate reads the full text output)"
+else
+  echo "GATE 6 PASS"
+fi
 ```
 
-**If FAIL**: Return to phase-6-implement-green with incremented attempt counter. Do NOT proceed.
+**If FAIL**: Return to phase-6-implement-green with incremented attempt counter. Do NOT proceed. A "no target test ran" FAIL is not an attempt: fix TEST_PATTERN_CMD and run this gate again. Nor is an exit-141 FAIL: drop the pipe and run this gate again.
 **If PASS**: Close this step and continue."""
 
 [[steps]]

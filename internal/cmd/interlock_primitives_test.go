@@ -3,6 +3,7 @@ package cmd
 import (
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/stempeck/agentfactory/internal/session"
@@ -28,6 +29,8 @@ func TestDecorator_AgentUpWatchdog_Backstop(t *testing.T) {
 	ws := session.WatchdogSessionName()
 	fake.present[ws] = true
 	fake.running[ws] = false // zombie: session present but `af` not running
+	// Owned, so the refusal under test is the decorator's and not the ownership rule's.
+	fake.env[ws] = map[string]string{"AF_ROOT": "/factory/root"}
 
 	cmd, _ := newTestCmd()
 	scope, agentsCfg := knownScope("alpha")
@@ -82,8 +85,9 @@ func TestDone_SelfTerminate_Allowed(t *testing.T) {
 	dir := t.TempDir()
 	sid := session.SessionName("manager") // == session.SessionName(AF_ROLE) => isSelfSession true
 	fake.present[sid] = true
+	fake.env[sid] = map[string]string{"AF_ROOT": dir}
 
-	terminateSession(sid, dir)
+	terminateSession(sid, dir, dir)
 
 	if !hasOp(fake.ops, "KillSession "+sid) {
 		t.Fatalf("self-terminate must be allowed through the decorator; ops=%v", fake.ops)
@@ -113,8 +117,9 @@ func TestDone_SelfSessionIdFallback_Allowed(t *testing.T) {
 	}
 	writeRuntimeFile(t, dir, "session_id", rawID)
 	fake.present[rawID] = true
+	fake.env[rawID] = map[string]string{"AF_ROOT": dir}
 
-	terminateSession(rawID, dir)
+	terminateSession(rawID, dir, dir)
 
 	if !hasOp(fake.ops, "KillSession "+rawID) {
 		t.Fatalf("D9: legit self-terminate via raw session_id must be allowed; ops=%v", fake.ops)
@@ -159,6 +164,7 @@ func TestDone_SelfTmuxSessionFallback_Allowed(t *testing.T) {
 	sid := "af-" + hashName(t.Name()) // production-shaped: af-test-* would read as Operator
 	fake.currentSession = sid         // signal 2: this process is running in that session
 	fake.present[sid] = true
+	fake.env[sid] = map[string]string{"AF_ROOT": dir}
 
 	// Precondition, asserted rather than assumed: the guard must really be engaged, or this test
 	// would pass on a permit set that refuses nothing.
@@ -169,7 +175,7 @@ func TestDone_SelfTmuxSessionFallback_Allowed(t *testing.T) {
 		t.Fatal("precondition: the other two permit axes must MISS, or this proves nothing")
 	}
 
-	terminateSession(sid, dir)
+	terminateSession(sid, dir, dir)
 
 	if !hasOp(fake.ops, "KillSession "+sid) {
 		t.Fatalf("G10: the AF_ROLE-less self-terminate must be allowed through the decorator; ops=%v", fake.ops)
@@ -208,12 +214,14 @@ func TestGuard_ForeignSessionRefusedOnEveryPermitAxis(t *testing.T) {
 
 			target := "af-victim-target"
 			fake.present[target] = true
+			// Owned, or the ownership refusal would fire first and these rows would pass vacuously.
+			fake.env[target] = map[string]string{"AF_ROOT": dir}
 
 			if callerAuthority() != AuthorityAgent {
 				t.Fatal("precondition: the guard only refuses in agent context")
 			}
 
-			terminateSession(target, dir)
+			terminateSession(target, dir, dir)
 
 			if hasOp(fake.ops, "KillSession "+target) {
 				t.Fatalf("an agent killed a session that is not its own; ops=%v", fake.ops)
@@ -238,50 +246,27 @@ func TestHandoff_AgentContext_Works(t *testing.T) {
 	}
 }
 
-// --- AC3/AC4: orphan-sweep seam + agent-context check (K10) ---
+// --- orphan-sweep seam recorder (the sweep tests are in orphan_sweep_test.go) ---
 
-// installPkillRecorder saves/overrides the runPkill package-var seam with a recorder and
-// restores it on cleanup, mirroring installSeamHygiene's save/override/Cleanup idiom. It
-// guarantees no real pgrep/process-kill exec runs against host processes in the default suite.
-func installPkillRecorder(t *testing.T) *[]string {
+type sweepLog struct {
+	Lists   int
+	Signals []sweepSignal
+}
+
+// installSweepRecorder counts listings as well as signals: with no candidate the signal record
+// stays empty, so only the listing count shows that a sweep ran.
+func installSweepRecorder(t *testing.T, cands ...claudeLaunch) *sweepLog {
 	t.Helper()
-	orig := runPkill
-	var calls []string
-	runPkill = func(pattern string) error {
-		calls = append(calls, pattern)
+	origList, origSignal := listClaudeLaunches, signalProcess
+	rec := &sweepLog{}
+	listClaudeLaunches = func() ([]claudeLaunch, error) {
+		rec.Lists++
+		return cands, nil
+	}
+	signalProcess = func(pid int, sig syscall.Signal) error {
+		rec.Signals = append(rec.Signals, sweepSignal{pid: pid, sig: sig})
 		return nil
 	}
-	t.Cleanup(func() { runPkill = orig })
-	return &calls
-}
-
-// TestOrphan_AgentContext_ZeroExec pins AC3: killOrphanedClaudeProcesses in agent context
-// returns BEFORE the runPkill seam — zero recorded calls, no real host exec.
-func TestOrphan_AgentContext_ZeroExec(t *testing.T) {
-	calls := installPkillRecorder(t)
-	t.Setenv("AF_ROLE", "manager")
-	t.Setenv("TMUX", "")
-
-	killOrphanedClaudeProcesses()
-
-	if len(*calls) != 0 {
-		t.Fatalf("agent context must never sweep host processes; runPkill calls=%v", *calls)
-	}
-}
-
-// TestPkillSeam_OperatorExercised pins AC3: an operator-context sweep reaches the seam exactly
-// once with the claude sweep pattern (still no real host exec because the seam is overridden).
-func TestPkillSeam_OperatorExercised(t *testing.T) {
-	calls := installPkillRecorder(t)
-	t.Setenv("AF_ROLE", "")
-	t.Setenv("TMUX", "")
-
-	killOrphanedClaudeProcesses()
-
-	if len(*calls) != 1 {
-		t.Fatalf("operator context must reach the seam exactly once; calls=%v", *calls)
-	}
-	if pat := (*calls)[0]; !strings.Contains(pat, "claude") || !strings.Contains(pat, "--dangerously-skip-permissions") {
-		t.Fatalf("seam must receive the claude sweep pattern; got %q", pat)
-	}
+	t.Cleanup(func() { listClaudeLaunches, signalProcess = origList, origSignal })
+	return rec
 }

@@ -1522,7 +1522,7 @@ func TestDecisionCommandRegistered(t *testing.T) {
 				names = append(names, sub.Name())
 			}
 			sort.Strings(names)
-			want := "answer,deliver,form,intake,list,note,raise,reopen,rephrase,restate,sweep,track,withdraw"
+			want := "answer,deliver,form,intake,list,note,raise,reopen,rephrase,restate,settle,sweep,track,withdraw"
 			if got := strings.Join(names, ","); got != want {
 				t.Errorf("decision subcommands = %s, want exactly %s", got, want)
 			}
@@ -1533,7 +1533,7 @@ func TestDecisionCommandRegistered(t *testing.T) {
 	}
 
 	viaVerbs := map[string]bool{"answer": true, "rephrase": true}
-	for _, verb := range []string{"list", "raise", "track", "answer", "rephrase", "restate", "note", "withdraw", "reopen", "deliver", "intake", "sweep"} {
+	for _, verb := range []string{"list", "raise", "track", "answer", "rephrase", "restate", "note", "withdraw", "reopen", "deliver", "intake", "sweep", "settle"} {
 		c, _, err := rootCmd.Find([]string{"decision", verb})
 		if err != nil || c.Name() != verb {
 			t.Errorf("rootCmd.Find(decision %s) = %q, %v", verb, c.Name(), err)
@@ -1576,6 +1576,21 @@ func TestDecisionCommandRegistered(t *testing.T) {
 			if f := c.Flags().Lookup(name); f == nil || f.Value.Type() != "stringArray" {
 				t.Errorf("decision raise --%s must be a stringArray flag (RL-13), got %v", name, f)
 			}
+		}
+	}
+	if c, _, err := rootCmd.Find([]string{"decision", "settle"}); err != nil || c.Name() != "settle" {
+		t.Errorf("rootCmd.Find(decision settle) = %q, %v", c.Name(), err)
+	} else {
+		if f := c.Flags().Lookup("review"); f == nil || f.Value.Type() != "stringArray" {
+			t.Errorf("decision settle --review must be a stringArray flag, because --set-aside names several replies; got %v", f)
+		}
+		for _, name := range []string{"matches", "set-aside", "note"} {
+			if c.Flags().Lookup(name) == nil {
+				t.Errorf("decision settle has no --%s", name)
+			}
+		}
+		if c.Flags().Lookup("via") != nil {
+			t.Error("decision settle has --via; the caller's door is decided by the session alone")
 		}
 	}
 }

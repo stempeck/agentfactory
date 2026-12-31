@@ -536,9 +536,9 @@ func TestPluginInstallAgentContextRefusesBeforeNarration(t *testing.T) {
 	s.assertNoneRan(t)
 }
 
-// PR #539 T14 protective (D12 option E): validation keeps precedence over the agent-context
-// refusal, and a validation failure still narrates the set it refused.
-func TestPluginInstallValidationPrecedesAgentContextRefusal(t *testing.T) {
+// #908 Phase 2 D28 (b) supersedes PR #539 T14's D12 option E for agent callers: the agent-context
+// refusal comes before validation, so an invalid batch is refused without being narrated.
+func TestPluginInstallAgentContextRefusalPrecedesValidation(t *testing.T) {
 	dir := setupFactoryDir(t)
 	writePluginFixture(t, dir, "acme", map[string]string{"9lives.formula.toml": validPluginFormula("9lives")})
 	s := g1StubCountingPipeline(t)
@@ -548,8 +548,26 @@ func TestPluginInstallValidationPrecedesAgentContextRefusal(t *testing.T) {
 
 	out, err := runPlugin(t, "install", nil, "acme")
 
+	assertTeardownRefused(t, err, "af plugin install")
+	if strings.Contains(out, "installing 1 plugin(s)") {
+		t.Errorf("an agent-context refusal must not narrate the set:\n%s", out)
+	}
+	s.assertNoneRan(t)
+}
+
+// PR #539 T14 protective, operator context: a validation failure still narrates the set it refused.
+func TestPluginInstallValidationFailureNarratesRefusedSet(t *testing.T) {
+	dir := setupFactoryDir(t)
+	writePluginFixture(t, dir, "acme", map[string]string{"9lives.formula.toml": validPluginFormula("9lives")})
+	s := g1StubCountingPipeline(t)
+	t.Setenv("AF_ROLE", "")
+	t.Setenv("TMUX", "")
+	g2EnterFactory(t, dir)
+
+	out, err := runPlugin(t, "install", nil, "acme")
+
 	if err == nil || !strings.Contains(err.Error(), "is not a valid agent name") {
-		t.Fatalf("want the invalid-name validation error ahead of the agent-context refusal, got: %v", err)
+		t.Fatalf("want the invalid-name validation error, got: %v", err)
 	}
 	if !strings.Contains(out, "installing 1 plugin(s)") {
 		t.Errorf("a validation failure must still narrate the refused set:\n%s", out)

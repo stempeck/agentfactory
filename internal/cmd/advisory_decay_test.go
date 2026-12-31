@@ -100,6 +100,15 @@ case "$method $url" in
     fi ;;
   "HEAD https://github.com/cli/cli/releases/download/"*|"HEAD https://go.dev/dl/"*|"HEAD https://registry.npmjs.org/"*|"HEAD https://downloads.claude.ai/claude-code-releases/"*|"HEAD https://downloads.openobserve.ai/releases/openobserve/"*)
     grep -qxF "$url" "$D/missing" 2>/dev/null && code=404 ;;
+  "GET https://registry.npmjs.org/@openai/codex")
+    if [ -f "$D/npm/codex.json" ]; then body=$(cat "$D/npm/codex.json"); else code=404; body='{"error":"Not found"}'; fi ;;
+  "GET https://registry.npmjs.org/-/package/@anthropic-ai/claude-code/dist-tags")
+    if [ -f "$D/npm/claude-dist-tags.json" ]; then body=$(cat "$D/npm/claude-dist-tags.json"); else code=404; body='{"error":"Not found"}'; fi ;;
+  "GET https://raw.githubusercontent.com/openai/codex/rust-v"*"/codex-rs/models-manager/models.json")
+    v=${url#https://raw.githubusercontent.com/openai/codex/rust-v}; v=${v%%/*}
+    if [ -f "$D/codex/$v.json" ]; then body=$(cat "$D/codex/$v.json"); else code=404; body='404: Not Found'; fi ;;
+  "GET https://raw.githubusercontent.com/anthropics/claude-code/main/CHANGELOG.md")
+    if [ -f "$D/claude/CHANGELOG.md" ]; then body=$(cat "$D/claude/CHANGELOG.md"); else code=404; body='404: Not Found'; fi ;;
   "GET https://nodejs.org/dist/index.json") body=$(cat "$D/node/index.json") ;;
   "GET https://raw.githubusercontent.com/nodejs/Release/main/schedule.json") body=$(cat "$D/node/schedule.json") ;;
   "GET https://deb.nodesource.com/node_"*".x/dists/nodistro/main/binary-"*"/Packages")
@@ -181,7 +190,7 @@ type auditDB struct {
 func newAuditDB(t *testing.T) auditDB {
 	t.Helper()
 	db := auditDB{t: t, dir: t.TempDir()}
-	for _, sub := range []string{"gh", "vulns", "node"} {
+	for _, sub := range []string{"gh", "vulns", "node", "npm", "codex", "claude"} {
 		if err := os.MkdirAll(filepath.Join(db.dir, sub), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -191,7 +200,56 @@ func newAuditDB(t *testing.T) auditDB {
 	db.ghPages("openobserve/openobserve", []map[string]any{neverMatching("GHSA-base-oo00-0001")})
 	db.ghPages("cli/cli", []map[string]any{neverMatching("GHSA-base-cli0-0001")})
 	db.nodeFeeds(auditNodeMajor, auditNodeApt)
+	db.harnessFeeds(auditSyntheticVersions["CODEX_VERSION"], auditSyntheticVersions["CLAUDE_CODE_VERSION"])
 	return db
+}
+
+// harnessFeeds serves npm answers under which neither agent harness has a newer release: Codex lists
+// only its pin, and Claude Code's stable channel is its pin.
+func (db auditDB) harnessFeeds(codex, claude string) {
+	db.t.Helper()
+	db.codexReleases(map[string]bool{codex: false})
+	db.claudeChannels(claude, claude)
+}
+
+// codexReleases writes the abbreviated npm document for @openai/codex; each version maps to whether
+// npm marks it deprecated.
+func (db auditDB) codexReleases(versions map[string]bool) {
+	db.t.Helper()
+	entries := map[string]any{}
+	for v, deprecated := range versions {
+		e := map[string]any{"name": "@openai/codex", "version": v}
+		if deprecated {
+			e["deprecated"] = "withdrawn"
+		}
+		entries[v] = e
+	}
+	b, _ := json.Marshal(map[string]any{"name": "@openai/codex", "dist-tags": map[string]string{}, "versions": entries})
+	db.write("npm/codex.json", string(b))
+}
+
+func (db auditDB) claudeChannels(stable, latest string) {
+	db.t.Helper()
+	b, _ := json.Marshal(map[string]string{"stable": stable, "latest": latest, "next": latest})
+	db.write("npm/claude-dist-tags.json", string(b))
+}
+
+type codexModel struct{ slug, visibility, minimal string }
+
+// codexCatalog writes the model catalog Codex's release tag carries; an empty minimal leaves the
+// field out.
+func (db auditDB) codexCatalog(release string, models ...codexModel) {
+	db.t.Helper()
+	var entries []map[string]any
+	for _, m := range models {
+		e := map[string]any{"slug": m.slug, "visibility": m.visibility, "display_name": m.slug}
+		if m.minimal != "" {
+			e["minimal_client_version"] = m.minimal
+		}
+		entries = append(entries, e)
+	}
+	b, _ := json.Marshal(map[string]any{"models": entries})
+	db.write("codex/"+release+".json", string(b))
 }
 
 type auditNodeRelease struct {
@@ -556,6 +614,7 @@ type auditCounts struct {
 	Unexcused      int `json:"unexcused"`
 	Expired        int `json:"expired"`
 	NodeBehind     int `json:"node_behind"`
+	ModelsBehind   int `json:"models_behind"`
 	ExcusedFixable int `json:"excused_fixable"`
 	Errors         int `json:"errors"`
 }
@@ -571,6 +630,16 @@ type auditFinding struct {
 	Entries        []auditRecordEntry `json:"entries"`
 	ExcusedFixable []auditRecordEntry `json:"excused_fixable"`
 	Releases       []string           `json:"releases"`
+	Channel        string             `json:"channel"`
+	Release        string             `json:"release"`
+	Models         []string           `json:"models"`
+	Supersedes     []auditSupersede   `json:"supersedes"`
+	Files          []string           `json:"files"`
+}
+
+type auditSupersede struct {
+	From string `json:"from"`
+	To   string `json:"to"`
 }
 
 type auditPinLocation struct {
@@ -782,6 +851,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 		if major, apt := auditShippedNode(t); major != "" && apt != "" {
 			db.nodeFeeds(major, apt)
 		}
+		db.harnessFeeds(auditShippedPin(t, "CODEX_VERSION"), auditShippedPin(t, "CLAUDE_CODE_VERSION"))
 		// OSV's records for oauthlib 4.0.0 (#764), opentelemetry-api 1.45.1 (#773) and dnspython 2.9.0
 		// (#772): a lock that falls back to any of them fails offline.
 		// db.osv replaces the whole table: add later heals' rows to this call.
@@ -1181,6 +1251,99 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 				}
 			}
 		})
+	})
+
+	// Issue #941 AC-1, offline: npm's newest clean Codex release on 2026-12-30 is 0.180.0, and its
+	// catalog adds gpt-6.2-sol (min client 0.166.0) and gpt-6.3-astra (0.177.0). The live run with
+	// ADVISORY_AUDIT_RECORD is the acceptance proof; this keeps the shipped pin from sliding back.
+	t.Run("the shipped Codex pin is not behind 0.180.0, which adds models (#941)", func(t *testing.T) {
+		t.Parallel()
+		shipped := auditShippedPin(t, "CODEX_VERSION")
+		audit := func(t *testing.T, pin string) auditRecord {
+			t.Helper()
+			db := newAuditDB(t)
+			db.codexReleases(map[string]bool{pin: false, "0.180.0": false})
+			db.codexCatalog("0.180.0", codexModel{"gpt-6.2-sol", "list", "0.166.0"}, codexModel{"gpt-6.3-astra", "list", "0.177.0"})
+			tree := auditTree(t, script, nil, nil, baseRegister())
+			qs := regexp.MustCompile(`(?m)^CODEX_VERSION="[^"]*"$`).ReplaceAllString(readQuickstart(t), `CODEX_VERSION="`+pin+`"`)
+			if err := os.WriteFile(filepath.Join(filepath.Dir(filepath.Dir(tree)), "quickstart.sh"), []byte(qs), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "record.json")
+			r.run(tree, db, "2026-12-30", "ADVISORY_AUDIT_RECORD="+path)
+			return readAuditRecord(t, path)
+		}
+		// The fixture tree carries no Python locks, so only an error about Codex speaks to this check.
+		codexErrors := func(rec auditRecord) []string {
+			var errs []string
+			for _, e := range rec.Errors {
+				if strings.Contains(strings.ToLower(e), "codex") {
+					errs = append(errs, e)
+				}
+			}
+			return errs
+		}
+		modelsBehind := func(rec auditRecord, pin string) bool {
+			for _, f := range rec.Findings {
+				if f.Class == "models-behind" && f.Key == "@openai/codex@"+pin {
+					return true
+				}
+			}
+			return false
+		}
+		// The control proves the fixture reaches the harness check, so the shipped run's silence is a verdict.
+		if control := audit(t, "0.164.0"); !modelsBehind(control, "0.164.0") || len(codexErrors(control)) != 0 {
+			t.Fatalf("control: the audit at 0.164.0 must report models-behind @openai/codex@0.164.0 and no Codex error; got findings %+v errors %v", control.Findings, codexErrors(control))
+		}
+		rec := audit(t, shipped)
+		if errs := codexErrors(rec); len(errs) != 0 {
+			t.Fatalf("the audit at the shipped pin %s reported Codex errors, so its silence proves nothing: %v", shipped, errs)
+		}
+		if modelsBehind(rec, shipped) {
+			t.Errorf("CODEX_VERSION %s is models-behind 0.180.0: %+v", shipped, rec.Findings)
+		}
+	})
+
+	// PR #942 T3: the newest model of each family the gateway lists follow is what the audit derives
+	// from the pinned release's real catalog, so a pin move cannot leave codexNewestFamilyModels stale.
+	t.Run("codexNewestFamilyModels is the audit's supersedes over the pinned release's catalog", func(t *testing.T) {
+		t.Parallel()
+		release, raw, _ := pinnedCodexCatalog(t)
+		const control = "0.164.0"
+		db := newAuditDB(t)
+		db.codexReleases(map[string]bool{control: false, release: false})
+		db.write("codex/"+release+".json", string(raw))
+		tree := auditTree(t, script, nil, nil, baseRegister())
+		qs := regexp.MustCompile(`(?m)^CODEX_VERSION="[^"]*"$`).ReplaceAllString(readQuickstart(t), `CODEX_VERSION="`+control+`"`)
+		if err := os.WriteFile(filepath.Join(filepath.Dir(filepath.Dir(tree)), "quickstart.sh"), []byte(qs), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), "record.json")
+		r.run(tree, db, "2026-12-30", "ADVISORY_AUDIT_RECORD="+path)
+		rec := readAuditRecord(t, path)
+
+		var behind *auditFinding
+		for i, f := range rec.Findings {
+			if f.Class == "models-behind" && f.Key == "@openai/codex@"+control {
+				behind = &rec.Findings[i]
+			}
+		}
+		if behind == nil || behind.Release != release {
+			t.Fatalf("the audit at %s over the %s catalog reported no models-behind finding for %s; findings %+v errors %v",
+				control, release, release, rec.Findings, rec.Errors)
+		}
+		derived := map[string]string{}
+		for _, s := range behind.Supersedes {
+			if family, _, ok := gptLane(s.To); ok {
+				derived[family] = s.To
+			}
+		}
+		for family, newest := range codexNewestFamilyModels.newest {
+			if derived[family] != newest {
+				t.Errorf("codexNewestFamilyModels names %s as the newest %s model, but the audit over Codex %s's catalog "+
+					"supersedes to %q", newest, family, release, derived[family])
+			}
+		}
 	})
 
 	vulnerableIssueLock := []auditPin{{"aiohttp", "3.12.15"}, {"pip", "26.2.2"}}
@@ -1944,6 +2107,178 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 		})
 	})
 
+	t.Run("record models behind", func(t *testing.T) {
+		t.Parallel()
+		codexPin, claudePin := auditSyntheticVersions["CODEX_VERSION"], auditSyntheticVersions["CLAUDE_CODE_VERSION"]
+		codexKey, claudeKey := "@openai/codex@"+codexPin, "@anthropic-ai/claude-code@"+claudePin
+		plant := func(t *testing.T, tree string, files map[string]string) {
+			t.Helper()
+			root := filepath.Dir(filepath.Dir(tree))
+			for rel, content := range files {
+				path := filepath.Join(root, filepath.FromSlash(rel))
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		catalog := []codexModel{
+			{"gpt-8-sol", "list", "0.990.0"},
+			{"gpt-9-sol", "list", "0.999.1"},
+			{"gpt-8-luna", "list", "0.990.0"},
+			{"gpt-9-luna", "list", "0.999.0"},
+			{"gpt-9-terra", "list", "1.0.0"},
+			{"gpt-hidden-latest", "hide", "0.999.1"},
+		}
+		newerCodex := func(t *testing.T) auditDB {
+			db := newAuditDB(t)
+			db.codexReleases(map[string]bool{codexPin: false, "0.999.0": false, "0.999.1": false, "0.999.2": true, "1.0.0-alpha.1": false})
+			db.codexCatalog("0.999.1", catalog...)
+			return db
+		}
+		errorsName := func(t *testing.T, rec auditRecord, want string) {
+			t.Helper()
+			for _, e := range rec.Errors {
+				if strings.Contains(e, want) {
+					return
+				}
+			}
+			t.Errorf("no recorded error names %q; errors: %q", want, rec.Errors)
+		}
+
+		t.Run("a newer Codex release that adds a model the pin cannot use is a finding", func(t *testing.T) {
+			db := newerCodex(t)
+			tree := baseTree(t)
+			plant(t, tree, map[string]string{
+				".agentfactory/litellm.yaml": "model_list:\n  - model_name: gpt-8-sol\n    litellm_params:\n      model: openai/gpt-8-sol\n",
+				".agentfactory/models.json":  `{"models":{"codex":{"ANTHROPIC_MODEL":"gpt-8-sol"}}}`,
+				"docs/notes.md":              "Agents run gpt-8-sol.\n",
+				".designs/1/litellm.yaml":    "model_list:\n  - model_name: gpt-8-sol\n",
+				"docs/other-gateway.yaml":    "model_list:\n  - model_name: gpt-7\n",
+			})
+			res, rec := r.recorded(t, tree, db, "2026-01-15", 1)
+			hasLine(t, res.stderr, "ERROR: @openai/codex "+codexPin+" is behind 0.999.1, the newest release on its latest channel with no known advisory, which adds models "+codexPin+" cannot use: gpt-9-luna, gpt-9-sol; move CODEX_VERSION")
+			want := auditFinding{Class: "models-behind", Key: codexKey, Pinned: true, PinnedIn: []auditPinLocation{{"npm", ""}},
+				Channel: "latest", Release: "0.999.1", Models: []string{"gpt-9-luna", "gpt-9-sol"},
+				Supersedes: []auditSupersede{{"gpt-8-luna", "gpt-9-luna"}, {"gpt-8-sol", "gpt-9-sol"}},
+				Files:      []string{".agentfactory/litellm.yaml"}}
+			if f := rec.find(t, "models-behind", codexKey); !reflect.DeepEqual(f, want) {
+				t.Errorf("finding =\n%+v\nwant\n%+v\n(no hidden model, no model needing a newer client than the release; only a file with a gateway model list naming a superseded model, never a design note or the model profiles)", f, want)
+			}
+			if c := rec.Counts; c.ModelsBehind != 1 || c.Errors != 0 || rec.ExitClass != "finding" {
+				t.Errorf("counts = %+v, class %q; want models_behind 1, errors 0, finding", c, rec.ExitClass)
+			}
+			queried(t, db, `["npm","@openai/codex","0.999.0"]`, `["npm","@openai/codex","0.999.1"]`)
+			for _, never := range []string{`"0.999.2"`, `"1.0.0-alpha.1"`} {
+				if strings.Contains(db.read("queries.log"), never) {
+					t.Errorf("OSV was asked about %s, a deprecated release or a prerelease", never)
+				}
+			}
+			db.assertNoStrayCalls()
+		})
+
+		t.Run("the newest release with a known advisory gives way to the newest clean one", func(t *testing.T) {
+			db := newerCodex(t)
+			db.osv(auditControlLine, "npm\t@openai/codex\t0.999.1\tGHSA-cdx9-0000-0001")
+			db.codexCatalog("0.999.0", catalog...)
+			_, rec := r.recorded(t, baseTree(t), db, "2026-01-15", 1)
+			if f := rec.find(t, "models-behind", codexKey); f.Release != "0.999.0" || !reflect.DeepEqual(f.Models, []string{"gpt-9-luna"}) {
+				t.Errorf("release %q, models %v; want 0.999.0 adding gpt-9-luna alone (gpt-9-sol needs 0.999.1)", f.Release, f.Models)
+			}
+		})
+
+		t.Run("a newer release that adds no model the pin cannot use is clean", func(t *testing.T) {
+			db := newAuditDB(t)
+			db.codexReleases(map[string]bool{codexPin: false, "0.999.0": false})
+			db.codexCatalog("0.999.0", codexModel{"gpt-8-sol", "list", "0.990.0"}, codexModel{"gpt-9-sol", "hide", "0.999.0"})
+			if _, rec := r.recorded(t, baseTree(t), db, "2026-01-15", 0); len(rec.Findings) != 0 || rec.ExitClass != "clean" {
+				t.Errorf("class %q, findings %v; want clean, none", rec.ExitClass, rec.classKeys())
+			}
+		})
+
+		t.Run("a release whose catalog does not answer is an infrastructure error", func(t *testing.T) {
+			db := newAuditDB(t)
+			db.codexReleases(map[string]bool{codexPin: false, "0.999.0": false})
+			res, rec := r.recorded(t, baseTree(t), db, "2026-01-15", 3)
+			hasLine(t, res.stderr, "ERROR: Codex 0.999.0's model catalog https://raw.githubusercontent.com/openai/codex/rust-v0.999.0/codex-rs/models-manager/models.json HTTP 404, so nothing says which models 0.999.0 adds")
+			if len(rec.Findings) != 0 || rec.ExitClass != "infrastructure" {
+				t.Errorf("class %q, findings %v; want infrastructure, none", rec.ExitClass, rec.classKeys())
+			}
+		})
+
+		t.Run("a catalog that states no client version fails closed", func(t *testing.T) {
+			db := newAuditDB(t)
+			db.codexReleases(map[string]bool{codexPin: false, "0.999.0": false})
+			db.codexCatalog("0.999.0", codexModel{"gpt-9-sol", "list", ""})
+			_, rec := r.recorded(t, baseTree(t), db, "2026-01-15", 3)
+			errorsName(t, rec, "no listed model states a minimal_client_version")
+		})
+
+		t.Run("a registry that does not list the pin is silent", func(t *testing.T) {
+			db := newAuditDB(t)
+			db.codexReleases(map[string]bool{"0.999.0": false})
+			res, _ := r.recorded(t, baseTree(t), db, "2026-01-15", 3)
+			hasLine(t, res.stderr, "ERROR: oracle silent: the npm registry does not list @openai/codex "+codexPin)
+		})
+
+		changelog := func(sections ...string) string {
+			return "# Changelog\n\n" + strings.Join(sections, "\n\n") + "\n"
+		}
+		claudeSections := []string{
+			"## 2.9.1000\n\n- Added Claude Fable 9 (`claude-fable-9`), now the default Fable model",
+			"## 2.9.999\n\n- Added Claude Opus 9 (`claude-opus-9`), now the default Opus model\n- Added Claude Sonnet 8 (`claude-sonnet-8`) on Amazon Bedrock\n- Fixed `claude-haiku-9` showing in the model menu before its launch",
+			"## " + claudePin + "\n\n- Added Claude Sonnet 8 (`claude-sonnet-8`), now the default Sonnet model",
+			"## 2.9.997\n\n- Fixed a crash",
+		}
+
+		t.Run("a Claude Code stable release whose changelog adds a model is a finding", func(t *testing.T) {
+			db := newAuditDB(t)
+			db.claudeChannels("2.9.999", "2.9.1000")
+			db.write("claude/CHANGELOG.md", changelog(claudeSections...))
+			res, rec := r.recorded(t, baseTree(t), db, "2026-01-15", 1)
+			hasLine(t, res.stderr, "ERROR: @anthropic-ai/claude-code "+claudePin+" is behind 2.9.999, the newest release on its stable channel with no known advisory, which adds models "+claudePin+" cannot use: claude-opus-9; move CLAUDE_CODE_VERSION")
+			want := auditFinding{Class: "models-behind", Key: claudeKey, Pinned: true, PinnedIn: []auditPinLocation{{"npm", ""}},
+				Channel: "stable", Release: "2.9.999", Models: []string{"claude-opus-9"}, Supersedes: []auditSupersede{}, Files: []string{}}
+			if f := rec.find(t, "models-behind", claudeKey); !reflect.DeepEqual(f, want) {
+				t.Errorf("finding =\n%+v\nwant\n%+v\n(the latest channel's release, a model named at or before the pin, and a line that adds no model are not counted)", f, want)
+			}
+			queried(t, db, `["npm","@anthropic-ai/claude-code","2.9.999"]`)
+			if strings.Contains(db.read("queries.log"), `"2.9.1000"`) {
+				t.Error("OSV was asked about the latest channel's release; the pin follows the stable channel")
+			}
+			db.assertNoStrayCalls()
+		})
+
+		t.Run("a stable release whose changelog adds no model is clean", func(t *testing.T) {
+			db := newAuditDB(t)
+			db.claudeChannels("2.9.999", "2.9.999")
+			db.write("claude/CHANGELOG.md", changelog("## 2.9.999\n\n- Fixed `claude-opus-8` thinking display", claudeSections[2], claudeSections[3]))
+			if _, rec := r.recorded(t, baseTree(t), db, "2026-01-15", 0); len(rec.Findings) != 0 {
+				t.Errorf("findings %v; want none", rec.classKeys())
+			}
+		})
+
+		t.Run("a changelog without the pin's section fails closed", func(t *testing.T) {
+			db := newAuditDB(t)
+			db.claudeChannels("2.9.999", "2.9.999")
+			db.write("claude/CHANGELOG.md", changelog(claudeSections[1], claudeSections[3]))
+			_, rec := r.recorded(t, baseTree(t), db, "2026-01-15", 3)
+			errorsName(t, rec, "it has no section for "+claudePin)
+		})
+
+		t.Run("a harness at its channel's release reads no release data", func(t *testing.T) {
+			db := newAuditDB(t)
+			r.recorded(t, baseTree(t), db, "2026-01-15", 0)
+			for _, url := range []string{"models-manager/models.json", "CHANGELOG.md"} {
+				if strings.Contains(db.read("calls.log"), url) {
+					t.Errorf("the audit fetched %s although no release is newer than the pin", url)
+				}
+			}
+		})
+	})
+
 	t.Run("record infrastructure only exits 3", func(t *testing.T) {
 		t.Parallel()
 		db := newAuditDB(t)
@@ -2050,7 +2385,7 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 			t.Errorf("exit = %d, want 2 (a setup error outranks the finding)", res.exit)
 		}
 		hasLine(t, res.stderr, "ERROR: ADVISORY_AUDIT_RECORD="+path+": cannot write the finding record")
-		if !regexp.MustCompile(`(?m)^advisory audit: .*, \d+ unexcused, \d+ expired, \d+ node-behind, \d+ excused-fixable, \d+ errors \(as of 2026-01-15\)$`).MatchString(res.stdout) {
+		if !regexp.MustCompile(`(?m)^advisory audit: .*, \d+ unexcused, \d+ expired, \d+ node-behind, \d+ models-behind, \d+ excused-fixable, \d+ errors \(as of 2026-01-15\)$`).MatchString(res.stdout) {
 			t.Errorf("the summary line was not printed before the record write failed:\n%s", res.stdout)
 		}
 		hasLine(t, res.stdout, "UNEXCUSED GHSA-2fqr-mr3j-6wp8 [CVE-2026-54279 PYSEC-2026-2112] OSV PyPI aiohttp==3.12.15")
@@ -2274,6 +2609,12 @@ func TestAdvisoryDecay_FailsOnFixtureAdvisory(t *testing.T) {
 				db.ghPages("BerriAI/litellm", []map[string]any{pinv})
 				return auditTree(t, script, baseIssueLock, baseGatewayLock, append(baseRegister(), pinvEntry)), db, "2026-01-15"
 			},
+			"models behind": func(t *testing.T) (string, auditDB, string) {
+				db := newAuditDB(t)
+				db.codexReleases(map[string]bool{auditSyntheticVersions["CODEX_VERSION"]: false, "0.999.0": false})
+				db.codexCatalog("0.999.0", codexModel{"gpt-9-sol", "list", "0.999.0"})
+				return baseTree(t), db, "2026-01-15"
+			},
 			"vendor finding": func(t *testing.T) (string, auditDB, string) {
 				db := newAuditDB(t)
 				db.ghPages("BerriAI/litellm", []map[string]any{ghAdvisory("GHSA-noal-0000-0001", "", ghVuln{"< 1.94.0", patched("1.94.0")})})
@@ -2306,6 +2647,15 @@ func auditShippedNode(t *testing.T) (major, aptVersion string) {
 		aptVersion = m[1]
 	}
 	return major, aptVersion
+}
+
+// auditShippedPin reads one of the shipped quickstart.sh's pins by pattern, for the same reason.
+func auditShippedPin(t *testing.T, name string) string {
+	t.Helper()
+	if m := regexp.MustCompile(`(?m)^` + name + `="([^"$]+)"$`).FindStringSubmatch(readQuickstart(t)); m != nil {
+		return m[1]
+	}
+	return ""
 }
 
 func listDir(t *testing.T, dir string) string {

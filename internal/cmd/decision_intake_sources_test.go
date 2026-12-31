@@ -169,8 +169,8 @@ func disSorted(ids ...string) []string {
 }
 
 var (
-	disPRsKeysOK    = []string{"items", "state", "truncated"}
-	disPRsKeysError = []string{"error", "items", "state", "truncated"}
+	disPRsKeysOK    = []string{"items", "replies", "resolved", "state", "truncated", "unlinked"}
+	disPRsKeysError = []string{"error", "items", "replies", "resolved", "state", "truncated", "unlinked"}
 	disPRItemKeys   = []string{"head", "number", "updated", "updated_at"}
 )
 
@@ -178,6 +178,7 @@ func TestDecisionIntake_OpenPRsThroughSeam(t *testing.T) {
 	t.Run("one seam call, cross-repository heads dropped, a branch maps to its PRs, newer ones marked", func(t *testing.T) {
 		f := dlSetup(t)
 		dp2Seams(t)
+		dp2EmptyDiscussions(t)
 		r := dp2NewRepo(t, f)
 		r.branch("feat/a", nil)
 		r.branch("feat/b", nil)
@@ -418,6 +419,7 @@ func TestDecisionIntake_GhUnauthenticatedPRsErrorMailStillReturned(t *testing.T)
 func TestDecisionIntake_StaleConfirmedPerItem(t *testing.T) {
 	f := dlSetup(t)
 	dp2Seams(t)
+	dp2EmptyDiscussions(t)
 	disNoRepo(t)
 	alice := f.formulaRun("alice", "fable-implement", "")
 	review := func(title string, pr int) string {
@@ -509,6 +511,7 @@ func TestDecisionIntake_StaleCallsDoNotGrowWithDecisions(t *testing.T) {
 		t.Run(fmt.Sprintf("%d decisions on listed pull requests", n), func(t *testing.T) {
 			f := dlSetup(t)
 			dp2Seams(t)
+			dp2EmptyDiscussions(t)
 			disNoRepo(t)
 			listing := make([]openPR, 0, n)
 			for i := 1; i <= n; i++ {
@@ -550,6 +553,7 @@ func TestDecisionIntake_StaleOpenListingIsPositiveEvidenceOnly(t *testing.T) {
 		t.Helper()
 		f := dlSetup(t)
 		dp2Seams(t)
+		dp2EmptyDiscussions(t)
 		disNoRepo(t)
 		ids := map[int]string{}
 		for _, pr := range prs {

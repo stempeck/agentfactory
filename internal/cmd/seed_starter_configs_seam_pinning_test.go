@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -150,8 +151,8 @@ func TestSeedStarterConfigs_CloneChannelCronsDropped(t *testing.T) {
 	}
 }
 
-// The seed loads as "not configured" even when every trigger section is populated.
-func TestSeedStarterConfigs_SeededDispatchLoadsAsNotConfigured(t *testing.T) {
+// Without a checkout repository the seed loads as "not configured", whatever trigger sections the clone populates.
+func TestSeedStarterConfigs_SeededDispatchLoadsAsNotConfiguredWithoutACheckoutRepository(t *testing.T) {
 	const allTriggers = `{"repos":["marker-t1-source"],"trigger_label":"agentic","notify_on_complete":"manager","mappings":[{"labels":["bug"],"source":"issue","agent":"manager"}],"interval_seconds":300,"retry_after_seconds":1800,"crons":[{"name":"vault-audit","agent":"manager","every":"3d"}]}`
 	root, configDir := seamFreshFactory(t)
 	src := newAFSourceWithConfigs(t, seamManifest(map[string]string{"dispatch.json": allTriggers}))
@@ -161,6 +162,28 @@ func TestSeedStarterConfigs_SeededDispatchLoadsAsNotConfigured(t *testing.T) {
 
 	if _, err := config.LoadDispatchConfig(root); !errors.Is(err, config.ErrMissingField) {
 		t.Errorf("LoadDispatchConfig over the seeded dispatch.json = %v, want an error wrapping config.ErrMissingField (the friendly-skip sentinel)", err)
+	}
+}
+
+// With a checkout repository the seed loads as configured: the repository is the checkout's, and crons stay dropped.
+func TestSeedStarterConfigs_SeededDispatchLoadsAsConfigured(t *testing.T) {
+	const withCrons = `{"repos":["marker-t1-source"],"trigger_label":"agentic","notify_on_complete":"manager","mappings":[{"labels":["bug"],"source":"issue","agent":"fable-implement"}],"interval_seconds":300,"retry_after_seconds":1800,"crons":[{"name":"vault-audit","agent":"manager","every":"3d"}]}`
+	root, configDir := seamFreshFactory(t)
+	seedTestCheckout(t, root, "https://github.com/acme/widget.git")
+	src := newAFSourceWithConfigs(t, seamManifest(map[string]string{"dispatch.json": withCrons}))
+	if _, err := seamSeed(configDir, src, false); err != nil {
+		t.Fatalf("seedStarterConfigs (clone channel): %v", err)
+	}
+
+	cfg, err := config.LoadDispatchConfig(root)
+	if err != nil {
+		t.Fatalf("LoadDispatchConfig over a dispatch.json seeded from a GitHub checkout: %v", err)
+	}
+	if !slices.Equal(cfg.Repos, []string{"acme/widget"}) {
+		t.Errorf("repos = %q, want [acme/widget]", cfg.Repos)
+	}
+	if len(cfg.Crons) != 0 {
+		t.Errorf("crons = %v, want none", cfg.Crons)
 	}
 }
 
@@ -624,7 +647,7 @@ func TestSeedStarterConfigs_RewriteRecordsOnOwnFileLine(t *testing.T) {
 	t.Run("fresh_all_records", func(t *testing.T) {
 		root, configDir := seamFreshFactory(t)
 		records := map[string][]string{
-			"dispatch.json":  {"repos cleared (was: marker-t1-source)", "crons dropped (vault-audit)"},
+			"dispatch.json":  {"repos left empty, the factory root is not the top of a git checkout (was: marker-t1-source) — set it with af config dispatch set", "crons dropped (vault-audit)"},
 			"factory.json":   {`name set to "` + filepath.Base(root) + `" (was "marker-t1-source")`},
 			"agents.json":    nil,
 			"models.json":    {"agent pins dropped (manager)"},
@@ -757,8 +780,8 @@ func TestSeedStarterConfigs_UnreadablePresentCloneMemberGetsFixRemedy(t *testing
 	}
 }
 
-// The loader's mapping and workflow rules apply to a seeded dispatch.json even while it is inert:
-// otherwise the seed is written "not configured" and fails only when the operator adds a repo.
+// The loader's mapping and workflow rules apply to a seeded dispatch.json whether or not a repository is
+// attached: with repos left empty the loader stops before them, so a broken mapping would surface late.
 var seamArmedLaterRejectedDispatches = []struct {
 	label, mapping, workflows, want string
 }{
@@ -775,34 +798,41 @@ func seamDispatchWithMapping(mapping, workflows string) string {
 		workflows + `,"interval_seconds":300,"retry_after_seconds":1800}`
 }
 
-func TestSeedStarterConfigs_DispatchStructRulesEnforcedWhileInert(t *testing.T) {
+func TestSeedStarterConfigs_DispatchStructRulesEnforcedAtSeedTime(t *testing.T) {
 	for _, c := range seamArmedLaterRejectedDispatches {
 		for _, agentsPreExist := range []bool{false, true} {
-			t.Run(c.label+map[bool]string{false: "/fresh_agents", true: "/pre_existing_agents"}[agentsPreExist], func(t *testing.T) {
-				_, configDir := starterSrcFresh(t)
-				if agentsPreExist {
-					if err := os.WriteFile(filepath.Join(configDir, "agents.json"), []byte(`{"agents":{"manager":{"type":"interactive","description":"m"}}}`), 0644); err != nil {
-						t.Fatal(err)
+			for _, checkout := range []bool{false, true} {
+				name := c.label + map[bool]string{false: "/fresh_agents", true: "/pre_existing_agents"}[agentsPreExist] +
+					map[bool]string{false: "/no_checkout", true: "/checkout"}[checkout]
+				t.Run(name, func(t *testing.T) {
+					root, configDir := starterSrcFresh(t)
+					if checkout {
+						seedTestCheckout(t, root, "https://github.com/acme/widget.git")
 					}
-				}
-				src := newAFSourceWithConfigs(t, starterSrcCloneConfigs(map[string]string{"dispatch.json": seamDispatchWithMapping(c.mapping, c.workflows)}))
-				_, err := starterSrcSeed(configDir, src, false)
-				if err == nil {
-					t.Fatalf("seeded a dispatch.json the loader rejects once a repo is added; written: %v", seamEntries(t, configDir))
-				}
-				for _, want := range []string{"dispatch.json", c.want, seamFixRemedy(src, "dispatch.json")} {
-					if !strings.Contains(err.Error(), want) {
-						t.Errorf("refusal %q missing %q", err, want)
+					if agentsPreExist {
+						if err := os.WriteFile(filepath.Join(configDir, "agents.json"), []byte(`{"agents":{"manager":{"type":"interactive","description":"m"}}}`), 0644); err != nil {
+							t.Fatal(err)
+						}
 					}
-				}
-				wantEntries := 0
-				if agentsPreExist {
-					wantEntries = 1
-				}
-				if got := seamEntries(t, configDir); len(got) != wantEntries {
-					t.Errorf("refusal wrote %v", got)
-				}
-			})
+					src := newAFSourceWithConfigs(t, starterSrcCloneConfigs(map[string]string{"dispatch.json": seamDispatchWithMapping(c.mapping, c.workflows)}))
+					_, err := starterSrcSeed(configDir, src, false)
+					if err == nil {
+						t.Fatalf("seeded a dispatch.json the loader rejects; written: %v", seamEntries(t, configDir))
+					}
+					for _, want := range []string{"dispatch.json", c.want, seamFixRemedy(src, "dispatch.json")} {
+						if !strings.Contains(err.Error(), want) {
+							t.Errorf("refusal %q missing %q", err, want)
+						}
+					}
+					wantEntries := 0
+					if agentsPreExist {
+						wantEntries = 1
+					}
+					if got := seamEntries(t, configDir); len(got) != wantEntries {
+						t.Errorf("refusal wrote %v", got)
+					}
+				})
+			}
 		}
 	}
 }

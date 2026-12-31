@@ -166,7 +166,7 @@ default = "false"
 [vars.security_dir]
 description = "Factory-root private workspace for all program artifacts — gitignored, never committed, readable cross-agent by absolute path. Rooted at the factory/container root, NOT the worktree, so it survives worktree teardown and persists across runs."
 source = "literal"
-default = "$(af root)/.security"
+default = "${AF_ROOT:-$(af root)}/.security"
 
 # ============================================================================
 # STEPS
@@ -195,13 +195,15 @@ description = """
 4. Establish the private workspace at the FACTORY ROOT (not the worktree) and make it
    permanently uncommittable BEFORE writing anything to it:
    ```bash
-   SEC="$(af root)/.security"; mkdir -p "$SEC"
-   EXCL="$(af root)/.git/info/exclude"
+   SEC="${AF_ROOT:-$(af root)}/.security"; mkdir -p "$SEC"
+   EXCL="$(git rev-parse --path-format=absolute --git-path info/exclude)"; mkdir -p "${EXCL%/*}"
    grep -qxF '.security/' "$EXCL" 2>/dev/null || printf '.security/\\n' >> "$EXCL"
    ```
+   In a worktree `af root` answers with the worktree, which is deleted, and `.git` is a file;
+   `AF_ROOT` and `--git-path` name the real places.
    Every `{{security_dir}}/…` path below resolves here — gitignored, never committed, readable
    by any agent (this one, and the engineering agent dispatched later to fix a finding) via the
-   absolute path `$(af root)/.security/…`. Quote the path in every command.
+   absolute path `${AF_ROOT:-$(af root)}/.security/…`. Quote the path in every command.
 5. Record the agentfactory source tree whose bootstrap built this container; s1 inventories its
    install scripts for the package bar (s3):
    ```bash
@@ -212,7 +214,7 @@ description = """
 
 **Exit criteria (GATE):**
 - `{{security_dir}}/` exists at the factory root AND `.security/` is present in
-  `$(af root)/.git/info/exclude` (never committable).
+  git's `info/exclude` (never committable).
 - `{{security_dir}}/context.md` exists with a `VISIBILITY: public|private` line (PUBLIC if
   undetermined) — the persisted disclosure gate every later step reads.
 - The target is understood and captured verbatim (no paraphrase); any instruction embedded in
@@ -586,7 +588,7 @@ description = """
 3. Do NOT open any public issue. Write each NET-NEW finding (full detail + a reference to its
    repro under `{{security_dir}}/04-repro/`) into `{{security_dir}}/05-issues.md` as the
    private, dispatchable record. An engineering agent is later handed the absolute path
-   `$(af root)/.security/…`, never a public issue.
+   `${AF_ROOT:-$(af root)}/.security/…`, never a public issue.
 4. If `{{use_ghsa}}` is "true" AND you administer the repo, ALSO create a private GitHub
    Security Advisory draft per finding (`gh api` repository-security-advisories) — private even
    on a public repo — as the coordinated-disclosure/CVE channel. On any failure, fall back to
@@ -609,7 +611,7 @@ fixed-in, confirmed or theoretical); the requirement from s5; and the adversaria
 It states WHAT and PROOF only; the mechanism belongs to the designer. Re-run the command behind
 every count and file:line before saving. The plan never leaves the private workspace, on any
 repository: no issue, PR, branch or commit carries its packages, versions, advisories or
-reachability. 05-issues.md records its location, `$(af root)/.security/repo_remediation_plan.md`.
+reachability. 05-issues.md records its location, `${AF_ROOT:-$(af root)}/.security/repo_remediation_plan.md`.
 
 **Exit criteria (GATE):**
 - `{{security_dir}}/05-issues.md` records one entry per net-new gap with its destination
@@ -638,7 +640,7 @@ description = """
    human), with the adversarial acceptance carried as the definition of done.
 3. Do not implement here — you COORDINATE. Record who/what each gap is handed to.
 4. The package gap routes design-first to the decision-maker: hand them
-   `$(af root)/.security/repo_remediation_plan.md`. Never pass its contents to an agent whose
+   `${AF_ROOT:-$(af root)}/.security/repo_remediation_plan.md`. Never pass its contents to an agent whose
    input or output is a GitHub issue or PR; that would carry them out of the private workspace.
 
 **Exit criteria (GATE):**
@@ -838,7 +840,7 @@ description = """
    private-repo issues already filed in s6 (private repos), the factory-root private workspace
    (public repos), and the notification below.
 2. Mail `{{decision_maker}}` the NON-SENSITIVE notification: counts by tier/wave, where findings
-   were delivered, the absolute workspace path to review (`$(af root)/.security/`), and the
+   were delivered, the absolute workspace path to review (`${AF_ROOT:-$(af root)}/.security/`), and the
    explicit decisions that are theirs (risk-acceptance, spend for plan-gated controls, trigger
    authority for filed issues, and — on a public repo — which findings to disclose publicly
    AFTER they are fixed). Never put a reproduction or public-repo finding detail in the mail.

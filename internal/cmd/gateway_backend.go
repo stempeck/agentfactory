@@ -58,11 +58,16 @@ func ensureGatewayBackend(ctx context.Context, cmd *cobra.Command, root string) 
 		return
 	}
 
-	out, relaunchErr := gatewayRelaunchDo(ctx, scriptPath)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	relaunchCtx, cancel := context.WithTimeout(ctx, gatewayRelaunchBound)
+	defer cancel()
+	out, relaunchErr := gatewayRelaunchDo(relaunchCtx, scriptPath)
 	switch trimmed := strings.TrimSpace(out); {
 	case trimmed != "":
 		// decisions.md D2: the script's own captured output already carries its
-		// "warning: ..." convention (setup_litellm's gateway-relaunch.sh heredoc) — relay it as-is,
+		// "warning: ..." convention (quickstart.sh's _write_gateway_relaunch_script) — relay it as-is,
 		// unconditionally, regardless of exit code, rather than gating on relaunchErr
 		// the way telemetry's template does (a literal mirror would silently drop
 		// exactly the warning AC1 requires).
@@ -90,6 +95,10 @@ func ensureGatewayBackend(ctx context.Context, cmd *cobra.Command, root string) 
 // ensureTelemetryBackendFn's package-var shape (telemetry_backend.go:72).
 var ensureGatewayBackendFn = ensureGatewayBackend
 
+// gatewayRelaunchBound is about three times the longest wall time recorded for the script's only
+// long step, the litellm version probe (41.9 s). A var so a test can shorten it.
+var gatewayRelaunchBound = 120 * time.Second
+
 // gatewayReconcileMarker is the Go-side decode target for the bash-owned
 // .runtime/gateway/reconciling marker (quickstart.sh's _gateway_stop, DO-NOT-CHANGE: K19
 // only reads/parses it). Field names/types must match the writer's shape exactly —
@@ -111,7 +120,8 @@ func gatewayReconcilingMarkerPath(root string) string {
 }
 
 // gatewayRelaunchScriptPath resolves the install-authored relaunch script path
-// quickstart.sh's setup_litellm() writes.
+// quickstart.sh's _write_gateway_relaunch_script() writes, from setup_litellm and from every
+// bootstrap run once the auth-mode record exists.
 func gatewayRelaunchScriptPath(root string) string {
 	return filepath.Join(root, ".agentfactory", "gateway-relaunch.sh")
 }

@@ -362,6 +362,9 @@ func TestSettings_LitellmAuthModeRow(t *testing.T) {
 			t.Errorf("litellm-auth-mode reason %q claims %q, but af reads the record through gatewayAuthMode", row.Reason, stale)
 		}
 	}
+	if strings.Contains(row.Reason, "written only by") || !strings.Contains(row.Reason, "plain `af install --agents`") {
+		t.Errorf("litellm-auth-mode reason %q must name both writers: `af install --agents --litellm` and a plain `af install --agents`, which records a baked mode", row.Reason)
+	}
 	for _, seam := range []string{"af gateway auth status", "selected_mode"} {
 		if !strings.Contains(row.Reason, seam) {
 			t.Errorf("litellm-auth-mode reason %q does not name af's read seam %q", row.Reason, seam)

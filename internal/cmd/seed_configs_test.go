@@ -122,27 +122,36 @@ func TestBaseConfigContent_LitellmYAMLNotJSONValidated(t *testing.T) {
 
 // --- sanitizeSeed: four rewrite tests + identity test (AC #2) -------------------
 
-func TestSanitizeSeed_DispatchReposCleared(t *testing.T) {
+func TestSanitizeSeed_DispatchReposFromCheckout(t *testing.T) {
 	in := []byte(`{"repos":["some/repo"],"trigger_label":"agentic","notify_on_complete":"manager","mappings":[{"labels":["bug"],"agent":"x"}],"interval_seconds":300,"retry_after_seconds":1800}`)
+	root := t.TempDir()
+	seedTestCheckout(t, root, "https://github.com/acme/widget.git")
 
-	out, _, err := sanitizeSeed("dispatch.json", in, t.TempDir())
+	out, _, err := sanitizeSeed("dispatch.json", in, root)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	var got map[string]any
+	var got, clone map[string]json.RawMessage
 	if err := json.Unmarshal(out, &got); err != nil {
 		t.Fatalf("output is not valid JSON: %v", err)
 	}
-	repos, ok := got["repos"].([]any)
-	if !ok || len(repos) != 0 {
-		t.Errorf("repos = %#v, want an empty array (not null, not omitted)", got["repos"])
+	if err := json.Unmarshal(in, &clone); err != nil {
+		t.Fatal(err)
 	}
-	// identity check: fields sanitizeSeed does not own must survive untouched.
-	if got["trigger_label"] != "agentic" {
-		t.Errorf("trigger_label mutated: %#v", got["trigger_label"])
+	if compactJSON(t, got["repos"]) != `["acme/widget"]` {
+		t.Errorf("repos = %s, want [\"acme/widget\"] from this checkout's origin, never the clone's", got["repos"])
 	}
-	if mappings, _ := got["mappings"].([]any); len(mappings) != 1 {
-		t.Errorf("mappings mutated: %#v", got["mappings"])
+	for _, key := range []string{"trigger_label", "mappings"} {
+		var gotCompact, cloneCompact bytes.Buffer
+		if err := json.Compact(&gotCompact, got[key]); err != nil {
+			t.Fatalf("%s: %v", key, err)
+		}
+		if err := json.Compact(&cloneCompact, clone[key]); err != nil {
+			t.Fatalf("%s: %v", key, err)
+		}
+		if gotCompact.String() != cloneCompact.String() {
+			t.Errorf("%s = %s, want the clone's %s unchanged", key, gotCompact.String(), cloneCompact.String())
+		}
 	}
 }
 
@@ -281,20 +290,41 @@ func TestSanitizeSeed_T4SeededPolicyInvariant(t *testing.T) {
 		}
 	}
 
-	t.Run("dispatch_repos_empty", func(t *testing.T) {
+	t.Run("dispatch_repos_never_the_sources", func(t *testing.T) {
 		in := []byte(`{"repos":["stempeck/agentfactory-pro"],"trigger_label":"agentic","notify_on_complete":"manager","mappings":[{"labels":["bug"],"agent":"x"}],"interval_seconds":300,"retry_after_seconds":1800}`)
-		out, records, err := sanitizeSeed("dispatch.json", in, factoryRoot)
+		resolvedRoot, unresolvedRoot := t.TempDir(), t.TempDir()
+		seedTestCheckout(t, resolvedRoot, "https://github.com/acme/widget.git")
+		for _, c := range []struct {
+			root, wantRepos, wantRecord string
+		}{
+			{resolvedRoot, `["acme/widget"]`, "repos set to acme/widget from this checkout's origin (was: stempeck/agentfactory-pro)"},
+			{unresolvedRoot, `[]`, "repos left empty, the factory root is not the top of a git checkout (was: stempeck/agentfactory-pro) — set it with af config dispatch set"},
+		} {
+			out, records, err := sanitizeSeed("dispatch.json", in, c.root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got map[string]json.RawMessage
+			if err := json.Unmarshal(out, &got); err != nil {
+				t.Fatal(err)
+			}
+			if compactJSON(t, got["repos"]) != c.wantRepos {
+				t.Errorf("repos = %s, want %s", got["repos"], c.wantRepos)
+			}
+			if bytes.Contains(out, []byte("stempeck/agentfactory-pro")) {
+				t.Errorf("the clone's repository reached the seeded file:\n%s", out)
+			}
+			assertRecords(t, records, c.wantRecord)
+		}
+	})
+
+	t.Run("dispatch_repos_left_empty_is_recorded", func(t *testing.T) {
+		in := []byte(`{"repos":[],"trigger_label":"agentic","notify_on_complete":"manager","mappings":[{"labels":["bug"],"agent":"x"}],"interval_seconds":300,"retry_after_seconds":1800}`)
+		_, records, err := sanitizeSeed("dispatch.json", in, t.TempDir())
 		if err != nil {
 			t.Fatal(err)
 		}
-		var got map[string]any
-		if err := json.Unmarshal(out, &got); err != nil {
-			t.Fatal(err)
-		}
-		if repos, _ := got["repos"].([]any); len(repos) != 0 {
-			t.Errorf("repos = %#v, want []", got["repos"])
-		}
-		assertRecords(t, records, "repos cleared (was: stempeck/agentfactory-pro)")
+		assertRecords(t, records, "repos left empty, the factory root is not the top of a git checkout — set it with af config dispatch set")
 	})
 
 	t.Run("factory_name_basename", func(t *testing.T) {
@@ -336,7 +366,6 @@ func TestSanitizeSeed_T4SeededPolicyInvariant(t *testing.T) {
 
 	// A record claims the seed changed something; a rewrite that changed nothing must not claim it.
 	for label, c := range map[string]struct{ name, data string }{
-		"dispatch_repos_already_empty_no_record":  {"dispatch.json", `{"repos":[],"trigger_label":"agentic","notify_on_complete":"manager","mappings":[{"labels":["bug"],"agent":"x"}],"interval_seconds":300,"retry_after_seconds":1800}`},
 		"factory_name_already_basename_no_record": {"factory.json", `{"type":"factory","version":1,"name":"example-project-xyz","max_worktrees":8}`},
 		"models_every_pin_portable_no_record":     {"models.json", `{"default":"default","models":{"default":{"ANTHROPIC_MODEL":"claude-x"}},"agents":{"manager":"default"}}`},
 	} {

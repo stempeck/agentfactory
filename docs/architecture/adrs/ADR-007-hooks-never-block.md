@@ -4,14 +4,17 @@
 2026-08-31 — one enumerated exception: the dispatch capacity-admission gate,
 #672; amended 2026-12-01 — one enumerated exception: the remote-only guard;
 amended 2026-12-22 — one enumerated act: the sub-agent model route, #843;
+amended 2026-12-24 — one enumerated exception: the reply-signature guard, #889;
 see *Amendments* below)
 **Date:** 2026-03-23 (quality-gate `dac416a`); 2026-04-10
 (fidelity-gate `871e9f9`); extended 2026-06-15 (no-escalation-into-a-void);
 amended 2026-08-31 (enumerated exception — dispatch capacity-admission gate,
 operator decision — #668/#672); amended 2026-12-01 (enumerated exception —
 the remote-only guard, operator decision 2026-12-02)
-and amended 2026-12-22 (enumerated act — the sub-agent model route, operator
+amended 2026-12-22 (enumerated act — the sub-agent model route, operator
 decision `af-b6d971c6`; eligibility moved to factory configuration, #883)
+and amended 2026-12-24 (enumerated exception — the reply-signature guard,
+operator decision `af-e1f4aedf`, #889)
 
 ## Context
 
@@ -364,8 +367,9 @@ it does not widen this exception:
 - This amendment is precedent for nothing; conditions 1–5 bound this one
   exemption and are not a template.
 - `af containment-check` still exits 0 on every path and still only informs
-  about worktree escapes; it refuses only under this exception, and only
-  while the mode reads `on`.
+  about worktree escapes; it refuses under this exception only while the
+  mode reads `on`, and otherwise only under the 2026-12-24 reply-signature
+  exception.
 - A refusal is a PreToolUse `deny` decision, never a non-zero exit, so a
   broken guard cannot be mistaken for a refusal.
 
@@ -462,6 +466,81 @@ Reference: `internal/cmd/subagent_route.go` (the decision),
 `internal/config/models.go` (`haiku_subagent_steps`, the opt-in list),
 `internal/cmd/dispatch_admit.go` (the carrier),
 `internal/cmd/subagent_observer.go` (the confirmation).
+
+## Amendment (2026-12-24): One enumerated exception — the reply-signature guard (#889)
+
+**Status:** Accepted (operator decision `af-e1f4aedf`, 2026-12-24). The broad
+rule stands. This amendment enumerates ONE exception, named below, on that
+decision's authority alone. Like the earlier amendments, it defines no exempt
+class and no process for adding one.
+
+### Context
+
+A review decision settles on a reply in its pull-request thread, and the
+agents post under the operator's login, so an agent's reply can be read as
+the operator's answer ([ADR-033](ADR-033-pr-reply-settles-by-reference.md),
+residual R-1). The settle side excludes a reply whose last line is the agent
+signature `[agent: <role>]`. Until now, only instruction text made the agent
+add that line.
+
+### Decision
+
+`af containment-check`, the PreToolUse hook every Bash call already passes
+through, refuses an agent session's `gh` command that posts a reply in a
+pull-request review thread whose body is written in the command and does not
+end with the signature line. The refusal tells the agent to end the body with
+`[agent: <role>]` on its own last line. The guarded routes are:
+
+- `gh api` POST to `repos/<owner>/<repo>/pulls/<n>/comments/<id>/replies`;
+- `gh api` POST to `repos/<owner>/<repo>/pulls/<n>/comments` with an
+  `in_reply_to` field;
+- `gh api graphql` whose query holds `addPullRequestReviewThreadReply`, or
+  `addPullRequestReviewComment` with `inReplyTo`.
+
+### Conditions
+
+1. **There is no evaluator in the decision path.** The verdict is the signature
+   pattern applied to the body text, the same test the settle side uses, so
+   what the guard admits is exactly what settle excludes.
+2. **Fail-open with a record.** A payload it cannot decode, a command it
+   cannot lex, or a panic is an input-resolution error. It admits the call and
+   writes a line to the agent's `containment_debug.log`, or to stderr when the
+   boundary does not resolve. A body the command does not hold, such as a
+   variable, a substitution, `@file`, stdin or `--input`, is admitted without
+   a record, because there is nothing to read.
+3. **Inert outside an agent session.** It acts only while `AF_ROLE` is set,
+   so the operator's own reply, the answer a settlement reads, is never
+   refused. A role the signature pattern cannot spell is admitted too, because
+   the refusal would name a line the guard itself rejects.
+4. **Scope is a review-thread reply with a literal unsigned body.** A
+   top-level pull-request comment, a new review comment, an edit and every
+   read are admitted.
+5. **A refusal is a PreToolUse `deny` decision, never a non-zero exit.**
+   Refusals are shown to the agent in the tool result and are not logged,
+   because no status verb reads them.
+
+### What it does not cover
+
+A body the command does not hold (condition 2), `curl` and other HTTP
+clients, MCP tools that post comments, any session without `AF_ROLE` (one
+outside the factory, or a command run with it unset), and a session whose
+hook is still an older `af` build. Each of these falls
+back to the comment's position, the supervisor's set-aside and the
+supervisor's reading.
+
+### Consequences
+
+- The broad rule stands for everything else. This amendment changes no
+  earlier amendment's conditions.
+- This amendment is precedent for nothing; conditions 1–5 bound this one
+  exemption and are not a template.
+- `af containment-check` still exits 0 on every path. The remote-only
+  refusal, when it applies, comes first, and a call gets at most one refusal.
+
+Reference: [ADR-033](ADR-033-pr-reply-settles-by-reference.md);
+`internal/cmd/reply_signature_guard.go` (the decision),
+`internal/cmd/containment.go` (the Bash carrier),
+`internal/decision/candidate.go` (`HasAgentSignature`, the shared test).
 
 ## Corpus links
 

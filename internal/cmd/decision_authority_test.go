@@ -175,6 +175,60 @@ func (f *authzFixture) seedEvent(t *testing.T, rootID string, p decision.Payload
 	})
 }
 
+const authzSettleURL = "https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r5034343819"
+
+// seedSettleable writes the shape the supervisor filed on PR #877 (a src:pr-keyed review root with no link).
+// newAuthzFixture's origin is "", where settle stops at check 4, so the seed answers an origin of its own,
+// and stubs the discussion read inside the subtest that needs it.
+func (f *authzFixture) seedSettleable(t *testing.T) string {
+	t.Helper()
+	detect := runGitDetect
+	runGitDetect = func(workDir, name string, args ...string) string {
+		if strings.Join(args, " ") == "remote get-url origin" {
+			return "git@github.com:stempeck/agentfactory-pro.git"
+		}
+		return detect(workDir, name, args...)
+	}
+	t.Cleanup(func() { runGitDetect = detect })
+	dp2Seams(t)
+	disc := dsePR877(t)
+	dp2StubPRDiscussion(t, func(string, int) (prDiscussion, error) { return disc, nil })
+
+	const q = "Was 0eae9f4f a new operator decision?"
+	desc, err := json.Marshal(decision.RootDescription{
+		V:           decision.Version,
+		Question:    q,
+		Options:     []decision.Option{{Key: "a", Label: "Yes"}, {Key: "b", Label: "No"}},
+		Source:      decision.Source{Label: "review", Subject: "Review thread on #877"},
+		RaisedBy:    "supervisor",
+		PR:          &decision.PR{Num: 877},
+		Destination: decision.Destination{Method: decision.MethodReview},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := f.create(t, issuestore.CreateParams{
+		Title:       "Operator decision record",
+		Description: string(desc),
+		Assignee:    decision.Assignee,
+		Type:        issuestore.TypeTask,
+		Priority:    issuestore.PriorityNormal,
+		Labels: []string{decision.LabelDecision, "kind:review", "detected:scan", "raised-by:supervisor",
+			decision.PRSourceKey(877, q)},
+		Actor: "supervisor",
+	})
+	f.seedEvent(t, root.ID, decision.RaisedEvent{Actor: "supervisor", Via: "chat"})
+	return root.ID
+}
+
+func (f *authzFixture) seedSettled(t *testing.T) string {
+	t.Helper()
+	id := f.seedSettleable(t)
+	f.seedEvent(t, id, decision.SettledEvent{Actor: "supervisor", Via: "chat", Ref: authzSettleURL, Asked: 5034099958,
+		Basis: decision.BasisFirstEligibleReply, ByFactoryLogin: true, CommentAt: "2026-12-23T15:02:27Z", PRState: "merged"})
+	return id
+}
+
 func (f *authzFixture) seedAnswered(t *testing.T) string {
 	t.Helper()
 	id := f.seedDecision(t)
@@ -336,6 +390,7 @@ func authzVerbs() []authzVerb {
 			args: func(id string) []string {
 				return []string{"reopen", id, "--reason", "I meant b"}
 			}},
+		{name: "settle", evType: "settled", seed: func(t *testing.T, f *authzFixture) string { return f.seedSettleable(t) }, args: func(id string) []string { return []string{"settle", id, "--review", authzSettleURL} }},
 	}
 }
 
@@ -633,6 +688,33 @@ func TestDecisionAuthority_ReopenOperatorOnly(t *testing.T) {
 		if got.State != "ok" || len(got.Open) != 1 || got.Open[0].ID != id || got.Open[0].Status != "open" || len(got.Decided) != 0 {
 			t.Errorf("after reopen, list --id %s = %+v, want the decision under open with status open", id, got)
 		}
+	})
+
+	t.Run("settled/operator-reopens", func(t *testing.T) {
+		f := newAuthzFixture(t)
+		id := f.seedSettled(t)
+		f.as(t, callers["operator"])
+		if ev, _ := f.expectAccepted(t, "reopened", "operator", "cli", "", "reopen", id, "--reason", "that reply was not the answer"); ev.ID == "" {
+			return
+		}
+		out, err := execDecision(t, "", "list", "--json", "--id", id)
+		if err != nil {
+			t.Fatalf("list --json --id %s: %v", id, err)
+		}
+		var got authzListJSON
+		if err := json.Unmarshal([]byte(out), &got); err != nil {
+			t.Fatalf("list --json is not JSON: %v\n%s", err, out)
+		}
+		if got.State != "ok" || len(got.Open) != 1 || got.Open[0].ID != id || got.Open[0].Status != "open" || len(got.Decided) != 0 {
+			t.Errorf("after reopen, list --id %s = %+v, want the settled decision back under open with status open", id, got)
+		}
+	})
+
+	t.Run("settled/sup-0-refused", func(t *testing.T) {
+		f := newAuthzFixture(t)
+		id := f.seedSettled(t)
+		f.as(t, callers["sup-0"])
+		f.expectRefused(t, authzReopenRefusal, "", "reopen", id, "--reason", "that reply was not the answer")
 	})
 
 	t.Run("unanswered/operator-refused", func(t *testing.T) {

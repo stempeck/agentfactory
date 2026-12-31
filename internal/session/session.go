@@ -274,7 +274,7 @@ func readDarwinMemAvailableMB() (uint64, error) {
 	return (freePages + inactivePages) * pageSize / (1024 * 1024), nil
 }
 
-// tmuxClient is the exact union of the 13 *tmux.Tmux methods that Manager.Start()
+// tmuxClient is the exact union of the 14 *tmux.Tmux methods that Manager.Start()
 // and Manager.Stop() call. Typing Manager.tmux to this interface is the seam that
 // lets tests inject a fake; the compile assertion below guarantees the real
 // client still satisfies it.
@@ -284,6 +284,7 @@ type tmuxClient interface {
 	KillSession(name string) error //af:teardown:decl
 	NewSession(name, workDir string) error
 	SetEnvironment(session, key, value string) error
+	GetEnvironment(session, key string) (string, error)
 	SetOption(session, name, value string) error
 	ShowOption(session, name string) (string, error)
 	WaitForShellReady(session string, timeout time.Duration) error
@@ -301,17 +302,18 @@ var _ tmuxClient = (*tmux.Tmux)(nil)
 // NewManager. Production default returns the real *tmux.Tmux.
 var newManagerTmux = func() tmuxClient { return tmux.NewTmux() }
 
-// ambientCallerRole yields the AF_ROLE of the process invoking a lifecycle op — the
-// caller's own agent identity, used by the K9 Manager.Stop interlock (#541). It is a seam,
-// not an inline os.Getenv, because internal/session is a library package that must not read
-// named env directly (env_hermetic_test.go, issue #98): ambient state enters at the cmd
+// ambientCallerRole yields the caller's agent role (its own, or an agent ancestor's), injected
+// by cmd, used by the K9 Manager.Stop interlock (#541) and the session ownership rule. It is a
+// seam, not an inline os.Getenv, because internal/session is a library package that must not
+// read named env directly (env_hermetic_test.go, issue #98): ambient state enters at the cmd
 // boundary and is injected here via SetAmbientCallerRole. The default returns "" — a pure
 // library/test process carries no agent context, so the interlock treats it as operator/self
 // and passes through.
 var ambientCallerRole = func() string { return "" }
 
-// SetAmbientCallerRole lets the cmd boundary inject the ambient AF_ROLE reader for the K9
-// interlock (#541), keeping the named-env read in internal/cmd where it is permitted.
+// SetAmbientCallerRole lets the cmd boundary inject the caller-role reader (own AF_ROLE, else an
+// agent ancestor's) for the Stop interlock and the ownership rule, keeping the named-env and /proc
+// reads in internal/cmd where they are permitted.
 func SetAmbientCallerRole(fn func() string) { ambientCallerRole = fn }
 
 // Manager handles agent session lifecycle operations.
@@ -500,6 +502,13 @@ func (m *Manager) Start() error {
 	}
 	if present {
 		// Zombie — tmux alive but Claude dead. Kill and recreate.
+		unrecorded, err := CheckOwner(m.tmux, sessionID, m.factoryRoot, ambientCallerRole())
+		if err != nil {
+			return err
+		}
+		if unrecorded {
+			fmt.Fprintf(os.Stderr, "note: %s records no factory root; replacing it as this factory's\n", sessionID)
+		}
 		if err := m.tmux.KillSession(sessionID); err != nil { //af:teardown:restorative
 			return fmt.Errorf("killing zombie session: %w", err)
 		}
@@ -541,8 +550,12 @@ func (m *Manager) Start() error {
 			m.agentName, m.agentEntry.BaseURL, config.AgentsConfigPath(m.factoryRoot), m.agentName)
 	}
 
-	// Set environment variables (best-effort)
-	_ = m.tmux.SetEnvironment(sessionID, "AF_ROOT", m.factoryRoot)
+	// AF_ROOT is the session's ownership record, so a failed write fails the start; the
+	// remaining variables are best-effort.
+	if err := m.tmux.SetEnvironment(sessionID, "AF_ROOT", m.factoryRoot); err != nil {
+		_ = m.tmux.KillSession(sessionID) //af:teardown:restorative
+		return fmt.Errorf("recording factory root on %s: %w", sessionID, err)
+	}
 	_ = m.tmux.SetEnvironment(sessionID, "AF_ROLE", m.agentName)
 	_ = m.tmux.SetEnvironment(sessionID, "AF_ACTOR", m.agentName)
 	if m.worktreePath != "" {
@@ -599,6 +612,9 @@ func (m *Manager) Start() error {
 
 	return nil
 }
+
+// LaunchCommand is exported so the orphan sweep in internal/cmd matches what a session runs.
+const LaunchCommand = "claude --dangerously-skip-permissions"
 
 // buildStartupCommand constructs the claude launch command with inline exports.
 // When an initial prompt is set, it is appended as a positional argument to
@@ -771,7 +787,7 @@ func (m *Manager) buildStartupCommand() string {
 		effective["AF_INTEGRATION_HOOK_FAIL_MODES"] = true
 	}
 
-	claude := "claude --dangerously-skip-permissions"
+	claude := LaunchCommand
 	if len(m.c.ModelEnv) > 0 {
 		// Single source of truth: the CLI flag mirrors the set's ANTHROPIC_MODEL
 		// (issue #480). A set without a model key (base_url-only profile) omits
@@ -782,7 +798,7 @@ func (m *Manager) buildStartupCommand() string {
 	} else if m.agentEntry.Model != "" {
 		claude += " --model " + shellQuote(m.agentEntry.Model)
 	}
-	// Outside the claude literal above so a launch that binds nothing stays byte-identical.
+	// Outside LaunchCommand above so a launch that binds nothing stays byte-identical.
 	for _, dir := range m.c.PluginDirs {
 		claude += " --plugin-dir " + shellQuote(dir)
 	}
@@ -848,16 +864,24 @@ func (m *Manager) Stop() error {
 		return ErrNotRunning
 	}
 
+	unrecorded, err := CheckOwner(m.tmux, sessionID, m.factoryRoot, ambientCallerRole())
+	if err != nil {
+		return err
+	}
+	if unrecorded {
+		fmt.Fprintf(os.Stderr, "note: %s records no factory root; stopping it as this factory's\n", sessionID)
+	}
+
 	// K9 interlock (#541): in agent context, refuse to stop a NON-SELF interactive-type
 	// target (the control plane, e.g. the manager) before any disruptive action, so an
-	// agent cannot kill the interactive manager. It uses ONLY the primitive AF_ROLE signal
-	// (via the ambientCallerRole seam) and agentEntry.Type — NOT cmd's callerAuthority
+	// agent cannot kill the interactive manager. It uses the role from the injected
+	// ambientCallerRole reader and agentEntry.Type — NOT cmd's callerAuthority
 	// classifier — because internal/session must not import internal/cmd (cmd imports
 	// session; the reverse would cycle — conflicts.md E3). It is a primitive-level backstop
 	// for a future ungated caller, not primary enforcement (that is the Phase 3 command
 	// gates); self-stop and specialist/autonomous redispatch pass through untouched.
 	//
-	// The AF_ROLE read is deliberately NOT an inline os.Getenv here: internal/session is a
+	// The role read is deliberately NOT an inline os.Getenv here: internal/session is a
 	// library package that must not read named env directly (env_hermetic_test.go, issue
 	// #98). Per that invariant the ambient value enters at the cmd boundary and is injected
 	// via SetAmbientCallerRole; the default returns "" so a pure library/test process

@@ -171,7 +171,7 @@ var tierRows = []Row{
 		File:          "litellm-auth-mode",
 		Tier:          TierExcluded,
 		Writable:      false,
-		Reason:        "not read — the gateway's auth-mode record (.agentfactory/litellm-auth-mode), written only by the bootstrap (`af install --agents --litellm`); af reads it through gatewayAuthMode (install, sling, watchdog, the gateway backend, `af config models`) and the generated relaunch script, and `af gateway auth status --json` reports it as selected_mode",
+		Reason:        "not read — the gateway's auth-mode record (.agentfactory/litellm-auth-mode), written by the bootstrap (`af install --agents --litellm`, and a plain `af install --agents` that records the mode an older gateway relaunch script baked when that mode's config file exists); af reads it through gatewayAuthMode (install, sling, watchdog, the gateway backend, `af config models`) and the generated relaunch script, and `af gateway auth status --json` reports it as selected_mode",
 		EffectiveWhen: "gateway-defined",
 	},
 	{

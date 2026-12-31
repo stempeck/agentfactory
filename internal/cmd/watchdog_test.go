@@ -1193,12 +1193,12 @@ func TestWatchdog_StaleAnchorCommentsCiteLiveLines(t *testing.T) {
 	}
 	for _, m := range qsCites {
 		n, _ := strconv.Atoi(m[1])
-		if n < 1 || n > len(qsLines) || !strings.Contains(qsLines[n-1], "has-session -t telemetry") {
+		if n < 1 || n > len(qsLines) || !strings.Contains(qsLines[n-1], "has-session -t =telemetry") {
 			line := ""
 			if n >= 1 && n <= len(qsLines) {
 				line = strings.TrimSpace(qsLines[n-1])
 			}
-			t.Errorf("watchdog.go cites quickstart.sh:%d, which holds %q, not relaunch.sh's `has-session -t telemetry` check; re-anchor the citation", n, line)
+			t.Errorf("watchdog.go cites quickstart.sh:%d, which holds %q, not relaunch.sh's `has-session -t =telemetry` check; re-anchor the citation", n, line)
 		}
 	}
 }

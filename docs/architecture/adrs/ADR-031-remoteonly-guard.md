@@ -128,8 +128,8 @@ holds the token and wants to.
 
 - An agent that tries to open a pull request while the mode is on is told why, in the tool result, before
   anything in the command runs.
-- `af containment-check` is no longer inform-only while the mode is on. With the mode off its output is
-  unchanged, and it exits 0 on every path.
+- `af containment-check` is no longer inform-only while the mode is on. With the mode off it refuses only under
+  ADR-007's later reply-signature exception, and it exits 0 on every path.
 - Upgrading needs `make install` (so the hook's `af` is the new build; `af remoteonly on` refuses otherwise).
   The Bash route then covers running sessions at once; the MCP route covers a session only once it is restarted
   with `af down <agent>`, then `af up <agent>`, because `af up` rewrites a live session's settings without
@@ -139,7 +139,7 @@ holds the token and wants to.
 ## Corpus links
 
 - [ADR-007](ADR-007-hooks-never-block.md) — the broad rule and its enumerated exceptions
-- [ADR-021](ADR-021-teardown-authority-guardrail.md) — "never a security boundary", and why uncovered routes are listed
+- [ADR-021](ADR-021-teardown-authority-guardrail.md) — "not a security boundary" (its 2026-12-27 amendment states what is and is not prevented), and why uncovered routes are listed
 - `internal/cmd/remoteonly_guard.go` — the decision
 - `internal/cmd/remoteonly_classify.go` — the route table
 - `internal/cmd/containment.go` — the Bash carrier

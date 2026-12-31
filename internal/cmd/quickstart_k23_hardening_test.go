@@ -8,10 +8,10 @@ import (
 	"testing"
 )
 
-// This file pins Phase 1 (K23) of issue #693: sudo -n hardening at the two npm-install sibling
-// sites, and -t =litellm exact-match migration at the 4 litellm has-session sites — mirroring
-// AC #2/#3 verbatim (IMPLREADME_PHASE1.md). It also protects the DO-NOT-CHANGE sites (intake.md):
-// the codex-install sudo at :892 and the 3 telemetry has-session sites must stay untouched.
+// This file pins sudo -n hardening at the two npm-install sibling sites, the codex-install sudo
+// that must stay untouched, and the exact-match (`-t =name`) form at every litellm and telemetry
+// has-session site: a bare `-t name` is a prefix match, so a session named telemetry-foo would
+// answer for the backend.
 
 func quickstartScriptContent(t *testing.T) string {
 	t.Helper()
@@ -24,14 +24,13 @@ func quickstartScriptContent(t *testing.T) string {
 }
 
 // has-session -t =litellm sites: _write_codex_compat_module's restart guard, _reconcile_gateway's
-// two probes, and the gateway-relaunch.sh heredoc. The pre-pip version guard's fifth site went
-// with the guard itself (the lock install is unconditional; K3 decides the stop). Pinned exactly so
-// a new site is a deliberate, reviewed change.
+// two probes, and the generated gateway-relaunch.sh's session check, which it repeats under its
+// launch lock. Pinned exactly so a new site is a deliberate, reviewed change.
 func TestQuickstartLitellmHasSessionUsesExactMatchCount(t *testing.T) {
 	content := quickstartScriptContent(t)
 	got := strings.Count(content, "has-session -t =litellm")
-	if got != 4 {
-		t.Errorf("has-session -t =litellm count = %d, want 4 (the compat-module restart guard, _reconcile_gateway's two probes, the relaunch heredoc)", got)
+	if got != 5 {
+		t.Errorf("has-session -t =litellm count = %d, want 5 (the compat-module restart guard, _reconcile_gateway's two probes, the relaunch script's check and its repeat under the lock)", got)
 	}
 }
 
@@ -88,19 +87,17 @@ func TestQuickstartCodexInstallSudoIsHardened(t *testing.T) {
 	}
 }
 
-// Protective DO-NOT-CHANGE: the 3 telemetry has-session sites are explicitly out of Phase-1 scope
-// and must keep using -t telemetry (not -t =telemetry) — migrating them would not move AC #2's
-// count and is named out of scope in the Gotchas section.
-func TestQuickstartTelemetryHasSessionSitesUnchanged(t *testing.T) {
+// The telemetry has-session sites use the exact form: the generated relaunch.sh's session check
+// and its repeat under the launch lock, and setup_telemetry's two checks. A prefix match would let
+// any session whose name starts with "telemetry" stop the backend from relaunching.
+func TestQuickstartTelemetryHasSessionSitesUseExactMatch(t *testing.T) {
 	content := quickstartScriptContent(t)
-	got := strings.Count(content, "has-session -t telemetry")
-	if got != 3 {
-		t.Errorf("has-session -t telemetry (unmigrated telemetry sites) count = %d, want 3 "+
-			"(migrating them out of scope; see intake.md DO-NOT-CHANGE)", got)
+	if got := strings.Count(content, "has-session -t telemetry"); got != 0 {
+		t.Errorf("has-session -t telemetry (prefix form) count = %d, want 0", got)
 	}
-	if strings.Count(content, "has-session -t =telemetry") != 0 {
-		t.Error("found a has-session -t =telemetry site — migrating telemetry sessions is explicitly " +
-			"out of Phase-1 scope (intake.md DO-NOT-CHANGE)")
+	if got := strings.Count(content, "has-session -t =telemetry"); got != 4 {
+		t.Errorf("has-session -t =telemetry count = %d, want 4 (the relaunch script's check and its repeat under the lock, "+
+			"setup_telemetry's two checks)", got)
 	}
 }
 

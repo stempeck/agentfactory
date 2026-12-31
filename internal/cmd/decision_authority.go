@@ -131,7 +131,7 @@ func decisionAgentSessionRefusal(verb string) string {
 		}
 	}
 	if name == "" {
-		name = session.SessionName(os.Getenv("AF_ROLE"))
+		name = session.SessionName(callerAgentRole())
 	}
 	return fmt.Sprintf("af decision %s was run inside agent session %s; only the operator can answer. "+
 		"If this came from the web console, restart the console from an operator shell", verb, name)

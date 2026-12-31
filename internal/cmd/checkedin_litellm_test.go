@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -10,8 +9,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/stempeck/agentfactory/internal/config"
 )
 
 // TestCheckedInLitellmCarriesClaudeAliases is the CI guard that closes GAP A (issue #598, Phase 3c):
@@ -33,16 +30,9 @@ import (
 func TestCheckedInLitellmCarriesClaudeAliases(t *testing.T) {
 	moduleRoot := findModuleRoot(t)
 
-	regBytes, err := os.ReadFile(filepath.Join(moduleRoot, ".agentfactory", "models.json"))
-	if err != nil {
-		t.Fatalf("read checked-in .agentfactory/models.json: %v", err)
-	}
-	var reg config.ModelsConfig
-	if err := json.Unmarshal(regBytes, &reg); err != nil {
-		t.Fatalf("parse checked-in .agentfactory/models.json: %v", err)
-	}
+	reg := checkedInModelsRegistry(t)
 
-	demanded := directProfileClaudeIDs(&reg)
+	demanded := directProfileClaudeIDs(reg)
 	if len(demanded) == 0 {
 		t.Fatal("the checked-in registry names no claude-* id at all, so every assertion below would " +
 			"pass on an empty set — the direct profiles are what make the gateway aliases necessary")
@@ -76,9 +66,7 @@ func TestCheckedInLitellmCarriesClaudeAliases(t *testing.T) {
 						"`af config models set` without updating the gateway config.)", file, id, id)
 					continue
 				}
-				// backend is like "openai/gpt-5.6-sol"; the served lane is the segment after the provider slash.
-				lane := backend[strings.LastIndex(backend, "/")+1:]
-				if !servedLane[lane] {
+				if !servedLane[laneOfBackend(backend)] {
 					t.Errorf("alias %q routes to %q, which is not a served backend in %s's model_list "+
 						"— an alias must point at a real (largest-window) backend or the gateway still refuses the request", id, backend, file)
 				}

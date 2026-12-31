@@ -102,6 +102,7 @@ type decisionJSON struct {
 	Thread      []decisionThreadJSON    `json:"thread"`
 	Answer      *decisionAnswerJSON     `json:"answer"`
 	Delivery    *decisionDeliveryJSON   `json:"delivery"`
+	Settlement  *decisionSettlementJSON `json:"settlement,omitempty"`
 }
 
 type decisionOriginalJSON struct {
@@ -122,8 +123,21 @@ type decisionIssueJSON struct {
 }
 
 type decisionPRJSON struct {
-	Num   int    `json:"num"`
-	State string `json:"state"`
+	Num     int    `json:"num"`
+	State   string `json:"state"`
+	Comment int64  `json:"comment,omitempty"`
+}
+
+// decisionSettlementJSON carries no actor and no via: a settlement is a reading of the pull request,
+// not an answer given through a door.
+type decisionSettlementJSON struct {
+	Ref            string `json:"ref"`
+	Comment        int64  `json:"comment"`
+	Matched        string `json:"matched"`
+	Text           string `json:"text"`
+	Basis          string `json:"basis"`
+	ByFactoryLogin bool   `json:"by_factory_login"`
+	At             string `json:"at"`
 }
 
 type decisionSourceJSON struct {
@@ -343,7 +357,7 @@ func (r *decisionListRead) build(id string) (decisionListJSON, error) {
 		Supervisor: decisionSupervisorJSON{
 			Agent:    escalationTarget,
 			Running:  r.agentRunning(escalationTarget),
-			Recovery: recoveryStatus(loadRecoveryState(r.root, escalationTarget)),
+			Recovery: agentRecoveryStatus(r.root, escalationTarget, r.now),
 			Sweep:    decisionSweepBlock(sweeps, r.now),
 		},
 		Integrity: integrity,
@@ -440,8 +454,11 @@ func (r *decisionListRead) entry(d decision.Decision) (decisionListEntry, error)
 		item.Issue = &decisionIssueJSON{Num: d.Issue.Num, Title: d.Issue.Title}
 	}
 	if d.PR != nil {
-		// A decision on a merged or closed pull request is withdrawn, so a listed one is open (DD:886).
-		item.PR = &decisionPRJSON{Num: d.PR.Num, State: "open"}
+		// Only a settlement read the pull request's state; for every other decision "open" is a constant kept for the list's readers (D-9), not a statement that the pull request is open.
+		item.PR = &decisionPRJSON{Num: d.PR.Num, State: "open", Comment: decisionLink(d)}
+		if d.Status == decision.StatusSettled {
+			item.PR.State = d.Settlement.PRState
+		}
 	}
 	for _, o := range d.Options {
 		item.Options = append(item.Options, decisionOptionJSON{Key: o.Key, Label: o.Label, Implication: o.Implication})
@@ -459,6 +476,11 @@ func (r *decisionListRead) entry(d decision.Decision) (decisionListEntry, error)
 	if d.Answer != nil {
 		item.Answer = &decisionAnswerJSON{Choice: d.Answer.Choice, Text: d.Answer.Text, Via: d.Answer.Via, At: decisionWireTime(d.Answer.At)}
 	}
+	if status == decision.StatusSettled {
+		st := d.Settlement
+		item.Settlement = &decisionSettlementJSON{Ref: st.Ref, Comment: st.Asked, Matched: st.Matched, Text: st.Text,
+			Basis: st.Basis, ByFactoryLogin: st.ByFactoryLogin, At: decisionWireTime(st.At)}
+	}
 
 	e := decisionListEntry{item: item, raisedAt: d.RaisedAt, decidedAt: d.RaisedAt}
 	switch {
@@ -466,6 +488,8 @@ func (r *decisionListRead) entry(d decision.Decision) (decisionListEntry, error)
 		e.decidedAt = d.Answer.At
 	case d.Withdrawal != nil:
 		e.decidedAt = d.Withdrawal.At
+	case d.Settlement != nil:
+		e.decidedAt = d.Settlement.At
 	}
 	switch status {
 	case decision.StatusOpen:
@@ -717,22 +741,8 @@ func decisionNewestSweep(sweeps []issuestore.Issue) (newest issuestore.Issue, ok
 	return newest, true
 }
 
-// decisionRepo accepts only the three GitHub origin shapes of RL-10; any other host, or a URL
-// carrying userinfo, is "" so a credential is never echoed.
 func decisionRepo(root string) string {
-	origin := runGitDetect(root, "git", "remote", "get-url", "origin")
-	for _, prefix := range []string{"git@github.com:", "https://github.com/", "ssh://git@github.com/"} {
-		rest, ok := strings.CutPrefix(origin, prefix)
-		if !ok {
-			continue
-		}
-		owner, name, ok := strings.Cut(strings.TrimSuffix(rest, ".git"), "/")
-		if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
-			return ""
-		}
-		return owner + "/" + name
-	}
-	return ""
+	return githubRepoFromRemote(runGitDetect(root, "git", "remote", "get-url", "origin"))
 }
 
 func decisionWireTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }

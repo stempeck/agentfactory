@@ -40,3 +40,28 @@ func TestSourceKey_FixedVectors(t *testing.T) {
 		t.Errorf("doc key %q is sha1(path+anchor) with no NUL separator", got)
 	}
 }
+
+func TestReviewThreadOf(t *testing.T) {
+	cases := []struct {
+		label   string
+		pr      int
+		comment int64
+		ok      bool
+	}{
+		{"src:review:877:5034099958", 877, 5034099958, true},
+		{ReviewSourceKey(42, "PRRT_kwDOabc123"), 0, 0, false},
+		{"src:review:877:+5034099958", 0, 0, false},
+		{"src:review:877:", 0, 0, false},
+		{"src:review:877:0", 0, 0, false},
+		{"src:review:0:5", 0, 0, false},
+		{"src:review:877:99999999999999999999", 0, 0, false},
+		{"src:review:x:5", 0, 0, false},
+		{"src:pr:877:be4f7066d3ba", 0, 0, false},
+	}
+	for _, tc := range cases {
+		pr, comment, ok := ReviewThreadOf(tc.label)
+		if pr != tc.pr || comment != tc.comment || ok != tc.ok {
+			t.Errorf("ReviewThreadOf(%q) = (%d, %d, %v), want (%d, %d, %v)", tc.label, pr, comment, ok, tc.pr, tc.comment, tc.ok)
+		}
+	}
+}

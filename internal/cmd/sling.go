@@ -288,8 +288,18 @@ func dispatchToSpecialist(cmd *cobra.Command, root, callerWd, agentName, task st
 				return requireOperatorTeardown("af sling --reset")
 			}
 		}
-		if err := mgr.Stop(); err != nil && err != session.ErrNotRunning { //af:teardown:gated
-			fmt.Fprintf(cmd.ErrOrStderr(), "warning: failed to stop %s: %v\n", agentName, err)
+		err := mgr.Stop() //af:teardown:gated
+		rec := teardownRecord{Root: root}
+		var foreign *session.ForeignSessionError
+		switch {
+		case err == nil:
+			rec.Stopped = []string{session.SessionName(agentName)}
+		case errors.As(err, &foreign):
+			rec.Skipped = []string{skippedSession(foreign)}
+		}
+		appendTeardownRecord(rec)
+		if err != nil && !errors.Is(err, session.ErrNotRunning) {
+			return fmt.Errorf("af sling --reset: %s not stopped, nothing reset: %w", agentName, err)
 		}
 		if err := resetAgentState(cmd.Context(), cmd.OutOrStdout(), root, agentName, config.CloseReasonResetSling); err != nil {
 			fmt.Fprintf(cmd.ErrOrStderr(), "warning: reset incomplete for %s: %v\n", agentName, err)
@@ -1285,7 +1295,9 @@ func startSlingWatchdog(cmd *cobra.Command, root string) {
 		fmt.Fprintf(cmd.ErrOrStderr(), "warning: watchdog not started: %v\n", err)
 		return
 	}
-	launchWatchdog(cmd, newCmdTmux(), root, startupCfg.WatchdogAgents, agentsCfg)
+	if err := launchWatchdog(cmd, newCmdTmux(), root, startupCfg.WatchdogAgents, agentsCfg); err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: watchdog not started: %v\n", err)
+	}
 }
 
 // resolveLaunchModelEnv resolves the per-agent model-env export set for a launch

@@ -185,7 +185,7 @@ func validateDispatchConfig(cfg *DispatchConfig) error {
 	// crons-only config has nothing to arm.
 	//
 	// With no crons the three rejections stand byte-unchanged, sentinel and message alike:
-	// startDispatch (internal/cmd/dispatch.go:1632-1637) reads ErrMissingField as "dispatch not
+	// startDispatch (internal/cmd/dispatch.go) reads ErrMissingField as "dispatch not
 	// configured", and every unconfigured factory depends on that friendly skip. This is a guard
 	// around the block rather than an early return so the interval/retry/notify defaults below
 	// still fill for a crons-only config.
@@ -216,9 +216,9 @@ func validateDispatchConfig(cfg *DispatchConfig) error {
 }
 
 // ValidateDispatchStructure runs the mapping, workflow and cron rules without the
-// not-configured checks validateDispatchConfig applies first, so the starter-config seed,
-// which writes dispatch.json inert (no repos), can refuse a file that would fail these
-// rules only once a repo is added. Like validateDispatchConfig it normalises mappings in
+// not-configured checks validateDispatchConfig applies first, so the starter-config seed
+// runs these rules before it writes dispatch.json, whether or not repos is set. Like
+// validateDispatchConfig it normalises mappings in
 // place (label -> labels, the default source).
 func ValidateDispatchStructure(cfg *DispatchConfig) error {
 	for i, m := range cfg.Mappings {
@@ -318,7 +318,7 @@ func validateWorkflows(cfg *DispatchConfig) error {
 // reason recorded above ValidateDispatchConfig.
 //
 // Every error here is PLAIN. It must never wrap ErrMissingField: startDispatch
-// (internal/cmd/dispatch.go:1632-1637) reads that sentinel as "dispatch not configured" and
+// (internal/cmd/dispatch.go) reads that sentinel as "dispatch not configured" and
 // friendly-skips the entire dispatcher, so a sentinel-classed schedule error would turn one
 // hand-edited `every` value into a silent outage of items and crons alike. The sibling
 // validateWorkflows wraps its empty-label check above; that is the line NOT to copy.

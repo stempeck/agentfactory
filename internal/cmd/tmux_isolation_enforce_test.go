@@ -35,10 +35,11 @@ import (
 //   - the killStaleTmuxSession helper (a real kill-session wrapper)
 //   - pkill
 // Read-only probes (tmux -V / show-environment / has-session) are NOT flagged.
-// Files whose //go:build constraint is enabled by the `integration` tag — the
-// bare `integration`, or a compound such as `integration && linux` — are skipped
-// (they run only under `make test-integration`, never in the default suite). A
-// `!integration` file still runs in the default suite and is scanned.
+// Files whose //go:build constraint is enabled by the `integration` or
+// `verifyteardown` tag — the bare tag, or a compound such as `integration &&
+// linux` — are skipped (they run only under `make test-integration` or `make
+// verify-teardown`, never in the default suite). A `!integration` or
+// `!verifyteardown` file still runs in the default suite and is scanned.
 
 // destructiveTmuxPattern matches a raw destructive tmux operation. It is kept
 // in lockstep with the IMPLREADME AC #2 grep.
@@ -49,8 +50,11 @@ var destructiveTmuxPattern = regexp.MustCompile(`exec\.Command\("tmux",\s*"(new-
 // t.Parallel (Round-1/Round-2 LOW-3): parallel seam-mutating tests race.
 var seamReassignPattern = regexp.MustCompile(`\b(sessionPrefixFn|newManagerTmux|newCmdTmux|newRouterTmux)\s*=[^=]`)
 
-// integrationTagPattern matches a NON-NEGATED `integration` term inside a
-// //go:build constraint expression. The leading alternation `(^|[\s&|(])`
+// integrationTagPattern matches a NON-NEGATED `integration` or `verifyteardown`
+// term inside a //go:build constraint expression. Both tags select files that
+// never run in the default suite: `integration` runs under `make
+// test-integration`, `verifyteardown` under `make verify-teardown` (decoy
+// factories on a private tmux server). The leading alternation `(^|[\s&|(])`
 // requires the term to sit at the start of the expression or directly after a
 // separator (whitespace, `&`, `|`, or `(`) — never after a `!` — so a
 // `//go:build !integration` constraint (whose file RUNS in the default suite)
@@ -60,7 +64,7 @@ var seamReassignPattern = regexp.MustCompile(`\b(sessionPrefixFn|newManagerTmux|
 // uses only plain `integration` / `!integration` / platform tags; a
 // parenthesized negation `!(integration)` is out of scope (it would read as
 // tagged) and never appears on a `//go:build` line here.
-var integrationTagPattern = regexp.MustCompile(`(^|[\s&|(])integration\b`)
+var integrationTagPattern = regexp.MustCompile(`(^|[\s&|(])(integration|verifyteardown)\b`)
 
 // isIntegrationOnlyFile reports whether a Go source file is excluded from the
 // default build because its //go:build constraint is enabled by the
@@ -255,6 +259,44 @@ func TestNoRawDestructiveTmuxInUntaggedTests(t *testing.T) {
 		if got := scanTmuxIsolationViolations(dir, nil); len(got) == 0 {
 			t.Fatal("scan skipped a //go:build !integration file (it runs in the default " +
 				"suite and MUST be scanned for raw destructive tmux ops)")
+		}
+	})
+
+	// The verifyteardown harness runs only under `make verify-teardown`, against decoys on a
+	// private server, so its pkill shim text and kill-server teardown are not default-suite ops.
+	for _, tc := range []struct{ name, constraint string }{
+		{"skips_verifyteardown_tagged_violation", "verifyteardown"},
+		{"skips_compound_verifyteardown_tagged_violation", "verifyteardown && linux"},
+		{"skips_verifyteardown_platform_other", "verifyteardown && !linux"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			fixture := "//go:build " + tc.constraint + "\n\n" +
+				"package planted\n\n" +
+				"import (\n\t\"os/exec\"\n\t\"testing\"\n)\n\n" +
+				"func TestVerifyTeardownAllowed(t *testing.T) {\n" +
+				"\t_ = exec.Command(\"tmux\", \"kill-session\", \"-t\", \"af-dispatch\").Run()\n}\n"
+			if err := os.WriteFile(filepath.Join(dir, "vt_tagged_test.go"), []byte(fixture), 0o644); err != nil {
+				t.Fatalf("writing verifyteardown fixture: %v", err)
+			}
+			if got := scanTmuxIsolationViolations(dir, nil); len(got) != 0 {
+				t.Fatalf("scan flagged a %q file (should be skipped): %v", tc.constraint, got)
+			}
+		})
+	}
+
+	t.Run("flags_negated_verifyteardown_violation", func(t *testing.T) {
+		dir := t.TempDir()
+		fixture := "//go:build !verifyteardown\n\n" +
+			"package planted\n\n" +
+			"import (\n\t\"os/exec\"\n\t\"testing\"\n)\n\n" +
+			"func TestNegatedVerifyTeardownScanned(t *testing.T) {\n" +
+			"\t_ = exec.Command(\"tmux\", \"kill-session\", \"-t\", \"af-dispatch\").Run()\n}\n"
+		if err := os.WriteFile(filepath.Join(dir, "negated_vt_test.go"), []byte(fixture), 0o644); err != nil {
+			t.Fatalf("writing negated fixture: %v", err)
+		}
+		if got := scanTmuxIsolationViolations(dir, nil); len(got) == 0 {
+			t.Fatal("scan skipped a //go:build !verifyteardown file (it runs in the default suite)")
 		}
 	})
 }

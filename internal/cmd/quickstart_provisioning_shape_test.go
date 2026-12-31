@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -324,20 +323,12 @@ func freshBootstrapRegistry(t *testing.T, setup string) *config.ModelsConfig {
 		t.Fatalf("setup_litellm() no longer guards its codex injection with %q, so the seeded codex profile "+
 			"is not what a fresh bootstrap keeps", injectionGuard)
 	}
-	path := filepath.Join(findModuleRoot(t), ".agentfactory", "models.json")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("reading %s: %v", path, err)
-	}
-	var reg config.ModelsConfig
-	if err := json.Unmarshal(data, &reg); err != nil {
-		t.Fatalf("%s is not valid JSON: %v", path, err)
-	}
+	reg := checkedInModelsRegistry(t)
 	if reg.Models["codex"] == nil {
 		t.Fatal(".agentfactory/models.json carries no codex profile, so setup_litellm would inject one and " +
 			"the seeded registry is not what a fresh bootstrap keeps")
 	}
-	return &reg
+	return reg
 }
 
 // TestQuickstartLitellmSeedCarriesClaudeAliases is the drift half of #598 AC-3, and the only thing
@@ -387,7 +378,9 @@ func TestQuickstartLitellmSeedCarriesClaudeAliases(t *testing.T) {
 	// small model it names for background calls. Naming them here instead would let the seed move to a
 	// different pair with this test still passing.
 	codex := reg.Models["codex"]
-	mainBackend, smallBackend := backendOf[codex["ANTHROPIC_MODEL"]], backendOf[codex["ANTHROPIC_DEFAULT_HAIKU_MODEL"]]
+	mainLane, smallLane := codex["ANTHROPIC_MODEL"], codex["ANTHROPIC_DEFAULT_HAIKU_MODEL"]
+	mainBackend, smallBackend := backendOf[mainLane], backendOf[smallLane]
+	servedLane := servedLanes(entries)
 	if mainBackend == "" || smallBackend == "" {
 		t.Fatalf("the seed does not advertise the models the codex profile names: main %q → %q, small %q → %q",
 			codex["ANTHROPIC_MODEL"], mainBackend, codex["ANTHROPIC_DEFAULT_HAIKU_MODEL"], smallBackend)
@@ -414,17 +407,19 @@ func TestQuickstartLitellmSeedCarriesClaudeAliases(t *testing.T) {
 		}
 		// The host sizes its context window by the claude- id it asked for: a large class aliased to the
 		// small backend trades an unserved-model failure for an over-window one, while an id the registry
-		// itself names as the haiku class is sized small and belongs on the background lane.
+		// itself names as the haiku class is sized small and belongs on the background lane. Within its
+		// family an alias routes to the newest lane served (ADR-030, 2026-12-29), while the profile may
+		// still name an older one.
 		if haikuClass[id] {
-			if backend != smallBackend {
-				t.Errorf("alias %q routes to %q, want the small backend %q — a direct profile names it as "+
-					"ANTHROPIC_DEFAULT_HAIKU_MODEL, so it is a haiku-class request", id, backend, smallBackend)
+			if !aliasFollowsProfileLane(laneOfBackend(backend), smallLane, servedLane) {
+				t.Errorf("alias %q routes to %q, want the newest lane of the small family of %q — a direct profile "+
+					"names it as ANTHROPIC_DEFAULT_HAIKU_MODEL, so it is a haiku-class request", id, backend, smallLane)
 			}
 			continue
 		}
-		if backend != mainBackend {
-			t.Errorf("alias %q routes to %q, want the main backend %q — a claude-* id aliased to the small "+
-				"model creates a new over-window failure class (design-doc.md:280)", id, backend, mainBackend)
+		if !aliasFollowsProfileLane(laneOfBackend(backend), mainLane, servedLane) {
+			t.Errorf("alias %q routes to %q, want the newest lane of the main family of %q — a claude-* id aliased "+
+				"to the small model creates a new over-window failure class (design-doc.md:280)", id, backend, mainLane)
 		}
 	}
 
@@ -434,9 +429,9 @@ func TestQuickstartLitellmSeedCarriesClaudeAliases(t *testing.T) {
 	for _, e := range entries {
 		if strings.HasPrefix(e.name, "claude-haiku") {
 			haiku = e.name
-			if e.backend != smallBackend {
-				t.Errorf("haiku-class alias %q routes to %q, want the small backend %q — the host sizes a "+
-					"claude-haiku request small", e.name, e.backend, smallBackend)
+			if !aliasFollowsProfileLane(laneOfBackend(e.backend), smallLane, servedLane) {
+				t.Errorf("haiku-class alias %q routes to %q, want the newest lane of the small family of %q — the "+
+					"host sizes a claude-haiku request small", e.name, e.backend, smallLane)
 			}
 			// Enumerated per-id, never a glob: modelIDPresent matches exactly, so a literal wildcard would
 			// satisfy no request, and LiteLLM wildcard routing was rejected unverified (design-doc.md:293).

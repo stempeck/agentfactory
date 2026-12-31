@@ -419,8 +419,8 @@ func TestLoadDispatchConfig_SourceDefault(t *testing.T) {
 	}
 }
 
-// A seeded dispatch.json is inert (no repos) by construction, so the seed needs the rules a
-// later repo-add would hit without the not-configured checks that stop ParseDispatchConfig first.
+// A seeded dispatch.json can have no repos, so the seed needs the rules a later repo-add would
+// hit without the not-configured checks that stop ParseDispatchConfig first.
 func TestValidateDispatchStructure_RunsWithoutRepos(t *testing.T) {
 	cases := map[string]struct {
 		cfg  DispatchConfig
@@ -436,7 +436,7 @@ func TestValidateDispatchStructure_RunsWithoutRepos(t *testing.T) {
 			err := ValidateDispatchStructure(&c.cfg)
 			if c.want == "" {
 				if err != nil {
-					t.Fatalf("ValidateDispatchStructure rejected a valid inert config: %v", err)
+					t.Fatalf("ValidateDispatchStructure rejected a valid config: %v", err)
 				}
 				return
 			}

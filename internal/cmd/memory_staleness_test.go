@@ -142,9 +142,9 @@ func TestDownVaultStaleness_WarnsOnFactoryWideTeardown(t *testing.T) {
 	seedNote(t, root, "manager", memory.Note{Body: "a learning that outlives this container only if exported"})
 
 	// Mandatory: with downAll set, an OPERATOR-tier runDown reaches killOrphanedClaudeProcesses
-	// and would sweep matching processes across the whole host. The runPkill recorder makes the
-	// zero-host-kill posture structural rather than a consequence of some other gate staying correct.
-	pkillCalls := installPkillRecorder(t)
+	// and would signal the Claude processes that record this factory's root. The orphan-sweep recorder
+	// makes the zero-signal posture structural rather than a consequence of some other gate staying correct.
+	pkillCalls := installSweepRecorder(t)
 	downAll = true
 	t.Cleanup(func() { downAll, downReset = false, false })
 	t.Setenv("AF_ROLE", "")
@@ -161,14 +161,14 @@ func TestDownVaultStaleness_WarnsOnFactoryWideTeardown(t *testing.T) {
 	if !strings.Contains(errb.String(), "vault: 1 note; last export: never") {
 		t.Errorf("factory-wide teardown did not warn about the unbacked-up vault; stderr=%q", errb.String())
 	}
-	if len(*pkillCalls) > 1 {
+	if pkillCalls.Lists > 1 {
 		t.Errorf("unexpected orphan-sweep calls: %v", *pkillCalls)
 	}
 }
 
 func TestDownVaultStaleness_SuppressedAtZeroNotes(t *testing.T) {
 	setupDownFactory(t)
-	installPkillRecorder(t)
+	installSweepRecorder(t)
 	downAll = true
 	t.Cleanup(func() { downAll, downReset = false, false })
 	t.Setenv("AF_ROLE", "")
@@ -220,7 +220,7 @@ func TestDownVaultStaleness_NotLeakedToARefusedAgentCaller(t *testing.T) {
 		t.Fatal(err)
 	}
 	seedNote(t, root, "manager", memory.Note{Body: "a learning"})
-	installPkillRecorder(t)
+	installSweepRecorder(t)
 	downAll = true
 	t.Cleanup(func() { downAll, downReset = false, false })
 	t.Setenv("AF_ROLE", "manager")

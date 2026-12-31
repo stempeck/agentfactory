@@ -97,10 +97,10 @@ PLAYWRIGHT_CHROMIUM_TREE_SHA256_ARM64="ba6d2c17e743830e728e04eddbbd329ffaa69560d
 PLAYWRIGHT_CHROMIUM_TREE_SHA256_AMD64="221c5699c30db0c6eebe41ea883632001e2fb113a6dcdedabfce1dd5aa35d3dd"
 PLAYWRIGHT_HEADLESS_SHELL_TREE_SHA256_ARM64="875c4b701f9d9d2f667385654ffd9d4dfa67c46d9542121eba80a9a556b1cc39"
 PLAYWRIGHT_HEADLESS_SHELL_TREE_SHA256_AMD64="a292efc9ef3eb31933f20151cc39e619ba5b8d8caccd4e62c0dbfc6c1e41e4f3"
-CODEX_VERSION="0.164.0"
-CODEX_SHA512="4d68fb506c8f45edcf8ff03775d340c6cd6d7b76bf5bfc4077e2742c7aeb1539ac49f6a118c38b17fbe7f3c0f7402220013dc1d6b9b5cbf677358134af1e9c65"
-CODEX_LINUX_ARM64_SHA512="2cbe624d08f20cbe18457e38116aa121f110e6e1a79a0c64401252c63652789f0bd4e83cde9765cd4256fcf449efaa1a570395821e875f0b8f12204d10753896"
-CODEX_LINUX_AMD64_SHA512="5cb028696b06393da487397e3f81580cf4e4cc0afd5b45455c569592a945764334b286b5807ff84b4c120f9ec49371c7c248ab0041b3dbf3307a1b1e87e97932"
+CODEX_VERSION="0.180.0"
+CODEX_SHA512="cf34d085ab1ea85c1531e392426644b0d7dd07f59f3709eda6ed8043d2c1a689607423c9b30b1d3d26e3a93e1ee23ceb52333f6dc3720adce85447e4dd450d5c"
+CODEX_LINUX_ARM64_SHA512="f1b881aa3e572eb8df0753ca079fd69598ca506850f24a110558b908847083ded95e571dd37f6f8b327780e7ebff7cffd2c51a23ef51c7c19512d4be7ec439b0"
+CODEX_LINUX_AMD64_SHA512="27834356eb39a264c22bea2737e6bc28551c5e63f675d737141fc53e292b1907c8539789c8c67fe60bb96efa78f7ef696dbbf1d98c0ee950ccaa64fe6ab73242"
 CLAUDE_CODE_VERSION="2.1.322"
 CLAUDE_CODE_SHA256_ARM64="f220ca50ea4f3222043ff83cc224a1262e0196e9897acc0871efa94235b0c1fd"
 CLAUDE_CODE_SHA256_AMD64="bfb3703ad5380242328459bc62ada4bde8ae7ba57c6e1eeadb9c00e08874c478"
@@ -111,6 +111,8 @@ CLAUDE_CODE_LINUX_AMD64_SHA512="d03a1a3405cb58261820669c85604291352c4bc74e3a0be4
 # as an unlabeled PEM, so the DER label alone misses it (H-2).
 EMSIGN_G3_BODY_PROBE="FBVIcUqEqy6HyC5ltqtdyzdc6LBtCGI79G1Y4PPwT01xyS"
 TELEMETRY_PORT=5080
+TELEMETRY_ROOT_EMAIL="root@agentfactory.local"
+TELEMETRY_DATA_DIR=".agentfactory/telemetry/openobserve"
 # Seconds to wait for OpenObserve to answer /healthz on first launch. Its FIRST
 # start initializes a metadata store on an empty data dir and regularly runs past
 # the 30s that suffices for LiteLLM — too short a window is why a clean install was
@@ -2042,8 +2044,8 @@ configure_login_init() {
 # _litellm_auth_mode_read / _litellm_auth_mode_write (K2, issue #693 Phase 1): bash twins of
 # gatewayAuthMode's record accessor. Thin, non-migrating (decisions.md D6): read echoes the
 # record's content if present, empty if absent; write is a literal, unguarded printf.
-# setup_litellm is the only writer in the tree; wiring the write call into its ladder is K13, a
-# later phase — Phase 1 only lands the pair, unwired.
+# Two callers write the record: setup_litellm's mode ladder, and _refresh_relaunch_scripts, which
+# records the mode an older gateway-relaunch.sh baked in when that mode's config file exists.
 _litellm_auth_mode_read() {
     if [ -f ".agentfactory/litellm-auth-mode" ]; then
         cat ".agentfactory/litellm-auth-mode"
@@ -2095,6 +2097,53 @@ _ensure_mode_yaml() {
     fi
 
     return 1
+}
+
+# _warn_superseded_aliases <yaml> <seed_body>: an existing subscription yaml is the operator's and
+# stays as it is (ADR-028), so when a pin move reroutes the seed's claude-* aliases to a newer model
+# of the same family, the re-run is the only place that can say the kept file still sends them to the
+# older one. A superseded lane is one the seed itself serves that is not its family's newest lane in
+# the seed, so a route the operator picked outside the seed's lanes (for a plan the newest model is
+# not offered on) is not flagged. Read-only; never fails the bootstrap.
+_warn_superseded_aliases() {
+    local yaml="$1" seed_body="$2" stale lane newest aliases
+    stale="$(printf '%s\n' "$seed_body" | awk -v q="'" '
+        function val(s) {
+            sub(/^[^:]*:[ \t]*/, "", s); sub(/[ \t]+#.*$/, "", s); gsub(/"/, "", s); gsub(q, "", s)
+            sub(/[ \t]+$/, "", s)
+            return s
+        }
+        function vless(a, b,    x, y, n, m, i) {
+            n = split(a, x, "."); m = split(b, y, ".")
+            for (i = 1; i <= n && i <= m; i++) if (x[i] + 0 != y[i] + 0) return x[i] + 0 < y[i] + 0
+            return n < m
+        }
+        /^[ \t]*-[ \t]*model_name:/ { name = val($0); next }
+        /^[ \t]+model:/ && name != "" {
+            lane = val($0); sub(/.*\//, "", lane)
+            if (FNR == NR && name !~ /^claude-/ && name ~ /^gpt-[0-9]+(\.[0-9]+)*-[a-z]+$/) {
+                fam = name; sub(/^gpt-[0-9.]+-/, "", fam)
+                ver = name; sub(/^gpt-/, "", ver); sub(/-[a-z]+$/, "", ver)
+                family[name] = fam
+                if (!(fam in best) || vless(bestv[fam], ver)) { best[fam] = name; bestv[fam] = ver }
+            } else if (FNR != NR && name ~ /^claude-/) {
+                if (lane in routed) routed[lane] = routed[lane] ", " name
+                else { order[++lanes] = lane; routed[lane] = name }
+            }
+            name = ""
+        }
+        END {
+            for (i = 1; i <= lanes; i++) {
+                lane = order[i]
+                if ((lane in family) && best[family[lane]] != lane) print lane "|" best[family[lane]] "|" routed[lane]
+            }
+        }' - "$yaml" 2>/dev/null)" || stale=""
+    [ -n "$stale" ] || return 0
+    while IFS='|' read -r lane newest aliases; do
+        log_warn "$yaml routes $aliases to $lane; the seed routes them to $newest, the newest model of that family"
+    done <<< "$stale"
+    log_warn "Point those aliases at the newer model where your ChatGPT plan offers it (USING_LITELLM.md: \"Alias the claude ids on the gateway\", and the plan note under \"Subscription mode\"), then re-run ./quickstart.sh --litellm --litellm-auth=codex-subscription"
+    return 0
 }
 
 # _write_codex_compat_module <factory_root>: writes the af-owned LiteLLM proxy hook that the
@@ -2242,6 +2291,198 @@ _port_owner_pid() {
     echo ""
 }
 
+# _write_gateway_relaunch_script writes .agentfactory/gateway-relaunch.sh for the factory at $1. It
+# is the script's one writer: setup_litellm calls it on a --litellm bootstrap and
+# _refresh_relaunch_scripts on every run, so an existing factory picks up a changed body. Mode 0700,
+# not telemetry's 0755: this script exports secret-derived launch env. The new text is renamed over
+# the old because bash reads a script while it runs it, and a login shell may be running this one.
+#
+# Two heredocs: the first (unquoted) bakes in the factory root and port; the second (QUOTED) is
+# copied byte-for-byte so the $(cat …) secret derefs stay literal in both quickstart.sh's own source
+# and the written file, deferred to the pane shell that evaluates them.
+_write_gateway_relaunch_script() {
+    local factory_root="$1"
+    local relaunch_script="$factory_root/.agentfactory/gateway-relaunch.sh"
+    local tmp="$relaunch_script.tmp.$$"
+    cat > "$tmp" << EOF || { rm -f "$tmp"; return 1; }
+#!/bin/bash
+# Written by quickstart.sh's _write_gateway_relaunch_script(). Relaunches the LiteLLM gateway when
+# its tmux session is absent. Best-effort and idempotent.
+umask 077
+FACTORY_ROOT="$factory_root"
+LITELLM_PORT="$LITELLM_PORT"
+EOF
+    cat >> "$tmp" << 'EOF' || { rm -f "$tmp"; return 1; }
+# Every login shell runs this script, so a running gateway must cost one session check and nothing
+# else: no version probe, no lock, no file read.
+if [ "$1" != "--identity" ] && tmux has-session -t =litellm 2>/dev/null; then exit 0; fi
+# The auth mode comes from the record .agentfactory/litellm-auth-mode at run time, never a value
+# baked at write time: three homes for one fact drift. Missing or invalid ⇒ warn and exit 0 (never
+# launch under an unknown mode). The bootstrap writes the record before it writes this script.
+LITELLM_AUTH_MODE="$(cat "$FACTORY_ROOT/.agentfactory/litellm-auth-mode" 2>/dev/null)" || LITELLM_AUTH_MODE=""
+# credential_ref marks the credential's version, never its bytes, their hash, or its path, so a
+# rotation changes the identity and the next reconcile restarts the gateway. Subscription uses the
+# state record's imported_at, which only `af gateway auth import` writes: LiteLLM rewrites the
+# handle itself on every token refresh, and that must not restart it. Unreadable ⇒ empty ⇒ unknown.
+case "$LITELLM_AUTH_MODE" in
+    api-key)
+        _gw_config_file="$FACTORY_ROOT/.agentfactory/litellm.yaml"
+        _gw_credential_ref="$(date -r "$FACTORY_ROOT/.agentfactory/secrets/openai.key" +%s 2>/dev/null)"
+        ;;
+    codex-subscription)
+        _gw_config_file="$FACTORY_ROOT/.agentfactory/litellm.codex-subscription.yaml"
+        _gw_credential_ref="$(jq -r '.imported_at // empty' "$FACTORY_ROOT/.runtime/gateway_auth/codex-subscription.json" 2>/dev/null)"
+        ;;
+    "")
+        echo "warning: no .agentfactory/litellm-auth-mode record; refusing to relaunch the gateway (factory unaffected)" >&2
+        exit 0
+        ;;
+    *)
+        echo "error: .agentfactory/litellm-auth-mode names an unknown mode '$LITELLM_AUTH_MODE'; refusing to relaunch" >&2
+        exit 0
+        ;;
+esac
+# One identity computation feeds --identity, launch.json and (by mode) the launch line, so the
+# config file is named and hashed identically at every site. sha256sum is a coreutil the image
+# guarantees; openssl is not. grep -m1 . skips the version output's leading blank line. The probe
+# closes the launch-lock descriptor, so a probe orphaned by a killed run cannot keep the lock. The
+# closing brace is indented because quickstart.sh's function readers end the writer at the first
+# column-0 brace, even inside this heredoc.
+_gw_identity() {
+    _gw_litellm_version="$(exec 9>&-; LITELLM_LOCAL_MODEL_COST_MAP=True litellm --version 2>/dev/null | grep -m1 .)"
+    _gw_config_sha256="$(sha256sum "$_gw_config_file" 2>/dev/null)"
+    _gw_config_sha256="${_gw_config_sha256%% *}"
+    }
+if [ "$1" = "--identity" ]; then
+    _gw_identity
+    jq -n \
+        --arg mode "$LITELLM_AUTH_MODE" \
+        --arg config_sha256 "$_gw_config_sha256" \
+        --arg litellm_version "$_gw_litellm_version" \
+        --arg credential_ref "$_gw_credential_ref" \
+        --argjson port "$LITELLM_PORT" \
+        --arg factory_root "$FACTORY_ROOT" \
+        '{"v":1,"mode":$mode,"config_sha256":$config_sha256,"litellm_version":$litellm_version,"credential_ref":$credential_ref,"port":$port,"factory_root":$factory_root}'
+    exit 0
+fi
+if ! command -v litellm >/dev/null 2>&1 || [ ! -s "$FACTORY_ROOT/.agentfactory/secrets/litellm.key" ]; then
+    echo "warning: litellm is not installed or .agentfactory/secrets/litellm.key is empty — refusing to relaunch the gateway (factory unaffected)" >&2
+    exit 0
+fi
+# One launch at a time. A run that finds the lock held exits; the holder is launching. --wait is for
+# the bootstrap, which has just stopped the gateway and must not lose its relaunch to a login shell
+# that took the lock meanwhile: it waits up to 120 s (gatewayRelaunchBound's grounding, about three
+# times the longest recorded probe) and says so if the lock is still held. The session check
+# repeats under the lock because the previous holder may have launched. Without flock, tmux's
+# refusal of a duplicate session name is the backstop. Every command that can outlive this script
+# closes descriptor 9, so a long-lived child never keeps the lock.
+if command -v flock >/dev/null 2>&1; then
+    mkdir -p "$FACTORY_ROOT/.runtime/gateway" 2>/dev/null
+    if ! { exec 9>"$FACTORY_ROOT/.runtime/gateway/relaunch.lock"; } 2>/dev/null; then
+        echo "warning: cannot open .runtime/gateway/relaunch.lock — refusing to relaunch the gateway (factory unaffected)" >&2
+        exit 0
+    fi
+    _gw_lock_rc=0
+    if [ "$1" = "--wait" ]; then
+        flock -w 120 9 || _gw_lock_rc=$?
+        if [ "$_gw_lock_rc" = 1 ]; then
+            echo "warning: another launcher still holds .runtime/gateway/relaunch.lock after 120 s — not relaunching the gateway here (factory unaffected)" >&2
+            exit 0
+        fi
+    else
+        flock -n 9 || _gw_lock_rc=$?
+    fi
+    if [ "$_gw_lock_rc" = 1 ]; then
+        exit 0
+    fi
+    if [ "$_gw_lock_rc" != 0 ]; then
+        echo "warning: flock on .runtime/gateway/relaunch.lock failed (exit $_gw_lock_rc) — refusing to relaunch the gateway (factory unaffected)" >&2
+        exit 0
+    fi
+    if tmux has-session -t =litellm 9>&- 2>/dev/null; then
+        exit 0
+    fi
+fi
+# A --wait caller has just stopped the gateway, so a bound port is most likely the old listener
+# still exiting: give it the same 10 s _gateway_stop allows rather than call it foreign.
+if [ "$1" = "--wait" ]; then
+    _gw_port_waited=0
+    while (exec 3<>"/dev/tcp/127.0.0.1/$LITELLM_PORT") 2>/dev/null && [ "$_gw_port_waited" -lt 10 ]; do
+        sleep 1
+        _gw_port_waited=$((_gw_port_waited + 1))
+    done
+    if (exec 3<>"/dev/tcp/127.0.0.1/$LITELLM_PORT") 2>/dev/null; then
+        echo "warning: 127.0.0.1:$LITELLM_PORT is still in use 10 s after the stop — refusing to relaunch the gateway (factory unaffected)" >&2
+        exit 0
+    fi
+elif (exec 3<>"/dev/tcp/127.0.0.1/$LITELLM_PORT") 2>/dev/null; then
+    echo "warning: 127.0.0.1:$LITELLM_PORT is occupied by a foreign process — refusing to relaunch the gateway (factory unaffected)" >&2
+    exit 0
+fi
+# The handle checks need nothing the probe computes, and the probe is the expensive step.
+case "$LITELLM_AUTH_MODE" in
+    api-key)
+        if [ ! -s "$FACTORY_ROOT/.agentfactory/secrets/openai.key" ]; then
+            echo "warning: OpenAI API key handle missing — refusing to relaunch (factory unaffected)" >&2
+            exit 0
+        fi
+        ;;
+    codex-subscription)
+        if [ ! -s "$FACTORY_ROOT/.agentfactory/secrets/chatgpt/auth.json" ]; then
+            echo "warning: ChatGPT-subscription handle missing — refusing to relaunch into the device-code path (factory unaffected)" >&2
+            exit 0
+        fi
+        ;;
+esac
+_gw_identity
+if [ -z "$_gw_litellm_version" ]; then
+    echo "warning: the installed litellm reported no version — refusing to relaunch the gateway (factory unaffected)" >&2
+    exit 0
+fi
+launched=0
+if [ "$LITELLM_AUTH_MODE" = "api-key" ]; then
+    if tmux new-session -d -s litellm -c "$FACTORY_ROOT" \
+        'OPENAI_API_KEY="$(cat .agentfactory/secrets/openai.key)" LITELLM_MASTER_KEY="$(cat .agentfactory/secrets/litellm.key)" LITELLM_LOCAL_MODEL_COST_MAP=True env -u DATABASE_URL -u DIRECT_URL -u DATABASE_HOST -u DATABASE_PORT -u DATABASE_USER -u DATABASE_USERNAME -u DATABASE_PASSWORD -u DATABASE_NAME -u DATABASE_SCHEMA -u IAM_TOKEN_DB_AUTH litellm --port '"$LITELLM_PORT"' --config .agentfactory/litellm.yaml' 9>&-; then
+        launched=1
+    fi
+elif [ "$LITELLM_AUTH_MODE" = "codex-subscription" ]; then
+    if tmux new-session -d -s litellm -c "$FACTORY_ROOT" \
+        'CHATGPT_TOKEN_DIR="'"$FACTORY_ROOT"'/.agentfactory/secrets/chatgpt" CHATGPT_DEFAULT_INSTRUCTIONS="You are a helpful coding assistant." LITELLM_MASTER_KEY="$(cat .agentfactory/secrets/litellm.key)" LITELLM_LOCAL_MODEL_COST_MAP=True env -u DATABASE_URL -u DIRECT_URL -u DATABASE_HOST -u DATABASE_PORT -u DATABASE_USER -u DATABASE_USERNAME -u DATABASE_PASSWORD -u DATABASE_NAME -u DATABASE_SCHEMA -u IAM_TOKEN_DB_AUTH litellm --port '"$LITELLM_PORT"' --config .agentfactory/litellm.codex-subscription.yaml' 9>&-; then
+        launched=1
+    fi
+fi
+if [ "$launched" = "1" ]; then
+    mkdir -p "$FACTORY_ROOT/.runtime/gateway"
+    pane_pid="$(tmux list-panes -t =litellm -F '#{pane_pid}' 9>&- 2>/dev/null | head -1)"
+    case "$pane_pid" in
+        ''|*[!0-9]*) pane_pid=null ;;
+    esac
+    (
+        umask 077
+        jq -n \
+            --arg mode "$LITELLM_AUTH_MODE" \
+            --arg config_sha256 "$_gw_config_sha256" \
+            --arg litellm_version "$_gw_litellm_version" \
+            --arg credential_ref "$_gw_credential_ref" \
+            --argjson port "$LITELLM_PORT" \
+            --arg factory_root "$FACTORY_ROOT" \
+            --argjson launched_at "$(date +%s)" \
+            --argjson pane_pid "$pane_pid" \
+            '{"v":1,"mode":$mode,"config_sha256":$config_sha256,"litellm_version":$litellm_version,"credential_ref":$credential_ref,"port":$port,"factory_root":$factory_root,"launched_at":$launched_at,"pane_pid":$pane_pid}' \
+            > "$FACTORY_ROOT/.runtime/gateway/launch.json.$$" &&
+            mv -f "$FACTORY_ROOT/.runtime/gateway/launch.json.$$" "$FACTORY_ROOT/.runtime/gateway/launch.json"
+    )
+fi
+tmux set-environment -g -u OPENAI_API_KEY 9>&-
+tmux set-environment -g -u CHATGPT_TOKEN_DIR 9>&-
+tmux set-environment -g -u CHATGPT_AUTH_FILE 9>&-
+tmux set-environment -g -u CHATGPT_API_BASE 9>&-
+tmux set-environment -g -u CODEX_HOME 9>&-
+EOF
+    chmod 0700 "$tmp" || { rm -f "$tmp"; return 1; }
+    mv -f "$tmp" "$relaunch_script" || { rm -f "$tmp"; return 1; }
+}
+
 # setup_litellm (--litellm): automates USING_LITELLM.md's manual steps. Runs LAST,
 # after the normal bootstrap has fully completed — the factory never depends on it.
 # Because the flag is an explicit opt-in, failures here are loud (exit 1), not the
@@ -2297,11 +2538,11 @@ setup_litellm() {
                 exit 1
             fi
         fi
-        "$relaunch_script"
+        "$relaunch_script" --wait
         if tmux has-session -t =litellm 2>/dev/null; then
             log_info "Launched LiteLLM in tmux session 'litellm'"
         else
-            log_warn "gateway-relaunch.sh did not start the LiteLLM session (missing subscription handle or api key?); see USING_LITELLM.md"
+            log_warn "gateway-relaunch.sh did not start the LiteLLM session; see its warning above and USING_LITELLM.md"
         fi
     }
 
@@ -2493,36 +2734,45 @@ model_list:
   - model_name: gpt-5.6-luna           # small model for Claude Code's background calls
     litellm_params:
       model: chatgpt/responses/gpt-5.6-luna
+  - model_name: gpt-6.2-sol
+    litellm_params:
+      model: chatgpt/responses/gpt-6.2-sol
+  - model_name: gpt-6.1-terra
+    litellm_params:
+      model: chatgpt/responses/gpt-6.1-terra
+  - model_name: gpt-6-luna
+    litellm_params:
+      model: chatgpt/responses/gpt-6-luna
 
   # Aliases for the model ids the host asks for BY NAME — same rationale as the api-key seed
   # above, routed through the chatgpt/responses backend instead of openai/.
   - model_name: claude-opus-5
     litellm_params:
-      model: chatgpt/responses/gpt-5.6-sol
+      model: chatgpt/responses/gpt-6.2-sol
   - model_name: claude-sonnet-5
     litellm_params:
-      model: chatgpt/responses/gpt-5.6-sol
+      model: chatgpt/responses/gpt-6.2-sol
   - model_name: claude-sonnet-5-5
     litellm_params:
-      model: chatgpt/responses/gpt-5.6-sol
+      model: chatgpt/responses/gpt-6.2-sol
   - model_name: claude-opus-4-8
     litellm_params:
-      model: chatgpt/responses/gpt-5.6-sol
+      model: chatgpt/responses/gpt-6.2-sol
   - model_name: claude-fable-5
     litellm_params:
-      model: chatgpt/responses/gpt-5.6-sol
+      model: chatgpt/responses/gpt-6.2-sol
   - model_name: claude-fable-5-2
     litellm_params:
-      model: chatgpt/responses/gpt-5.6-sol
+      model: chatgpt/responses/gpt-6.2-sol
   - model_name: claude-opus-5-5
     litellm_params:
-      model: chatgpt/responses/gpt-5.6-sol
+      model: chatgpt/responses/gpt-6.2-sol
   - model_name: claude-haiku-4-5       # haiku-class requests go to the small backend
     litellm_params:
-      model: chatgpt/responses/gpt-5.6-luna
+      model: chatgpt/responses/gpt-6-luna
   - model_name: claude-haiku-5-5
     litellm_params:
-      model: chatgpt/responses/gpt-5.6-luna
+      model: chatgpt/responses/gpt-6-luna
 
 litellm_settings:
   # af_codex_compat.py sits next to this file and is rewritten by every bootstrap: it flattens
@@ -2545,6 +2795,8 @@ SUBEOF
       if _ensure_mode_yaml "codex-subscription"; then
         printf '%s\n' "$subscription_yaml_body" > ".agentfactory/litellm.codex-subscription.yaml"
         log_info "Seeded .agentfactory/litellm.codex-subscription.yaml"
+      else
+        _warn_superseded_aliases ".agentfactory/litellm.codex-subscription.yaml" "$subscription_yaml_body"
       fi
       # The hook the yaml names, and the one-line wiring for a yaml seeded before the hook existed.
       _ensure_codex_compat_wiring ".agentfactory/litellm.codex-subscription.yaml" || exit 1
@@ -2587,128 +2839,13 @@ SUBEOF
       fi
     fi
 
-    # NEW .agentfactory/gateway-relaunch.sh — a STANDALONE script (not merely inlined),
-    # modeled on the telemetry relaunch.sh writer (:1136-1166 era). Called from BOTH the tmux
-    # first-bring-up below and the login-shell relaunch guard, so the launch line has exactly
-    # one home — no inline `litellm --config …` line remains anywhere in this function. Mode
-    # 0700 (not telemetry's 0755): this script's body exports secret-derived launch env
-    # (OPENAI_API_KEY, or the ChatGPT-subscription handle), unlike telemetry's inert body.
-    #
-    # Two heredocs: the first (unquoted) bakes in the write-time-known factory_root/port/mode as
-    # literal values (safe — no $(...) substitutions here); the second (QUOTED, 'EOF') is copied
-    # byte-for-byte so the $(cat …) secret derefs stay literal in BOTH quickstart.sh's own source
-    # and the written file, deferred to the pane shell that actually evaluates them.
     local relaunch_script="$factory_root/.agentfactory/gateway-relaunch.sh"
-    cat > "$relaunch_script" << EOF
-#!/bin/bash
-# Written by quickstart.sh's setup_litellm() (PR #688 Phase 3, issue #686). Relaunches the
-# LiteLLM gateway when its tmux session is absent. Best-effort and idempotent.
-umask 077
-FACTORY_ROOT="$factory_root"
-LITELLM_PORT="$LITELLM_PORT"
-EOF
-    cat >> "$relaunch_script" << 'EOF'
-# Auth mode comes from the record .agentfactory/litellm-auth-mode at RUN time (K10/BODY-4), never a
-# write-time baked value: three homes for one fact drift. Missing/invalid ⇒ warn + exit 0 (never
-# launch under an unknown mode). setup_litellm stamps the record before writing this script.
-LITELLM_AUTH_MODE="$(cat "$FACTORY_ROOT/.agentfactory/litellm-auth-mode" 2>/dev/null)" || LITELLM_AUTH_MODE=""
-# credential_ref marks the credential's version, never its bytes, their hash, or its path, so a
-# rotation changes the identity and the next reconcile restarts the gateway. Subscription uses the
-# state record's imported_at, which only `af gateway auth import` writes: LiteLLM rewrites the
-# handle itself on every token refresh, and that must not restart it. Unreadable ⇒ empty ⇒ unknown.
-case "$LITELLM_AUTH_MODE" in
-    api-key)
-        _gw_config_file="$FACTORY_ROOT/.agentfactory/litellm.yaml"
-        _gw_credential_ref="$(date -r "$FACTORY_ROOT/.agentfactory/secrets/openai.key" +%s 2>/dev/null)"
-        ;;
-    codex-subscription)
-        _gw_config_file="$FACTORY_ROOT/.agentfactory/litellm.codex-subscription.yaml"
-        _gw_credential_ref="$(jq -r '.imported_at // empty' "$FACTORY_ROOT/.runtime/gateway_auth/codex-subscription.json" 2>/dev/null)"
-        ;;
-    "")
-        echo "warning: no .agentfactory/litellm-auth-mode record; refusing to relaunch the gateway (factory unaffected)" >&2
-        exit 0
-        ;;
-    *)
-        echo "error: .agentfactory/litellm-auth-mode names an unknown mode '$LITELLM_AUTH_MODE'; refusing to relaunch" >&2
-        exit 0
-        ;;
-esac
-# One identity computation feeds --identity, launch.json, AND (by mode) the launch line, so the
-# config file is named and hashed identically at every site (BODY-5); a single source makes the
-# name/hash-drift class of bug structurally impossible. sha256sum is a coreutil the image
-# guarantees; openssl is not (BODY-6). grep -m1 . skips litellm --version's leading blank line (T3).
-_gw_litellm_version="$(LITELLM_LOCAL_MODEL_COST_MAP=True litellm --version 2>/dev/null | grep -m1 .)"
-_gw_config_sha256="$(sha256sum "$_gw_config_file" 2>/dev/null)"
-_gw_config_sha256="${_gw_config_sha256%% *}"
-if [ "$1" = "--identity" ]; then
-    jq -n \
-        --arg mode "$LITELLM_AUTH_MODE" \
-        --arg config_sha256 "$_gw_config_sha256" \
-        --arg litellm_version "$_gw_litellm_version" \
-        --arg credential_ref "$_gw_credential_ref" \
-        --argjson port "$LITELLM_PORT" \
-        --arg factory_root "$FACTORY_ROOT" \
-        '{"v":1,"mode":$mode,"config_sha256":$config_sha256,"litellm_version":$litellm_version,"credential_ref":$credential_ref,"port":$port,"factory_root":$factory_root}'
-    exit 0
-fi
-if ! command -v litellm >/dev/null 2>&1 || [ ! -s "$FACTORY_ROOT/.agentfactory/secrets/litellm.key" ]; then
-    exit 0
-fi
-if tmux has-session -t =litellm 2>/dev/null; then
-    exit 0
-fi
-launched=0
-if [ "$LITELLM_AUTH_MODE" = "api-key" ]; then
-    if [ ! -s "$FACTORY_ROOT/.agentfactory/secrets/openai.key" ]; then
-        echo "warning: OpenAI API key handle missing — refusing to relaunch (factory unaffected)" >&2
-        exit 0
-    fi
-    if tmux new-session -d -s litellm -c "$FACTORY_ROOT" \
-        'OPENAI_API_KEY="$(cat .agentfactory/secrets/openai.key)" LITELLM_MASTER_KEY="$(cat .agentfactory/secrets/litellm.key)" LITELLM_LOCAL_MODEL_COST_MAP=True env -u DATABASE_URL -u DIRECT_URL -u DATABASE_HOST -u DATABASE_PORT -u DATABASE_USER -u DATABASE_USERNAME -u DATABASE_PASSWORD -u DATABASE_NAME -u DATABASE_SCHEMA -u IAM_TOKEN_DB_AUTH litellm --port '"$LITELLM_PORT"' --config .agentfactory/litellm.yaml'; then
-        launched=1
-    fi
-elif [ "$LITELLM_AUTH_MODE" = "codex-subscription" ]; then
-    if [ ! -s "$FACTORY_ROOT/.agentfactory/secrets/chatgpt/auth.json" ]; then
-        echo "warning: ChatGPT-subscription handle missing — refusing to relaunch into the device-code path (factory unaffected)" >&2
-        exit 0
-    fi
-    if tmux new-session -d -s litellm -c "$FACTORY_ROOT" \
-        'CHATGPT_TOKEN_DIR="'"$FACTORY_ROOT"'/.agentfactory/secrets/chatgpt" CHATGPT_DEFAULT_INSTRUCTIONS="You are a helpful coding assistant." LITELLM_MASTER_KEY="$(cat .agentfactory/secrets/litellm.key)" LITELLM_LOCAL_MODEL_COST_MAP=True env -u DATABASE_URL -u DIRECT_URL -u DATABASE_HOST -u DATABASE_PORT -u DATABASE_USER -u DATABASE_USERNAME -u DATABASE_PASSWORD -u DATABASE_NAME -u DATABASE_SCHEMA -u IAM_TOKEN_DB_AUTH litellm --port '"$LITELLM_PORT"' --config .agentfactory/litellm.codex-subscription.yaml'; then
-        launched=1
-    fi
-fi
-if [ "$launched" = "1" ]; then
-    mkdir -p "$FACTORY_ROOT/.runtime/gateway"
-    pane_pid="$(tmux list-panes -t =litellm -F '#{pane_pid}' 2>/dev/null | head -1)"
-    (
-        umask 077
-        jq -n \
-            --arg mode "$LITELLM_AUTH_MODE" \
-            --arg config_sha256 "$_gw_config_sha256" \
-            --arg litellm_version "$_gw_litellm_version" \
-            --arg credential_ref "$_gw_credential_ref" \
-            --argjson port "$LITELLM_PORT" \
-            --arg factory_root "$FACTORY_ROOT" \
-            --argjson launched_at "$(date +%s)" \
-            --arg pane_pid "$pane_pid" \
-            '{"v":1,"mode":$mode,"config_sha256":$config_sha256,"litellm_version":$litellm_version,"credential_ref":$credential_ref,"port":$port,"factory_root":$factory_root,"launched_at":$launched_at,"pane_pid":$pane_pid}' \
-            > "$FACTORY_ROOT/.runtime/gateway/launch.json"
-    )
-fi
-tmux set-environment -g -u OPENAI_API_KEY
-tmux set-environment -g -u CHATGPT_TOKEN_DIR
-tmux set-environment -g -u CHATGPT_AUTH_FILE
-tmux set-environment -g -u CHATGPT_API_BASE
-tmux set-environment -g -u CODEX_HOME
-EOF
-    chmod 0700 "$relaunch_script"
+    _write_gateway_relaunch_script "$factory_root"
 
     # Login-shell relaunch guard, same idiom as the webui guard: the tmux session dies with the
-    # container, so bring the gateway back on the next login shell. Written here (K15), before
+    # container, so bring the gateway back on the next login shell. Written here, before
     # verification, so a run that dies in readiness/smoke never leaves a stale-mode guard. The
-    # guard body only ever calls the relaunch script — it already no-ops via its own internal
-    # has-session check when a session is present.
+    # guard body is the script alone: the script's first act is its own session check.
     local bash_profile_path="$HOME/.bash_profile"
     touch "$bash_profile_path"
     sed -i.af-strip '/BEGIN agentfactory litellm login guard/,/END agentfactory litellm login guard/d' "$bash_profile_path" 2>/dev/null || true; rm -f "$bash_profile_path.af-strip"
@@ -2949,6 +3086,83 @@ _generate_telemetry_password() {
     printf '%s' "$pw"
 }
 
+# _write_telemetry_relaunch_script writes .agentfactory/telemetry/relaunch.sh for the factory at $1.
+# setup_telemetry calls it on install and _refresh_relaunch_scripts on every run. The script stands
+# alone, not inlined in ~/.bash_profile, because it has three callers and only one is a login shell:
+# the guard, af up's ensureTelemetryBackend (cold start), and the watchdog's periodic tick
+# (internal/cmd/telemetry_backend.go). It carries its own port-occupancy refusal: invoked that often,
+# a foreign process squatting on the port would otherwise turn an occasional futile retry into a
+# persistent fail-loop. The new text is renamed over the old because bash reads a script while it
+# runs it.
+_write_telemetry_relaunch_script() {
+    local factory_root="$1"
+    local target="$1/.agentfactory/telemetry/relaunch.sh"
+    local tmp="$target.tmp.$$"
+    mkdir -p "$1/.agentfactory/telemetry" || return 1
+    cat > "$tmp" << EOF || { rm -f "$tmp"; return 1; }
+#!/bin/bash
+# Written by quickstart.sh's _write_telemetry_relaunch_script(). Relaunches the OpenObserve
+# telemetry backend when its tmux session is absent. Best-effort and idempotent: every exit path is
+# a silent or warned no-op, never a failure the caller must handle. Every login shell runs it, so a
+# running backend must cost one session check and nothing else.
+if tmux has-session -t =telemetry 2>/dev/null; then
+    exit 0
+fi
+if ! command -v openobserve >/dev/null 2>&1 || [ ! -s "$factory_root/.agentfactory/secrets/telemetry.auth" ]; then
+    exit 0
+fi
+# One launch at a time. A run that finds the lock held exits; the holder is launching. The session
+# check repeats under the lock because the previous holder may have launched. Without flock, tmux's
+# refusal of a duplicate session name is the backstop. Every command that can outlive this script
+# closes descriptor 9, so a long-lived child never keeps the lock.
+if command -v flock >/dev/null 2>&1; then
+    mkdir -p "$factory_root/.runtime/telemetry" 2>/dev/null
+    if ! { exec 9>"$factory_root/.runtime/telemetry/relaunch.lock"; } 2>/dev/null; then
+        echo "warning: cannot open .runtime/telemetry/relaunch.lock — refusing to relaunch (factory unaffected)" >&2
+        exit 0
+    fi
+    oo_lock_rc=0
+    flock -n 9 || oo_lock_rc=\$?
+    if [ "\$oo_lock_rc" = 1 ]; then
+        exit 0
+    fi
+    if [ "\$oo_lock_rc" != 0 ]; then
+        echo "warning: flock on .runtime/telemetry/relaunch.lock failed (exit \$oo_lock_rc) — refusing to relaunch (factory unaffected)" >&2
+        exit 0
+    fi
+    if tmux has-session -t =telemetry 9>&- 2>/dev/null; then
+        exit 0
+    fi
+fi
+# The data dir is migrated forward by each release that opens it: never start an older binary on it.
+oo_marker="$factory_root/.agentfactory/telemetry/openobserve.version"
+if [ -s "\$oo_marker" ]; then
+    oo_want="\$(head -1 "\$oo_marker")"
+    oo_have="\$(exec 9>&-; openobserve --version 2>/dev/null | awk 'NR==1{print \$2}')"
+    if ! printf '%s\n%s\n' "\$oo_want" "\$oo_have" | sort -V -C; then
+        echo "warning: openobserve \${oo_have:-unknown} is older than \$oo_want, the build that last opened the telemetry data dir — refusing to relaunch (factory unaffected)" >&2
+        exit 0
+    fi
+fi
+if (exec 3<>"/dev/tcp/127.0.0.1/$TELEMETRY_PORT") 2>/dev/null; then
+    exec 3>&-
+    echo "warning: 127.0.0.1:$TELEMETRY_PORT is occupied by a foreign process — refusing to relaunch (factory unaffected)" >&2
+    exit 0
+fi
+# The flag order below is deliberate: do not normalise it to match the other tmux
+# launches in this file. Those are written with the detach flag first; this one is written with
+# the session name first. The two orders behave identically to tmux, but the detach-first spelling
+# must occur exactly once in quickstart.sh, at setup_telemetry()'s real launch: the install-ordering
+# test in internal/cmd/telemetry_views_test.go finds that launch by its first textual match, and a
+# second spelling anywhere would silently re-anchor the test, which then fails with a message about
+# view seeding that points nowhere near the edit that caused it.
+tmux new-session -s telemetry -d -c "$factory_root" \\
+    'ZO_ROOT_USER_EMAIL="$TELEMETRY_ROOT_EMAIL" ZO_ROOT_USER_PASSWORD="\$(cat .agentfactory/secrets/telemetry.root)" ZO_HTTP_ADDR="127.0.0.1" ZO_GRPC_ADDR="127.0.0.1" ZO_HTTP_PORT="$TELEMETRY_PORT" ZO_DATA_DIR="$factory_root/$TELEMETRY_DATA_DIR" openobserve' 9>&-
+EOF
+    chmod 0755 "$tmp" || { rm -f "$tmp"; return 1; }
+    mv -f "$tmp" "$target" || { rm -f "$tmp"; return 1; }
+}
+
 # setup_telemetry (default; --no-telemetry skips it): provisions the OpenObserve observability
 # backend the SAME way setup_litellm provisions the gateway — pinned, checksummed, loopback-bound,
 # secrets-protected, restart-documented. The binary converge is REQUIRED: a failed install is
@@ -2968,71 +3182,18 @@ setup_telemetry() {
     local secrets_dir=".agentfactory/secrets"
     local auth_file="$secrets_dir/telemetry.auth"
     local root_pass_file="$secrets_dir/telemetry.root"
-    local root_email="root@agentfactory.local"
     local oo_bin="$OPENOBSERVE_BIN"
-    local oo_data="$factory_root/.agentfactory/telemetry/openobserve"
 
     # Port-occupancy probe: _port_in_use is now a top-level function (K11, issue #693 Phase 1,
     # hoisted above setup_litellm so setup_litellm can reach it too); this function's body no
     # longer defines it locally.
 
-    # Relaunch script + login-guard append, written BEFORE every early return below
-    # (fable-implement Step 2, issue #584, E-6/R5a interlock): an install whose
-    # backend fails on first start (unsupported arch, download/checksum/unpack
-    # failure, occupied port, tmux-launch failure, exited during startup, not ready
-    # in time) must still receive the one recovery mechanism the design relies on.
-    # Both writes are unconditional and idempotent, so a later successful install on
-    # a re-run simply overwrites them with the same content.
-    #
-    # relaunch.sh is a STANDALONE script (not merely inlined in ~/.bash_profile)
-    # because it now has three callers, only one of which is a login shell: the
-    # ~/.bash_profile guard below, af up's ensureTelemetryBackend (cold start), and
-    # the watchdog's periodic tick (internal/cmd/telemetry_backend.go). It carries
-    # its own port-occupancy refusal — the guard body alone has no such check, and
-    # once this script is invoked far more often than once per login, a foreign
-    # process squatting on the port would otherwise turn an occasional futile retry
-    # into a persistent fail-loop (concern_blast.md §2.4).
-    mkdir -p "$factory_root/.agentfactory/telemetry"
-    cat > "$factory_root/.agentfactory/telemetry/relaunch.sh" << EOF
-#!/bin/bash
-# Written by quickstart.sh's setup_telemetry() (fable-implement Step 2, issue #584).
-# Relaunches the OpenObserve telemetry backend when its tmux session is absent.
-# Best-effort and idempotent: every exit path is a silent or warned no-op, never a
-# failure the caller must handle.
-if ! command -v openobserve >/dev/null 2>&1 || [ ! -s "$factory_root/.agentfactory/secrets/telemetry.auth" ]; then
-    exit 0
-fi
-# The data dir is migrated forward by each release that opens it: never start an older binary on it.
-oo_marker="$factory_root/.agentfactory/telemetry/openobserve.version"
-if [ -s "\$oo_marker" ]; then
-    oo_want="\$(head -1 "\$oo_marker")"
-    oo_have="\$(openobserve --version 2>/dev/null | awk 'NR==1{print \$2}')"
-    if ! printf '%s\n%s\n' "\$oo_want" "\$oo_have" | sort -V -C; then
-        echo "warning: openobserve \${oo_have:-unknown} is older than \$oo_want, the build that last opened the telemetry data dir — refusing to relaunch (factory unaffected)" >&2
-        exit 0
-    fi
-fi
-if tmux has-session -t telemetry 2>/dev/null; then
-    exit 0
-fi
-if (exec 3<>"/dev/tcp/127.0.0.1/$TELEMETRY_PORT") 2>/dev/null; then
-    exec 3>&-
-    echo "warning: 127.0.0.1:$TELEMETRY_PORT is occupied by a foreign process — refusing to relaunch (factory unaffected)" >&2
-    exit 0
-fi
-# The flag order below is deliberate: do not normalise it to match the other tmux
-# launches in this file. Those are written with the detach flag first; this one is
-# written with the session name first. The two orders behave identically to tmux, but
-# the install-ordering test in internal/cmd/telemetry_views_test.go anchors the real
-# backend launch by taking the FIRST textual match of the detach-first spelling within
-# setup_telemetry()'s body — and this line is inside that body, above the real launch.
-# Spelling it the same way puts an earlier match ahead of the launch, and the test then
-# fails claiming the view files are copied too late — a message about view seeding that
-# points nowhere near the edit that caused it.
-tmux new-session -s telemetry -d -c "$factory_root" \\
-    'ZO_ROOT_USER_EMAIL="$root_email" ZO_ROOT_USER_PASSWORD="\$(cat .agentfactory/secrets/telemetry.root)" ZO_HTTP_ADDR="127.0.0.1" ZO_GRPC_ADDR="127.0.0.1" ZO_HTTP_PORT="$TELEMETRY_PORT" ZO_DATA_DIR="$oo_data" openobserve'
-EOF
-    chmod 0755 "$factory_root/.agentfactory/telemetry/relaunch.sh"
+    # Relaunch script + login-guard append, written BEFORE every early return below: an install
+    # whose backend fails on first start (unsupported arch, download/checksum/unpack failure,
+    # occupied port, tmux-launch failure, exited during startup, not ready in time) must still
+    # receive the one recovery mechanism the design relies on. Both writes are unconditional and
+    # idempotent, so a later successful install on a re-run simply overwrites them.
+    _write_telemetry_relaunch_script "$factory_root"
 
     local profile="$HOME/.bash_profile"
     local tbegin="# BEGIN agentfactory telemetry login guard"
@@ -3083,7 +3244,7 @@ EOF
     if [ ! -s "$auth_file" ]; then
         local root_pass
         root_pass="$(cat "$root_pass_file")"
-        printf 'Basic %s' "$(printf '%s:%s' "$root_email" "$root_pass" | base64 | tr -d '\n')" > "$auth_file"
+        printf 'Basic %s' "$(printf '%s:%s' "$TELEMETRY_ROOT_EMAIL" "$root_pass" | base64 | tr -d '\n')" > "$auth_file"
         log_info "Wrote OTLP Basic-auth header to $auth_file"
     fi
     chmod 600 "$auth_file"
@@ -3143,15 +3304,15 @@ EOF
     # $(cat …) form stays single-quoted so the credential resolves INSIDE the pane shell — never on
     # this script's command line. Idempotent: reuse our session if present; refuse to race a foreign
     # owner of the loopback port (Gap 13).
-    if tmux has-session -t telemetry 2>/dev/null; then
+    if tmux has-session -t =telemetry 2>/dev/null; then
         log_info "OpenObserve already running in tmux session 'telemetry'; reusing"
     elif _port_in_use "$TELEMETRY_PORT"; then
         log_warn "127.0.0.1:$TELEMETRY_PORT is already in use by another process — skipping OpenObserve launch (factory unaffected)"
         return 0
     else
-        mkdir -p "$oo_data"
+        mkdir -p "$factory_root/$TELEMETRY_DATA_DIR"
         tmux new-session -d -s telemetry -c "$factory_root" \
-            'ZO_ROOT_USER_EMAIL="'"$root_email"'" ZO_ROOT_USER_PASSWORD="$(cat .agentfactory/secrets/telemetry.root)" ZO_HTTP_ADDR="127.0.0.1" ZO_GRPC_ADDR="127.0.0.1" ZO_HTTP_PORT="'"$TELEMETRY_PORT"'" ZO_DATA_DIR="'"$oo_data"'" openobserve' \
+            'ZO_ROOT_USER_EMAIL="'"$TELEMETRY_ROOT_EMAIL"'" ZO_ROOT_USER_PASSWORD="$(cat .agentfactory/secrets/telemetry.root)" ZO_HTTP_ADDR="127.0.0.1" ZO_GRPC_ADDR="127.0.0.1" ZO_HTTP_PORT="'"$TELEMETRY_PORT"'" ZO_DATA_DIR="'"$factory_root/$TELEMETRY_DATA_DIR"'" openobserve' \
             || { log_warn "Failed to launch OpenObserve tmux session; skipping telemetry backend (factory unaffected)"; return 0; }
         log_info "Launched OpenObserve in tmux session 'telemetry' (127.0.0.1:$TELEMETRY_PORT)"
     fi
@@ -3167,7 +3328,7 @@ EOF
     # window and being read as a slow cold start. The window itself stays at
     # TELEMETRY_READY_TIMEOUT: a genuine cold start still needs it, and a ceiling that is never
     # reached costs nothing.
-    _telemetry_session_alive() { tmux has-session -t telemetry 2>/dev/null; }
+    _telemetry_session_alive() { tmux has-session -t =telemetry 2>/dev/null; }
     # `|| ready_rc=$?` and not a bare call: this script runs with errexit enabled at the top, so a
     # non-zero return from a bare command aborts immediately and the case below would never be
     # reached — turning an optional component's warning into a failed bootstrap. Assigning through
@@ -3369,7 +3530,7 @@ converge_present_components() {
     # Under --litellm, setup_litellm reconciles the gateway itself later in this run.
     if [ "$stopped" = 1 ] && [ "$WITH_LITELLM" != true ] && [ -x .agentfactory/gateway-relaunch.sh ]; then
         log_info "Relaunching the LiteLLM gateway on the converged packages"
-        .agentfactory/gateway-relaunch.sh || log_warn "gateway-relaunch.sh did not restart the gateway; see USING_LITELLM.md"
+        .agentfactory/gateway-relaunch.sh --wait || log_warn "gateway-relaunch.sh did not restart the gateway; see USING_LITELLM.md"
     fi
 
     if command_exists codex; then
@@ -3565,6 +3726,56 @@ EOF
     return 0
 }
 
+# _refresh_relaunch_scripts rewrites the relaunch scripts the factory already has, on every
+# bootstrap run, so an existing factory picks up a changed script body without a --litellm run. It
+# writes no other file and starts nothing. A gateway script older than the mode record bakes its
+# mode; with no record, that baked mode becomes the record, read the way gatewayAuthMode's Tier 1
+# reads it, but only when the config file that mode launches exists. Scripts baked before the
+# per-mode config files launch litellm.yaml in both modes, and only `--litellm` seeds
+# litellm.codex-subscription.yaml, so a rewrite without it would launch a file the factory lacks.
+# A failed write warns instead of aborting the bootstrap: the writers rename their output into
+# place, so a failure leaves the old script intact and the factory as it was.
+_refresh_relaunch_scripts() {
+    # main() cd'd to the factory root; _litellm_auth_mode_write is factory-root-relative too.
+    local factory_root="$PWD"
+    local gateway_script="$factory_root/.agentfactory/gateway-relaunch.sh"
+    local mode_record="$factory_root/.agentfactory/litellm-auth-mode"
+    local baked baked_config="" mode_warned=false
+    if [ -f "$gateway_script" ]; then
+        if [ ! -f "$mode_record" ]; then
+            baked="$(grep -oE 'LITELLM_AUTH_MODE="?[a-zA-Z0-9-]+' "$gateway_script" 2>/dev/null | head -1)" || baked=""
+            baked="${baked#LITELLM_AUTH_MODE=}"
+            baked="${baked#\"}"
+            case "$baked" in
+                api-key) baked_config=".agentfactory/litellm.yaml" ;;
+                codex-subscription) baked_config=".agentfactory/litellm.codex-subscription.yaml" ;;
+            esac
+            if [ -n "$baked_config" ] && [ ! -f "$factory_root/$baked_config" ]; then
+                log_warn ".agentfactory/gateway-relaunch.sh bakes auth mode $baked but $baked_config does not exist, so the script was left as it is and no .agentfactory/litellm-auth-mode was recorded; a bootstrap run with --litellm seeds the file and rewrites the script"
+                mode_warned=true
+            elif [ -n "$baked_config" ] && ! _litellm_auth_mode_write "$baked"; then
+                log_warn "Could not record the gateway auth mode $baked in .agentfactory/litellm-auth-mode"
+            fi
+        fi
+        if [ -f "$mode_record" ]; then
+            if _write_gateway_relaunch_script "$factory_root"; then
+                log_info "Rewrote .agentfactory/gateway-relaunch.sh"
+            else
+                log_warn "Could not rewrite .agentfactory/gateway-relaunch.sh; the existing script is unchanged"
+            fi
+        elif [ "$mode_warned" = false ]; then
+            log_warn ".agentfactory/gateway-relaunch.sh names no auth mode and .agentfactory/litellm-auth-mode does not exist, so the script was left as it is; a bootstrap run with --litellm rewrites it"
+        fi
+    fi
+    if [ -f "$factory_root/.agentfactory/telemetry/relaunch.sh" ]; then
+        if _write_telemetry_relaunch_script "$factory_root"; then
+            log_info "Rewrote .agentfactory/telemetry/relaunch.sh"
+        else
+            log_warn "Could not rewrite .agentfactory/telemetry/relaunch.sh; the existing script is unchanged"
+        fi
+    fi
+}
+
 main() {
     parse_args "$@"
 
@@ -3642,6 +3853,7 @@ main() {
     configure_git_defaults
     configure_factory
     configure_shell
+    _refresh_relaunch_scripts
     converge_present_components
     configure_login_init
 

@@ -11,6 +11,9 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/stempeck/agentfactory/internal/config"
+	"github.com/stempeck/agentfactory/internal/issuestore"
+	"github.com/stempeck/agentfactory/internal/issuestore/memstore"
 	"github.com/stempeck/agentfactory/internal/session"
 )
 
@@ -198,4 +201,119 @@ func TestSlingReset_OperatorContext_NoOp(t *testing.T) {
 
 	err := dispatchToSpecialist(cmd, root, callerWd, "specialist-agent", "test task")
 	assertNotTeardownRefused(t, err)
+}
+
+func seedAssignedBead(t *testing.T, store *memstore.Store, agent string) string {
+	t.Helper()
+	bead, err := store.Create(t.Context(), issuestore.CreateParams{
+		Title: "assigned work", Type: issuestore.TypeTask, Assignee: agent,
+	})
+	if err != nil {
+		t.Fatalf("seed bead: %v", err)
+	}
+	return bead.ID
+}
+
+func assertBeadOpen(t *testing.T, store *memstore.Store, id string) {
+	t.Helper()
+	got, err := store.Get(t.Context(), id)
+	if err != nil {
+		t.Fatalf("get bead %s: %v", id, err)
+	}
+	if got.Status.IsTerminal() {
+		t.Errorf("bead %s is %s: a reset whose stop failed must reset nothing (Z-1)", id, got.Status)
+	}
+}
+
+// TestSlingReset_ForeignSession_NoReset pins Z-1 with K4: an operator reset whose target name is
+// held by another factory's live session stops nothing and resets nothing.
+func TestSlingReset_ForeignSession_NoReset(t *testing.T) {
+	root, _ := createTestFormulaFactory(t, "test-specialist-formula", "specialist-agent")
+	fake, store := setupHermeticSessions(t)
+	writeSpecialistAgentsJSON(t, root, "specialist-agent", "test-specialist-formula")
+	installNoopLaunchSession(t)
+	os.MkdirAll(filepath.Join(root, ".agentfactory", "agents", "specialist-agent", ".runtime"), 0o755)
+
+	other := writeForeignFactory(t)
+	sess := session.SessionName("specialist-agent")
+	fake.present[sess] = true
+	recordRoot(fake, sess, other)
+	beadID := seedAssignedBead(t, store, "specialist-agent")
+	t.Setenv("AF_ROLE", "")
+	t.Setenv("TMUX", "")
+
+	origReset := slingReset
+	slingReset = true
+	t.Cleanup(func() { slingReset = origReset })
+
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	var buf bytes.Buffer
+	cmd.SetOut(&buf)
+	cmd.SetErr(&buf)
+	callerWd := filepath.Join(root, ".agentfactory", "agents", "caller-agent")
+	os.MkdirAll(callerWd, 0o755)
+
+	err := dispatchToSpecialist(cmd, root, callerWd, "specialist-agent", "test task")
+
+	var foreign *session.ForeignSessionError
+	if !errors.As(err, &foreign) || foreign.Owner != other {
+		t.Errorf("err = %v, want a ForeignSessionError naming %s", err, other)
+	}
+	if err == nil || !strings.Contains(err.Error(), "not stopped, nothing reset") {
+		t.Errorf("err = %v, want the Z-1 \"not stopped, nothing reset\" error", err)
+	}
+	if hasOp(fake.ops, "KillSession "+sess) {
+		t.Errorf("another factory's session was killed; ops=%v", fake.ops)
+	}
+	assertBeadOpen(t, store, beadID)
+}
+
+// TestSlingReset_UnownedSession_NoReset pins Z-1 with the unrecorded-agent row: a manager-tier
+// reset of a running session that records no factory root is refused and resets nothing.
+func TestSlingReset_UnownedSession_NoReset(t *testing.T) {
+	root, _ := createTestFormulaFactory(t, "test-specialist-formula", "specialist-agent")
+	fake, store := setupHermeticSessions(t)
+	writeAFFile(t, root, "agents.json", `{"agents":{
+  "manager":{"type":"interactive","description":"m"},
+  "specialist-agent":{"type":"autonomous","description":"s","formula":"test-specialist-formula"}}}`)
+	installNoopLaunchSession(t)
+	os.MkdirAll(filepath.Join(root, ".agentfactory", "agents", "specialist-agent", ".runtime"), 0o755)
+	managerDir := filepath.Join(root, ".agentfactory", "agents", "manager")
+	os.MkdirAll(managerDir, 0o755)
+	t.Chdir(root)
+	t.Setenv("AF_ROLE", "manager")
+	t.Setenv("TMUX", "")
+
+	sess := session.SessionName("specialist-agent")
+	fake.present[sess] = true
+	beadID := seedAssignedBead(t, store, "specialist-agent")
+
+	agentsCfg, err := config.LoadAgentConfig(config.AgentsConfigPath(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tier, ok := scopedStopAllowed("specialist-agent", agentsCfg.Agents); !ok || tier != "manager" {
+		t.Fatalf("precondition: the stop must be manager-tier granted, got tier=%q ok=%v", tier, ok)
+	}
+
+	origReset := slingReset
+	slingReset = true
+	t.Cleanup(func() { slingReset = origReset })
+
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	var buf bytes.Buffer
+	cmd.SetOut(&buf)
+	cmd.SetErr(&buf)
+
+	err = dispatchToSpecialist(cmd, root, managerDir, "specialist-agent", "test task")
+
+	if !errors.Is(err, session.ErrUnownedSession) {
+		t.Errorf("err = %v, want session.ErrUnownedSession", err)
+	}
+	if hasOp(fake.ops, "KillSession "+sess) {
+		t.Errorf("an agent killed a session that records no factory root; ops=%v", fake.ops)
+	}
+	assertBeadOpen(t, store, beadID)
 }

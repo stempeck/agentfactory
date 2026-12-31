@@ -29,10 +29,11 @@ import (
 // through the sendContainmentMail seam, plus hookSpecificOutput.additionalContext on
 // stdout) with OBSERVABLE delivery failure. It ALWAYS exits 0 and only informs about
 // worktree escapes; while remote-only delivery is on it also refuses a command that
-// would open a new pull request, under ADR-007's remote-only exception, because it is
-// the one hook every Bash call already passes through. It is a containment guard, not
-// a sandbox: undecidable shells (cd $(...), eval, ${VAR}) are an accepted, documented
-// residual.
+// would open a new pull request, under ADR-007's remote-only exception, and in an agent
+// session it refuses an unsigned review-thread reply, under ADR-007's reply-signature
+// exception, because it is the one hook every Bash call already passes through. It is
+// a containment guard, not a sandbox: undecidable shells (cd $(...), eval, ${VAR}) are
+// an accepted, documented residual.
 var containmentCheckCmd = &cobra.Command{
 	Use:   "containment-check",
 	Short: "Detect and report worktree-boundary escapes (PreToolUse hook).",
@@ -43,7 +44,10 @@ self-addressed urgent bead and same-loop additionalContext; it only informs abou
 worktree escapes. The boundary is resolved from session env only (AF_WORKTREE else
 config.FindLocalRoot), never from the drifted working directory. While remote-only
 delivery is on, it refuses a command that would open a new pull request, under
-ADR-007's remote-only exception. It always exits 0.`,
+ADR-007's remote-only exception. In an agent session it refuses a gh reply in a
+pull-request review thread whose body is written in the command without the
+[agent: <role>] signature line, under ADR-007's reply-signature exception. It
+always exits 0.`,
 	RunE: runContainmentCheck,
 }
 
@@ -108,6 +112,9 @@ func readContainmentHookPayload(cmd *cobra.Command) (containmentPayload, contain
 // (ADR-007). out receives the same-loop hookSpecificOutput.additionalContext nudge.
 func runContainmentCheckCore(out io.Writer, p containmentPayload) error {
 	if remoteonlyGuardDecide(out, p) {
+		return nil
+	}
+	if replySignatureGuardDecide(out, p) {
 		return nil
 	}
 	role := os.Getenv("AF_ROLE")

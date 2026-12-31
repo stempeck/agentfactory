@@ -57,6 +57,8 @@ const (
 	EventWithdrawn         EventType = "withdrawn"
 	EventReopened          EventType = "reopened"
 	EventNote              EventType = "note"
+	EventSettled           EventType = "settled"
+	EventSetAside          EventType = "set-aside"
 )
 
 type Status string
@@ -71,6 +73,7 @@ const (
 	StatusAcknowledged Status = "acknowledged"
 	StatusFailed       Status = "failed"
 	StatusWithdrawn    Status = "withdrawn"
+	StatusSettled      Status = "settled"
 )
 
 const (
@@ -87,6 +90,11 @@ const (
 	MethodDoc    = "doc"
 	MethodGate   = "gate"
 	MethodReview = "review"
+)
+
+const (
+	BasisFirstEligibleReply = "first-eligible-reply"
+	BasisNamedComment       = "named-comment"
 )
 
 type Option struct {
@@ -117,7 +125,8 @@ type Issue struct {
 }
 
 type PR struct {
-	Num int `json:"num"`
+	Num     int   `json:"num"`
+	Comment int64 `json:"comment,omitempty"`
 }
 
 type Destination struct {
@@ -233,6 +242,26 @@ type NoteEvent struct {
 	Text  string `json:"text"`
 }
 
+type SettledEvent struct {
+	Actor          string `json:"actor"`
+	Via            string `json:"via"`
+	Ref            string `json:"ref"`
+	Asked          int64  `json:"asked"`
+	Matched        string `json:"matched"`
+	Text           string `json:"text"`
+	Basis          string `json:"basis"`
+	ByFactoryLogin bool   `json:"by_factory_login"`
+	CommentAt      string `json:"comment_at"`
+	PRState        string `json:"pr_state"`
+}
+
+type SetAsideEvent struct {
+	Actor  string   `json:"actor"`
+	Via    string   `json:"via"`
+	Refs   []string `json:"refs"`
+	Reason string   `json:"reason"`
+}
+
 func (RaisedEvent) EventType() EventType            { return EventRaised }
 func (LocatedEvent) EventType() EventType           { return EventLocated }
 func (ObservedEvent) EventType() EventType          { return EventObserved }
@@ -243,6 +272,8 @@ func (DeliveryEvent) EventType() EventType          { return EventDelivery }
 func (WithdrawnEvent) EventType() EventType         { return EventWithdrawn }
 func (ReopenedEvent) EventType() EventType          { return EventReopened }
 func (NoteEvent) EventType() EventType              { return EventNote }
+func (SettledEvent) EventType() EventType           { return EventSettled }
+func (SetAsideEvent) EventType() EventType          { return EventSetAside }
 
 func (e RaisedEvent) Attribution() (actor, via string)            { return e.Actor, e.Via }
 func (e LocatedEvent) Attribution() (actor, via string)           { return e.Actor, e.Via }
@@ -254,6 +285,8 @@ func (e DeliveryEvent) Attribution() (actor, via string)          { return e.Act
 func (e WithdrawnEvent) Attribution() (actor, via string)         { return e.Actor, e.Via }
 func (e ReopenedEvent) Attribution() (actor, via string)          { return e.Actor, e.Via }
 func (e NoteEvent) Attribution() (actor, via string)              { return e.Actor, e.Via }
+func (e SettledEvent) Attribution() (actor, via string)           { return e.Actor, e.Via }
+func (e SetAsideEvent) Attribution() (actor, via string)          { return e.Actor, e.Via }
 
 func CapExcerpt(s string) string {
 	if utf8.RuneCountInString(s) <= ExcerptMaxRunes {
@@ -367,6 +400,10 @@ func DecodeEvent(ev issuestore.Issue) (Payload, error) {
 		p, err = decodePayload[ReopenedEvent](ev.Description)
 	case EventNote:
 		p, err = decodePayload[NoteEvent](ev.Description)
+	case EventSettled:
+		p, err = decodePayload[SettledEvent](ev.Description)
+	case EventSetAside:
+		p, err = decodePayload[SetAsideEvent](ev.Description)
 	default:
 		return nil, fmt.Errorf("decision event %s: %w %q", ev.ID, errUnknownEventType, ev.Title)
 	}

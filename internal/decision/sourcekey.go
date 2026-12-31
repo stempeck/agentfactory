@@ -28,8 +28,40 @@ func ReviewSourceKey(pr int, threadID string) string {
 	return LabelSourcePrefix + "review:" + strconv.Itoa(pr) + ":" + threadID
 }
 
+func ReviewThreadOf(label string) (pr int, comment int64, ok bool) {
+	rest, ok := strings.CutPrefix(label, LabelSourcePrefix+"review:")
+	if !ok {
+		return 0, 0, false
+	}
+	prText, idText, ok := strings.Cut(rest, ":")
+	if !ok || !allDigits(prText) || !allDigits(idText) {
+		return 0, 0, false
+	}
+	pr, err := strconv.Atoi(prText)
+	if err != nil || pr == 0 {
+		return 0, 0, false
+	}
+	comment, err = strconv.ParseInt(idText, 10, 64)
+	if err != nil || comment == 0 {
+		return 0, 0, false
+	}
+	return pr, comment, true
+}
+
 func PRSourceKey(pr int, question string) string {
 	return LabelSourcePrefix + "pr:" + strconv.Itoa(pr) + ":" + shortSHA1(Anchor(question))
+}
+
+func allDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // RL-11 gives the gate's form path the same normalisation as an anchor.

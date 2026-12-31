@@ -58,8 +58,8 @@ func TestSupervisorRoleText_NamesEveryAlarmClass(t *testing.T) {
 		"GUARD",                      // done.go:1310
 		"IMPROVEMENT",                // improvement.go:1006
 		"IMPROVEMENT_REAPED",         // improvement.go:1008
-		"WORKFLOW_COMPLETE",          // dispatch.go:1294, :1310
-		"WORKFLOW_STALL",             // dispatch.go:1319
+		"WORKFLOW_COMPLETE",          // dispatch.go:1295, :1311
+		"WORKFLOW_STALL",             // dispatch.go:1320
 		"Integration service",        // integration_services.go:236, "Integration service %s keeps dying"
 		"ambiguous formula recovery", // up.go:450
 		"HANDOFF",                    // the agent's own handoff mail to itself

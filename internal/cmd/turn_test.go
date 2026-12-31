@@ -678,9 +678,10 @@ func TestTurnEvidence(t *testing.T) {
 		}
 	})
 
-	// ADR-007: a Stop hook is never blocked by gate infrastructure. root.go:29-39 maps ANY non-nil
-	// RunE error to exit 1, so "exit 0 best-effort" is literally "RunE returns nil" — and "exit 0"
-	// alone would be vacuous if stdout were empty, hence the output assertion.
+	// ADR-007: a Stop hook is never blocked by gate infrastructure. root.go:32-42 maps every non-nil
+	// RunE error except a teardown refusal to exit 1, so "exit 0 best-effort" is literally "RunE
+	// returns nil" — and "exit 0" alone would be vacuous if stdout were empty, hence the output
+	// assertion.
 	t.Run("FailOpen", func(t *testing.T) {
 		dir := t.TempDir()
 

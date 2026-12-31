@@ -48,9 +48,7 @@ func writeRelaunchHarness(writer, dir, mode, runArgs string) string {
 // RED at head: both sites use `openssl dgst -sha256`; with openssl absent both hash to "" and
 // falsely compare equal, so the 64-hex assertion fails. GREEN once both use sha256sum.
 func TestGatewayIdentityConfigSHAUsesSha256sumBothSites(t *testing.T) {
-	root := findModuleRoot(t)
-	setup := setupLitellmSource(t, root)
-	writer := relaunchWriterSource(t, setup)
+	writer := relaunchWriterSource(t)
 
 	dir := t.TempDir()
 	af := filepath.Join(dir, ".agentfactory")
@@ -83,6 +81,9 @@ func TestGatewayIdentityConfigSHAUsesSha256sumBothSites(t *testing.T) {
 		real, err := exec.LookPath(tool)
 		if err != nil {
 			t.Fatalf("resolving real %s: %v", tool, err)
+		}
+		if _, err := os.Lstat(filepath.Join(bin, tool)); err == nil {
+			continue
 		}
 		if err := os.Symlink(real, filepath.Join(bin, tool)); err != nil {
 			t.Fatalf("symlinking %s into the hermetic bin: %v", tool, err)
@@ -140,9 +141,7 @@ func TestGatewayIdentityConfigSHAUsesSha256sumBothSites(t *testing.T) {
 // RED at head: quickstart.sh:1325 bakes `LITELLM_AUTH_MODE="$LITELLM_AUTH_MODE"`, so (a) the writer
 // body never reads the record, and (b) a run with no record still launches with the baked value.
 func TestGatewayRelaunchReadsAuthModeRecordNotBaked(t *testing.T) {
-	root := findModuleRoot(t)
-	setup := setupLitellmSource(t, root)
-	writer := relaunchWriterSource(t, setup)
+	writer := relaunchWriterSource(t)
 
 	// Source arm.
 	if strings.Contains(writer, `LITELLM_AUTH_MODE="$LITELLM_AUTH_MODE"`) {
@@ -215,6 +214,9 @@ func credentialRefFixture(t *testing.T, mode string) (dir, bin string) {
 		if err != nil {
 			t.Fatalf("resolving real %s: %v", tool, err)
 		}
+		if _, err := os.Lstat(filepath.Join(bin, tool)); err == nil {
+			continue
+		}
 		if err := os.Symlink(real, filepath.Join(bin, tool)); err != nil {
 			t.Fatalf("symlinking %s into the hermetic bin: %v", tool, err)
 		}
@@ -261,7 +263,7 @@ func assertCredentialRefCarriesNoSecret(t *testing.T, ref, dir string, secrets .
 // change the launch identity so the next _reconcile_gateway restarts the gateway, while an untouched
 // key keeps it stable across runs.
 func TestGatewayRelaunchCredentialRefTracksOpenAIKeyMtime(t *testing.T) {
-	writer := relaunchWriterSource(t, setupLitellmSource(t, findModuleRoot(t)))
+	writer := relaunchWriterSource(t)
 	dir, bin := credentialRefFixture(t, "api-key")
 
 	const key = "sk-fake-openai-key-bytes"
@@ -300,7 +302,7 @@ func TestGatewayRelaunchCredentialRefTracksOpenAIKeyMtime(t *testing.T) {
 // `af gateway auth import` (a new imported_at) may change the identity; LiteLLM's own in-place
 // refresh of the handle must not, or every token refresh would restart the gateway.
 func TestGatewayRelaunchCredentialRefTracksImportedAt(t *testing.T) {
-	writer := relaunchWriterSource(t, setupLitellmSource(t, findModuleRoot(t)))
+	writer := relaunchWriterSource(t)
 	dir, bin := credentialRefFixture(t, "codex-subscription")
 
 	handle := filepath.Join(dir, ".agentfactory", "secrets", "chatgpt", "auth.json")
@@ -346,7 +348,7 @@ func TestGatewayRelaunchCredentialRefTracksImportedAt(t *testing.T) {
 // _reconcile_gateway: a gateway launched on one key is kept while the key is untouched and restarted
 // once the key is rotated.
 func TestReconcileGatewayRestartsWhenOpenAIKeyRotates(t *testing.T) {
-	writer := relaunchWriterSource(t, setupLitellmSource(t, findModuleRoot(t)))
+	writer := relaunchWriterSource(t)
 	dir, bin := credentialRefFixture(t, "api-key")
 	keyPath := filepath.Join(dir, ".agentfactory", "secrets", "openai.key")
 	if err := os.WriteFile(keyPath, []byte("sk-fake-openai-key-bytes"), 0o600); err != nil {

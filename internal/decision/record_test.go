@@ -56,6 +56,8 @@ func TestEvents_CarryActorAndVia(t *testing.T) {
 		{RaisedEvent{Actor: "alice", Via: "agent"}, "alice", "agent", []string{"actor", "via"}, true, nil},
 		{LocatedEvent{Actor: "supervisor", Via: "agent", Issue: &Issue{Num: 7, Title: "seven"}, PR: &PR{Num: 9}, Branch: "b2"}, "supervisor", "agent",
 			[]string{"actor", "branch", "issue", "pr", "via"}, true, map[string]any{"branch": "b2"}},
+		{LocatedEvent{Actor: "supervisor", Via: "agent", Issue: &Issue{Num: 7, Title: "seven"}, PR: &PR{Num: 9, Comment: 5034099958}, Branch: "b2"}, "supervisor", "agent",
+			[]string{"actor", "branch", "issue", "pr", "via"}, true, map[string]any{"pr": map[string]any{"num": float64(9), "comment": float64(5034099958)}}},
 		{ObservedEvent{Actor: "supervisor", Via: "agent", Blocking: true, Evidence: "holding step"}, "supervisor", "agent",
 			[]string{"actor", "blocking", "evidence", "via"}, true, map[string]any{"blocking": true, "evidence": "holding step"}},
 		{RephraseRequestedEvent{Actor: "operator", Via: "cli", Asked: "too vague", Guidance: "name it"}, "operator", "cli",
@@ -79,6 +81,12 @@ func TestEvents_CarryActorAndVia(t *testing.T) {
 			[]string{"actor", "reason", "via"}, true, map[string]any{"reason": "wrong"}},
 		{NoteEvent{Actor: "operator", Via: "chat", Text: "context"}, "operator", "chat",
 			[]string{"actor", "text", "via"}, true, map[string]any{"text": "context"}},
+		{SettledEvent{Actor: "supervisor", Via: "chat", Ref: "https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r5034343819", Asked: 5034099958, Matched: "a", Text: "…", Basis: BasisFirstEligibleReply, ByFactoryLogin: true, CommentAt: "2026-12-23T15:02:27Z", PRState: "merged"}, "supervisor", "chat",
+			[]string{"actor", "asked", "basis", "by_factory_login", "comment_at", "matched", "pr_state", "ref", "text", "via"}, true,
+			map[string]any{"asked": float64(5034099958), "basis": "first-eligible-reply", "by_factory_login": true, "comment_at": "2026-12-23T15:02:27Z", "pr_state": "merged"}},
+		{SetAsideEvent{Actor: "supervisor", Via: "chat", Refs: []string{"https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r5035400240"}, Reason: "a report of work done, not an answer"}, "supervisor", "chat",
+			[]string{"actor", "reason", "refs", "via"}, true,
+			map[string]any{"refs": []any{"https://github.com/stempeck/agentfactory-pro/pull/877#discussion_r5035400240"}, "reason": "a report of work done, not an answer"}},
 	}
 
 	seen := map[EventType]bool{}
@@ -149,7 +157,7 @@ func TestEvents_CarryActorAndVia(t *testing.T) {
 	}
 
 	all := []EventType{EventRaised, EventLocated, EventObserved, EventRephraseRequested, EventRestated,
-		EventAnswered, EventDelivery, EventWithdrawn, EventReopened, EventNote}
+		EventAnswered, EventDelivery, EventWithdrawn, EventReopened, EventNote, EventSettled, EventSetAside}
 	for _, typ := range all {
 		if !seen[typ] {
 			t.Errorf("table does not cover event type %q", typ)
@@ -296,4 +304,32 @@ func TestDeliveryEvent_DecodesRuleAndRun(t *testing.T) {
 			t.Errorf("Run = %+v, want instance inst-1 worktree wt-1", ev.Run)
 		}
 	})
+}
+
+func TestPR_CommentOmittedWhenZero(t *testing.T) {
+	b, err := json.Marshal(PR{Num: 9})
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if string(b) != `{"num":9}` {
+		t.Errorf("json.Marshal(PR{Num: 9}) = %s, want {\"num\":9}", b)
+	}
+	var old PR
+	if err := json.Unmarshal([]byte(`{"num":9}`), &old); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	if old != (PR{Num: 9}) {
+		t.Errorf("an old record decodes to %+v, want Num 9 and no comment link", old)
+	}
+}
+
+// A version bump changes how every stored root is read, yet the round-trip test compares Version to itself.
+func TestRecordVersionPinned(t *testing.T) {
+	if Version != 1 {
+		t.Fatalf("Version = %d, want 1: settlement adds optional members, never a new record version", Version)
+	}
+	_, err := DecodeRoot(issuestore.Issue{ID: "mem-v2", Description: `{"v":2,"question":"Q?"}`})
+	if err == nil {
+		t.Fatal("DecodeRoot accepted a v2 root, want it refused")
+	}
 }

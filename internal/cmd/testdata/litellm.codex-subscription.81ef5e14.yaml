@@ -1,0 +1,60 @@
+model_list:
+  - model_name: gpt-5.6-sol          # main/agentic model
+    litellm_params:
+      model: chatgpt/responses/gpt-5.6-sol
+  - model_name: gpt-5.6-terra        # mid lane: the codex profile's sonnet class
+    litellm_params:
+      model: chatgpt/responses/gpt-5.6-terra
+  - model_name: gpt-5.6-luna         # background/haiku-class calls
+    litellm_params:
+      model: chatgpt/responses/gpt-5.6-luna
+
+  # Aliases for the model ids the host asks for BY NAME — same rationale as litellm.yaml, routed
+  # through the chatgpt/responses backend instead of openai/. `af config models check` demands one
+  # per claude-* id this factory's direct profiles name; TestCheckedInLitellmCarriesClaudeAliases
+  # fails the build when models.json grows a direct claude-* profile this list does not alias.
+  # LARGE classes (opus/sonnet/fable) go to the MAIN lane; only haiku goes to the small one.
+  - model_name: claude-opus-5
+    litellm_params:
+      model: chatgpt/responses/gpt-5.6-sol
+  - model_name: claude-sonnet-5
+    litellm_params:
+      model: chatgpt/responses/gpt-5.6-sol
+  - model_name: claude-sonnet-5-5
+    litellm_params:
+      model: chatgpt/responses/gpt-5.6-sol
+  - model_name: claude-fable-5
+    litellm_params:
+      model: chatgpt/responses/gpt-5.6-sol
+  - model_name: claude-fable-5-2
+    litellm_params:
+      model: chatgpt/responses/gpt-5.6-sol
+  - model_name: claude-opus-4-8
+    litellm_params:
+      model: chatgpt/responses/gpt-5.6-sol
+  - model_name: claude-opus-5-5
+    litellm_params:
+      model: chatgpt/responses/gpt-5.6-sol
+  - model_name: claude-haiku-4-5
+    litellm_params:
+      model: chatgpt/responses/gpt-5.6-luna
+  - model_name: claude-haiku-5-5
+    litellm_params:
+      model: chatgpt/responses/gpt-5.6-luna
+
+litellm_settings:
+  # af_codex_compat.py sits next to this file and is rewritten by every bootstrap: it flattens
+  # Claude Code's block-array system prompt to a string before translation, so it reaches the Codex
+  # backend as Responses `instructions` rather than as a separate input item (`developer`-role on
+  # the pinned LiteLLM; system-role, which the backend rejects, on earlier releases —
+  # BerriAI/litellm#21420).
+  # Drop this line only when `af config models check codex-subscription --first` passes without it.
+  callbacks: af_codex_compat.proxy_handler_instance
+  drop_params: true          # drop Anthropic-only params instead of 400ing
+
+router_settings:
+  num_retries: 2
+  timeout: 3000               # agentic turns can run long; don't use 30s
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY

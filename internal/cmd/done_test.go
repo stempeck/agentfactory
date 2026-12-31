@@ -463,7 +463,7 @@ func TestTerminateSession_NonExistentSession(t *testing.T) {
 	// non-production af-test-<hex>- name so the literal is unambiguously outside
 	// the production identity class the GUARD protects (cosmetic; terminateSession
 	// early-returns on the read-only HasSession probe regardless).
-	terminateSession("af-test-deadbeef-nonexistent", dir)
+	terminateSession("af-test-deadbeef-nonexistent", dir, dir)
 
 	if _, err := os.Stat(filepath.Join(dir, ".runtime", "last_termination")); !os.IsNotExist(err) {
 		t.Error("terminateSession should not write breadcrumb for non-existent session")

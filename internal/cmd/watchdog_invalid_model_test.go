@@ -48,6 +48,7 @@ func pollOnceWithPane(t *testing.T, output string) (root string, mail *mailRecor
 		return &configurableWatchdogTmux{claudeRunning: true, output: output}
 	}
 	t.Cleanup(func() { newWatchdogTmux = origTmux })
+	installOwnedCmdSession(t, root, "test-worker")
 
 	pollAgents(&cobra.Command{}, root, map[string]struct{}{"test-worker": {}},
 		map[string]*watchdogAgentState{}, map[string]int{}, 2)

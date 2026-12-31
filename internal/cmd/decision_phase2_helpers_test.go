@@ -52,12 +52,15 @@ func dp2Unexpected(t *testing.T, seam string, args ...any) error {
 // dp2Seams makes every network-reaching seam fail the test unless the test overrides it.
 func dp2Seams(t *testing.T) {
 	t.Helper()
-	origOpen, origComment, origState, origDefault := ghOpenPRs, ghCommentPR, ghItemState, detectDefaultBranch
+	origOpen, origComment, origState, origDefault, origDiscussion := ghOpenPRs, ghCommentPR, ghItemState, detectDefaultBranch, ghPRDiscussion
 	ghOpenPRs = func(_ context.Context, repo string, limit int) ([]openPR, error) {
 		return nil, dp2Unexpected(t, "ghOpenPRs", repo, limit)
 	}
 	ghCommentPR = func(_ context.Context, repo, url string) (int, error) {
 		return 0, dp2Unexpected(t, "ghCommentPR", repo, url)
+	}
+	ghPRDiscussion = func(_ context.Context, repo string, pr int) (prDiscussion, error) {
+		return prDiscussion{}, dp2Unexpected(t, "ghPRDiscussion", repo, pr)
 	}
 	ghItemState = func(repo string, number int, source string) (string, error) {
 		return "", dp2Unexpected(t, "ghItemState", repo, number, source)
@@ -67,7 +70,7 @@ func dp2Seams(t *testing.T) {
 		return ""
 	}
 	t.Cleanup(func() {
-		ghOpenPRs, ghCommentPR, ghItemState, detectDefaultBranch = origOpen, origComment, origState, origDefault
+		ghOpenPRs, ghCommentPR, ghItemState, detectDefaultBranch, ghPRDiscussion = origOpen, origComment, origState, origDefault, origDiscussion
 	})
 }
 
@@ -103,6 +106,37 @@ func dp2StubCommentPR(t *testing.T, fn func(repo, url string) (int, error)) *dp2
 	}
 	t.Cleanup(func() { ghCommentPR = orig })
 	return calls
+}
+
+type dp2DiscussionCall struct {
+	Repo        string
+	PR          int
+	HasDeadline bool
+	Remaining   time.Duration
+}
+
+// dp2StubPRDiscussion records each call's deadline, because an intake round's reads share one.
+func dp2StubPRDiscussion(t *testing.T, fn func(repo string, pr int) (prDiscussion, error)) *dp2Log[dp2DiscussionCall] {
+	t.Helper()
+	calls := &dp2Log[dp2DiscussionCall]{}
+	orig := ghPRDiscussion
+	ghPRDiscussion = func(ctx context.Context, repo string, pr int) (prDiscussion, error) {
+		call := dp2DiscussionCall{Repo: repo, PR: pr}
+		if deadline, ok := ctx.Deadline(); ok {
+			call.HasDeadline, call.Remaining = true, time.Until(deadline)
+		}
+		calls.add(call)
+		return fn(repo, pr)
+	}
+	t.Cleanup(func() { ghPRDiscussion = orig })
+	return calls
+}
+
+// dp2EmptyDiscussions is the default for a test that seeds open review decisions but is not about
+// their replies: every pull request reads as an open one with no comments.
+func dp2EmptyDiscussions(t *testing.T) *dp2Log[dp2DiscussionCall] {
+	t.Helper()
+	return dp2StubPRDiscussion(t, func(string, int) (prDiscussion, error) { return prDiscussion{State: "open"}, nil })
 }
 
 func dp2StubDefaultBranch(t *testing.T, branch string) *dp2Log[string] {
@@ -398,10 +432,39 @@ type dp2BranchPath struct {
 }
 
 type dp2IntakePRs struct {
-	State     string      `json:"state"`
-	Error     string      `json:"error"`
-	Truncated bool        `json:"truncated"`
-	Items     []dp2PRItem `json:"items"`
+	State     string          `json:"state"`
+	Error     string          `json:"error"`
+	Truncated bool            `json:"truncated"`
+	Items     []dp2PRItem     `json:"items"`
+	Replies   []dp2PRReply    `json:"replies"`
+	Unlinked  []dp2PRUnlinked `json:"unlinked"`
+	Resolved  []dp2PRResolved `json:"resolved"`
+}
+
+type dp2PRReply struct {
+	Decision       string `json:"decision"`
+	PR             int    `json:"pr"`
+	Comment        int64  `json:"comment"`
+	ID             int64  `json:"id"`
+	URL            string `json:"url"`
+	CreatedAt      string `json:"created_at"`
+	ByFactoryLogin bool   `json:"by_factory_login"`
+	Resolved       bool   `json:"resolved"`
+	After          string `json:"after,omitempty"`
+}
+
+type dp2PRUnlinked struct {
+	Decision string   `json:"decision"`
+	PR       int      `json:"pr"`
+	Comments []string `json:"comments"`
+	More     int      `json:"more"`
+	Reason   string   `json:"reason"`
+}
+
+type dp2PRResolved struct {
+	Decision string `json:"decision"`
+	PR       int    `json:"pr"`
+	Comment  int64  `json:"comment"`
 }
 
 type dp2PRItem struct {

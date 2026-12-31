@@ -3312,7 +3312,7 @@
   function dcReason(d) {
     if (!dcIsOpen(d)) {
       if (d.status === 'failed') return 'fail';
-      return DECISION_LANDED.indexOf(d.status) >= 0 || d.status === 'withdrawn' ? 'done' : 'pending';
+      return DECISION_LANDED.indexOf(d.status) >= 0 || d.status === 'withdrawn' || d.status === 'settled' ? 'done' : 'pending';
     }
     return d.blocking === true ? 'halt' : d.status === 'rephrasing' ? 'rephrase' : 'scan';
   }
@@ -3322,7 +3322,7 @@
       scan: { name: 'Open', why: 'Nothing is halted. Answer when it suits you.' },
       rephrase: { name: 'Waiting on the supervisor', why: 'You asked for a rephrase. It comes back here restated.' },
       pending: { name: 'Not confirmed yet', why: 'Answered, but no commit or mail id has been seen.' },
-      done: { name: 'Confirmed', why: 'Each answer here landed, or the decision was withdrawn.' }
+      done: { name: 'Confirmed', why: 'Each answer here landed, the question was settled on its pull request, or the decision was withdrawn.' }
     }[key];
   }
   function dcStallsOf(items) {
@@ -3382,7 +3382,7 @@
       MAIL: 'An agent raised this by mail',
       DOC: 'An open question found in a design document or plan',
       GATE: 'A formula gate waiting on your feedback',
-      REVIEW: 'An unresolved pull-request review thread'
+      REVIEW: 'A question raised in a pull-request review'
     }[kind] || String(kind);
   }
   function dcOfflineSentence(vm) {
@@ -3762,6 +3762,7 @@
   function dcOutcome(d) {
     var v = dcObject(d.delivery), method = v.method || dcObject(d.destination).method, ref = v.ref ? String(v.ref) : '';
     if (d.status === 'withdrawn') return { main: 'Withdrawn', ref: '', said: 'Withdrawn.' };
+    if (d.status === 'settled' && dcObject(d.settlement).ref) return { main: 'Settled on the pull request', ref: '', said: 'Settled on the pull request.' };
     if (d.status === 'failed') { var why = v.note || 'delivery failed'; return { main: 'Failed', note: why, said: 'Failed: ' + why + '.' }; }
     if (d.status === 'written' && ref) return { main: 'Written', ref: ref, said: 'Written, commit ' + ref + '.' };
     if (d.status === 'delivered' && ref) return { main: 'Delivered', ref: ref, said: 'Delivered, mail ' + ref + '.' };
@@ -3800,12 +3801,18 @@
     if (!choice) return note;
     return choice + (note ? ' (' + note + ')' : '');
   }
+  function dcMatchedLabel(d) {
+    var key = String(dcObject(d.settlement).matched || '');
+    var opt = dcOptions(d).filter(function (o) { return o.key === key; })[0];
+    return opt ? String(opt.label) : key;
+  }
   function dcDecidedSign(d, i, frozen) {
     var r = dcReason(d), id = 'd-' + d.id, a = d.answer ? dcObject(d.answer) : null, oc = dcOutcome(d);
+    var st = d.status === 'settled' ? dcObject(d.settlement) : null;
     var look = d.status === 'withdrawn' ? 'd-m-quiet' : 'd-m-' + r;
     var link = dcSignLink(d, look + (frozen ? ' d-frozen' : ''));
     link.setAttribute('aria-labelledby', id + '-n ' + id + '-m');
-    link.setAttribute('aria-describedby', id + '-q' + (a ? ' ' + id + '-a' : ''));
+    link.setAttribute('aria-describedby', id + '-q' + (a ? ' ' + id + '-a' : '') + (st ? ' ' + id + '-r' : ''));
     link.appendChild(dcMeter(1, i));
     var badges = el('span', 'badges');
     badges.appendChild(dcKindBadge(d));
@@ -3821,16 +3828,23 @@
       var to = dcWhereTo(d);
       if (to) ans.appendChild(el('span', 'd-ans-to', to));
       link.appendChild(ans);
+    } else if (st) {
+      var rep = el('span', 'd-ans');
+      rep.id = id + '-r';
+      rep.appendChild(el('span', 'd-ans-k', 'Reply'));
+      dcText(rep, String(st.text || ''));
+      if (st.matched) rep.appendChild(el('span', 'd-ans-to', 'Read as: ' + dcMatchedLabel(d)));
+      link.appendChild(rep);
     }
     dcStamp(link, d);
-    var when = a ? dcAgo(a.at) : '';
-    var label = a ? 'answered ' + (when || 'at an unknown time') + ' · ' + dcVia(a.via) : 'withdrawn';
+    var when = a ? dcAgo(a.at) : st ? dcAgo(st.at) : '';
+    var label = a ? 'answered ' + (when || 'at an unknown time') + ' · ' + dcVia(a.via) : st ? 'settled on the pull request' + (when ? ' · ' + when : '') : 'withdrawn';
     var said = (a ? 'Answered ' + (when || 'at an unknown time') + ' via ' + dcVia(a.via) + '. ' : '') + oc.said;
     link.appendChild(dcSignFoot(label, said, id + '-m', 'View ›'));
     return link;
   }
   // Every chip names itself the way the stall's label reads ("Issue 812", "PR #830", "Branch af/x"),
-  // so the stall is labelled by its chips. No ledger record carries a URL: links are built from repo.
+  // so the stall is labelled by its chips. Every link is built from repo, never taken from a record's field.
   function dcPlate(d, tag, id) {
     var repo = DecisionsViewModel.list && DecisionsViewModel.list.repo ? String(DecisionsViewModel.list.repo) : '';
     var plate = el(tag, 'd-plate');
@@ -3881,6 +3895,14 @@
     plate.appendChild(row2);
     return plate;
   }
+  // settlement.ref is list data, so only its fragment is kept, and only under this repo's own PR URL.
+  function dcSettledHref(d) {
+    var list = DecisionsViewModel.list, repo = list && list.repo ? String(list.repo) : '';
+    var ref = String(dcObject(d.settlement).ref || ''), base = repo && d.pr ? 'https://github.com/' + repo + '/pull/' + d.pr.num : '';
+    if (!base || ref.indexOf(base + '#') !== 0) return '';
+    var frag = ref.slice(base.length + 1);
+    return /^(discussion_r|issuecomment-)\d+$/.test(frag) ? base + '#' + frag : '';
+  }
 
   // ---- the counter dialog ----
   function dcFind(id) {
@@ -3924,7 +3946,7 @@
     }
     if (dest.method === 'doc' && file) return 'The supervisor will write it into ' + file + (dest.section ? ' › ' + dest.section : '') + branch + '.';
     if (dest.method === 'gate' && dest.target) return 'Written into ' + file + branch + ' by the supervisor';
-    if (dest.method === 'review' && dest.target) return 'The supervisor will reply on PR #' + dest.target + '’s review thread.';
+    if (dest.method === 'review' && dest.target) return 'The supervisor will reply on PR #' + dest.target + (d.pr && d.pr.comment ? '’s review thread.' : '.');
     return 'The supervisor delivers it.';
   }
   // D18: a console that af reads as an agent can record nothing, so that is said before anything else.
@@ -3958,6 +3980,10 @@
     if (d.rephrase && !answered) {
       steps.push({ key: 'reph', label: 'Rephrase requested', state: 'done', meta: dcAgo(d.rephrase.at) });
       steps.push({ key: 'rephd', label: 'Rephrased', state: d.status === 'rephrasing' ? 'pending' : 'done', meta: d.status === 'rephrasing' ? 'waiting on the supervisor' : '' });
+    }
+    if (d.status === 'settled') {
+      steps.push({ key: 'settled', label: 'Settled on the pull request', state: 'done', meta: dcAgo(dcObject(d.settlement).at) });
+      return steps;
     }
     if (answered || d.status !== 'withdrawn') {
       steps.push({ key: 'answered', label: 'Answered', state: answered ? 'done' : 'todo', meta: a ? [dcAgo(a.at), dcVia(a.via)].filter(Boolean).join(' · ') : answered ? 'just now · web' : '' });
@@ -4281,6 +4307,7 @@
     body.appendChild(dcProvenance(d));
     if (d.rephrase && d.status === 'rephrasing') body.appendChild(dcRephraseAsked(d));
     body.appendChild(dcContextFold(d));
+    if (d.kind === 'REVIEW' && !(d.pr && d.pr.comment)) body.appendChild(el('p', 'd-ro', 'This question is not tied to a review thread. Answer it here or in the supervisor chat.'));
     var area = el('section', 'd-answer');
     area.id = 'dc-answer';
     area.setAttribute('aria-label', 'Your answer');
@@ -4432,6 +4459,7 @@
   }
   function dcWentTo(d) {
     if (d.status === 'withdrawn') return 'Nothing goes out: the decision was withdrawn.';
+    if (d.status === 'settled') return 'Nothing goes out: the answer is on the pull request.';
     var to = dcWhereTo(d);
     return (to ? 'Answer ' + to + '. ' : '') + dcOutcome(d).said;
   }
@@ -4445,11 +4473,34 @@
         (dcAgo(a.at) ? ' · ' + dcAgo(a.at) : '')));
       body.appendChild(answered);
     }
+    if (d.status === 'settled') body.appendChild(dcSettledReply(d));
     body.appendChild(dcDestLine(oc.pending || d.status === 'failed' ? 'Where it goes' : 'Where it went', DecisionViewModel.destination, ''));
     body.appendChild(dcErrBox());
     body.appendChild(dcLifeSection('What happened'));
-    body.appendChild(el('p', 'd-ro', 'This decision is closed and kept as a record. To reopen it, ask the supervisor.'));
+    body.appendChild(dcClosingLine(d));
     body.appendChild(dcHistoryFold(d));
+  }
+  function dcSettledReply(d) {
+    var st = dcObject(d.settlement), reply = el('div', 'd-answered');
+    reply.appendChild(el('p', 'd-h3', 'The reply'));
+    reply.appendChild(el('p', 'd-answered-t', String(st.text || '')));
+    if (st.matched) reply.appendChild(el('p', 'd-prov', 'Read as: ' + dcMatchedLabel(d)));
+    if (d.pr) {
+      var on = el('p', 'd-prov'), href = dcSettledHref(d), pr = el(href ? 'a' : 'span', null, 'On PR #' + d.pr.num);
+      if (href) { pr.setAttribute('href', href); pr.setAttribute('target', '_blank'); pr.setAttribute('rel', 'noopener'); }
+      on.appendChild(pr);
+      reply.appendChild(on);
+    }
+    return reply;
+  }
+  function dcClosingLine(d) {
+    if (d.status === 'settled') return el('p', 'd-ro', 'If this reply is not your answer, give your answer in the supervisor chat. It replaces this.');
+    var p = el('p', 'd-ro', 'This decision is closed and kept as a record.');
+    if (!d.answer || d.status === 'withdrawn') return p;
+    dcText(p, ' To reopen it, run ');
+    p.appendChild(el('code', null, 'af decision reopen ' + d.id + ' --reason "<why>"'));
+    dcText(p, ' in your own shell.');
+    return p;
   }
   function dcRenderSteps() {
     var said = { done: 'done', pending: 'pending, not yet confirmed', todo: 'not yet', unknown: 'unknown', skip: 'not needed' };

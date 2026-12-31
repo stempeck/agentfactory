@@ -454,10 +454,16 @@ what Phase 7 and run-tests compare against later.
 let someone else's mess consume your entire mission.
 
 **1. Run the tests on the PR head baseline (you are already on it):**
+Use the repository's own test target over the bare toolchain command it wraps. The target sets
+the environment its tests need (a temp directory, build flags), so the bare command can fail for
+reasons that are not the code's. Record each command on a `TEST_CMD:` line: every later step
+reruns exactly these, so its results compare like-for-like with this baseline. A repository with
+several separately-tested modules gets one line and one run per module.
 ```bash
 # Discover the project's test command from CLAUDE.md, Makefile, package.json, etc.
-# Then run it. Examples: make test, npm test, cargo test, go test ./...
-<TEST_CMD> 2>&1 | tee todos/fable-increment/baseline_tests.log
+# Examples: make test, npm test, cargo test, go test ./...
+echo "TEST_CMD: <TEST_CMD>" > todos/fable-increment/baseline_tests.log
+<TEST_CMD> 2>&1 | tee -a todos/fable-increment/baseline_tests.log
 ```
 
 **2. If tests PASS:**
@@ -940,7 +946,7 @@ A clean tree stashes nothing and leaves `rollback_ref.txt` empty — that is the
 result (rollback then = `git checkout -- .` onto the committed PR head), not a bug.
 
 **2. Identify build/test commands** from CLAUDE.md, Makefile, package.json, etc.:
-- TEST_CMD: how to run all tests
+- TEST_CMD: how to run all tests. It is already recorded: `grep '^TEST_CMD:' todos/fable-increment/baseline_tests.log`
 - TEST_PATTERN_CMD: how to run specific tests
 
 **3. Write the pinning-test set** from the Test Strategist's design:
@@ -1105,7 +1111,9 @@ needs = ["gate-6-target-tests-pass"]
 description = """
 
 **Wide — full suite, saved, compared against the PR-head baseline:**
+`<TEST_CMD>` is each command on baseline_tests.log's `TEST_CMD:` lines, run exactly as recorded.
 ```bash
+grep '^TEST_CMD:' todos/fable-increment/baseline_tests.log
 <TEST_CMD> 2>&1 | tee todos/fable-increment/test_results.txt
 ```
 
@@ -1123,6 +1131,14 @@ format / type checks as defined in CLAUDE.md or build configuration. Re-run and 
 recorded in baseline_tests.log may remain only if untouched by your changes and not the
 subject of any thread).
 
+**Changed files the suite never runs.** A file in your own change set that no `<TEST_CMD>`
+builds or executes (a test excluded by a build tag, marker or path filter, or a suite only CI
+runs) passes the wide run without being read. For each one, run the toolchain's cheapest pass
+that still compiles or collects it with that selector on (compile-only, collect-only, type
+check), then add one line per file under a `## Not run by TEST_CMD` heading in
+`failure_classification.md`: `NOT RUN: <path> — <check run> -> OK | FAIL`. A FAIL is a
+REAL-REGRESSION. When every changed file is exercised, write the single line `NOT RUN: none`.
+
 **Sideways — one independent check that shares nothing with the code.** Pick one
 acceptance criterion (one thread's ask); in `todos/fable-increment/sideways.md`, derive
 the expected observable result **by hand from the reviewer's comment and the spec it
@@ -1138,6 +1154,7 @@ If MISMATCH: the code or the tests share a wrong assumption — return to Phase 
 discrepancy as a new claim. Do NOT edit the verdict to proceed.
 
 **Exit criteria:** Suite green vs baseline in test_results.txt; every failure classified;
+every changed file the suite never runs has an OK `NOT RUN:` line (or `NOT RUN: none`);
 sideways verdict recorded."""
 
 [[steps]]
@@ -1150,7 +1167,7 @@ description = """
 Run this command:
 ```bash
 D=todos/fable-increment
-test -f $D/test_results.txt && test -f $D/sideways.md && grep -q "^Verdict: MATCH" $D/sideways.md && echo "GATE 7 PASS (confirm test_results.txt matches/beats baseline and every failure encountered is classified)" || echo "GATE 7 FAIL"
+test -f $D/test_results.txt && test -f $D/sideways.md && grep -q "^Verdict: MATCH" $D/sideways.md && grep -q '^NOT RUN: ' $D/failure_classification.md && ! grep -q '^NOT RUN: .*-> FAIL' $D/failure_classification.md && echo "GATE 7 PASS (confirm test_results.txt matches/beats baseline and every failure encountered is classified)" || echo "GATE 7 FAIL"
 ```
 
 Then confirm `test_results.txt` matches or beats `baseline_tests.log` and every failure
@@ -1639,11 +1656,17 @@ needs = ["self-review"]
 description = """
 Verify your changes don't break anything and are properly tested.
 
-**1. Run the full test suite:**
+**1. Run the full test suite** using exactly the command(s) preflight-tests recorded. A different
+command does not compare with the baseline: a failure it shows may belong to the environment
+and not to your change.
 ```bash
-# Discover the project's test command from CLAUDE.md, Makefile, package.json, etc.
-# Then run it. Examples: make test, npm test, cargo test, go test ./...
+grep '^TEST_CMD:' todos/fable-increment/baseline_tests.log   # run each one, as written
 ```
+If there are no `TEST_CMD:` lines (a baseline recorded before this rule), discover the command from
+CLAUDE.md, the Makefile or package.json, preferring the repository's own test target over the bare
+toolchain command, and name it in your results.
+A commit made after Phase 7 that touches a file listed `NOT RUN:` in failure_classification.md
+(or adds one the suite never runs) gets Phase 7's compile/collect pass again before this step closes.
 
 **ALL TESTS MUST PASS** (or match the recorded pre-existing baseline failures). Do not
 proceed with new failures.
@@ -1725,6 +1748,8 @@ Land the verified fixes on the ORIGINAL PR branch and mark the threads you
 addressed as resolved. The PR's state (Draft / Ready for review), title, body,
 labels, and reviewers are left EXACTLY as found.
 
+**Signature:** every comment this run posts on the pull request ends with the line `[agent: fable-increment]`, on a line of its own: each thread reply (3a), each DEFERRED or ESCALATED reply, and the 3c comment. A body drafted to a file ends with it too. The line does not count toward the 20-word limit.
+
 **Entry criteria:** All gates passed, tests green, thread_dispositions.md exists.
 
 **1. Sync with the live PR head (it may have moved while you worked):**
@@ -1736,7 +1761,7 @@ git log HEAD..origin/<headRefName> --oneline
 - If NOT empty: rebase your work onto the new head and re-verify:
 ```bash
 git rebase origin/<headRefName>
-<TEST_CMD>
+<TEST_CMD>   # each command on baseline_tests.log's TEST_CMD: lines
 ```
   If rebase conflicts or tests now fail: fix them. If stuck, mail Supervisor —
   do NOT force-push, do NOT skip tests.
@@ -1780,13 +1805,17 @@ query($id: ID!) {
 }' --jq '.data.node'
 ```
 Every `databaseId` must be one recorded for that thread in unresolved_threads.md, or a reply this
-run already posted with the drafted note (never post it twice). Any other id was never part of the
-problem statement: post the reply (a), skip the resolve (b), and list the thread in delivery.md as
-left unresolved for the human. A thread already resolved gets neither.
+run already posted with the drafted note (never post it twice), or a comment that a CLOSED
+decision in decisions.md cites by that `databaseId` and acted on. The last kind has been read, so
+resolving hides nothing unread. List those ids:
+`grep -noE '[0-9]{7,}' todos/fable-increment/decisions.md | grep -F '<databaseId>'`.
+Any other id was never part of the problem statement: post the reply (a), skip the resolve (b), and
+list the thread in delivery.md as left unresolved for the human. A thread already resolved gets neither.
 
 a. Reply with the drafted note (20 words or less, stating what change was applied):
 ```bash
-gh api repos/<owner>/<repo>/pulls/<number>/comments/<top-comment-databaseId>/replies -f body='<resolution note>'
+gh api repos/<owner>/<repo>/pulls/<number>/comments/<top-comment-databaseId>/replies -f body='<resolution note>
+[agent: fable-increment]'
 ```
 
 b. Resolve the thread (GraphQL — REST cannot resolve threads):
@@ -1797,7 +1826,7 @@ mutation($threadId: ID!) {
 }'
 ```
 
-For each thread marked DEFERRED: reply with the reason (for ESCALATED decisions, the
+For each thread marked DEFERRED: reply with the reason, signed as above (for ESCALATED decisions, the
 reply asks the reviewer the specific question), but do NOT resolve — the human decides
 those.
 
@@ -1815,7 +1844,8 @@ listing each with a note of 20 words or less:
 ```bash
 gh pr comment <number> --repo <owner/repo> --body "fable-increment addressed review-body findings:
 - BODY-1 (<path:line>): <note of the change applied, 20 words or less>
-- BODY-2 (<path:line>): <note of the change applied, 20 words or less>"
+- BODY-2 (<path:line>): <note of the change applied, 20 words or less>
+[agent: fable-increment]"
 ```
 Leave DEFERRED body-findings OUT of this comment (record them in delivery.md; one whose
 decision names a comment of its own already got it in 2b).

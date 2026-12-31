@@ -876,6 +876,8 @@ func (b *blockingSvcTmux) launchCount() int {
 // a launch into a wedged tmux never hangs the ensure. The per-service timeout is derived from
 // the caller's ctx (D50), so a caller deadline shorter than integrationServiceStartTimeout wins,
 // and with no deadline at all the 10s start timeout still bounds it.
+// The no-deadline case shortens that timeout rather than wait out the real 10s, which
+// start_timeout_is_10s_d8 pins instead.
 func TestEnsureIntegrationServices_PerServiceStartBound(t *testing.T) {
 	t0 := time.Date(2026, 9, 28, 12, 0, 0, 0, time.UTC)
 
@@ -895,6 +897,12 @@ func TestEnsureIntegrationServices_PerServiceStartBound(t *testing.T) {
 		{name: "start_timeout_bounds_blocked_launch_without_deadline", svc: "svcboundb", within: integrationServiceStartTimeout + 5*time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.deadline == 0 {
+				orig := integrationServiceStartTimeout
+				integrationServiceStartTimeout = 300 * time.Millisecond
+				t.Cleanup(func() { integrationServiceStartTimeout = orig })
+				tc.within = integrationServiceStartTimeout + 5*time.Second
+			}
 			root := serviceTestRoot(t)
 			cfg := &config.PluginsConfig{}
 			writeServiceIntegration(t, root, cfg, svcFixture{name: tc.svc, session: tc.svc})

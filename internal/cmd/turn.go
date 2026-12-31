@@ -318,10 +318,10 @@ func writeTurnRecords(b *strings.Builder, root, agent, since string) {
 
 // runTurnEvidence is the RunE for `af turn evidence`. It returns nil for every transcript-side
 // outcome — missing file, unreadable path, malformed records, no turn boundary — because
-// Execute() (root.go:29-39) turns any non-nil error into exit 1, and this command runs inside a Stop
-// hook that must never be blocked by gate infrastructure (ADR-007). The unavailable state is carried
-// in the OUTPUT instead, exactly as `af step current` carries its failures in a state field
-// (step.go:86-89).
+// Execute() (root.go:32-42) turns any non-nil error except a teardown refusal into exit 1, and this
+// command runs inside a Stop hook that must never be blocked by gate infrastructure (ADR-007). The
+// unavailable state is carried in the OUTPUT instead, exactly as `af step current` carries its
+// failures in a state field (step.go:86-89).
 //
 // The single exception is a hard usage error, which api.md:39 keeps non-zero: a caller that asked
 // for a format this command cannot produce gets an error rather than silently different bytes.

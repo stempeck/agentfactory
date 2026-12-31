@@ -125,6 +125,10 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y jq
       - name: go build
         run: go build ./...
+      # The lineage reader and the orphan sweep have !linux builds that no Linux lane compiles;
+      # vetting for darwin keeps them building for an operator who runs make test on a Mac.
+      - name: go vet for darwin
+        run: GOOS=darwin go vet ./...
       - name: make test
         run: make test
 
@@ -146,6 +150,9 @@ jobs:
       # TestExtractability_OwnModule_NoInternalImport and TestEntrypoint_WebuiAbsent_NoOp.
       - name: web build
         run: cd web && go build ./...
+      # The console's launch guard carries its own !linux copy of the lineage reader.
+      - name: web vet for darwin
+        run: cd web && GOOS=darwin go vet ./...
       - name: web test
         run: cd web && go test ./... -count=1
       # Exercise the installed-artifact path: `make build-webui` runs `cd web && go build
@@ -181,6 +188,8 @@ jobs:
       AF_REQUIRE_LIVE_CLAUDE: "1"
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - uses: actions/setup-go@v5
         with:
           go-version: '1.27.5'
@@ -213,6 +222,10 @@ jobs:
           echo "AF_TEST_CLAUDE_BIN=$bin/claude" >> "$GITHUB_ENV"
       - name: make test-integration
         run: make test-integration
+      # Docker-standup runners have their own PID namespace and tmux server, so this can only
+      # reach decoys. A bare-metal runner sharing a host with a factory is the operator's call.
+      - name: make verify-teardown (record-only, then live, decoy factories on a private tmux server)
+        run: make verify-teardown VT_BASE="$(git rev-parse HEAD^1)"
       # If 2.1.308 is withdrawn upstream, pick a release that does not yet recognise a tracked
       # `claude-` id, then replace every 2.1.308 in this step and both sha256 values from that
       # release's manifest (platforms[...].checksum for linux-arm64 and linux-x64). If
