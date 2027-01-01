@@ -312,6 +312,8 @@ gate fails any undeclared file):
 - cycle-af-d58272f2-screen-claim.png (committed — cycle af-d58272f2 Medium figure 2: singularity's own tmux screen in cycle af-dced6ce5 while it registered claim s001 against 50565df295be, saved read-only at its step change and rendered verbatim with its colours, rows 351-380 of the saved pane)
 - cycle-af-d58272f2-screen-judges.png (committed — cycle af-d58272f2 Medium figure 3: the "How it was tested" section of singularity's PR #170, captured read-only from github.com in headless Chromium at 2x: probe failed 3 of 3 before / passed 3 of 3 after, "3 of 3 blind judges chose it, worth 1.67 of 10", and the three judges' words)
 - cycle-af-d58272f2-screen-pr.png (committed — cycle af-d58272f2 Medium figure 4: singularity's first pull request, #170 "The ruler's proof test no longer fails when the host is slow" (closes #169), title, branches, opening, Objective and Problem, captured the same way; GitHub shows it under the shared gh login `stempeck`)
+  <!-- The four cycle-af-d58272f2 figures: the operator approved revision 3 (READY, #167) and then chose not to publish it
+       (mail af-7072fc49). The draft and these figures are kept for reuse as next cycle's top candidate. -->
   <!-- The 8 cycle-3 screenshots are real Playwright captures produced by Phase 4/6 (operator
        directed actual screens, #105) and embedded in the live Medium article; they're declared
        here only because the cleanup manifest gate's cycle-image pattern recognizes

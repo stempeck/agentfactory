@@ -419,3 +419,140 @@ bead. Checked at `2801f4a5`.
   this run. Raised at deliver; the approved text is not changed.
 
 SELF-VERIFY VERDICT: PASS
+
+## STEP-17 DELIVER
+
+- Release decision: **YES, v0.9.0.** Operator on #167 (05:46:56Z): "go ahead with finalizing and release". The
+  CHANGELOG's #165 section is headed `## v0.9.0 — 2027-01-01` on the branch (`fa179348`), before the merge, so the
+  tag carries its own heading.
+- Main health: `origin/main` = `50565df2` (#165), push CI success; the branch is 0 commits behind it.
+- CI on `fa179348` (PR head): all 7 checks green (unit, web-unit, integration, regen, supply-chain-lint,
+  toml-conformance, advisory-decay); `license/cla` is the CLA bot.
+- Deliver record on #167: https://github.com/stempeck/agentfactory/pull/167#issuecomment-8275581196 (CI, main,
+  release plan, and self-review item 7: #170 has no reviews while the approved article says `fable-review` and
+  `fable-increment` review singularity's PRs; the `pr-review-increment-workflow` label does not exist in the repo).
+- Manager has the org record by af mail.
+- **HOLD** for the operator's merge. This log entry is committed locally, not pushed, so the PR head stays the
+  tested `fa179348`.
+- Re-check 2027-01-01T09:08Z (watchdog relaunch): #167 still OPEN, not merged, head `fa179348`; 7/7 CI checks
+  pass (`license/cla` pending, the CLA bot); `origin/main` still `50565df2`; no operator comment or review since the
+  07:08Z deliver record; no mail. Still HOLDING for the merge.
+- Re-check 2027-01-01T11:09Z (watchdog relaunch): #167 still OPEN, not merged, head `fa179348`; `origin/main`
+  still `50565df2`; no comment, review or review comment on #167 since the 07:08Z deliver record; no mail. Still
+  HOLDING for the merge; `--phase-complete` is not run before it.
+- Re-check 2027-01-01T13:09Z (watchdog relaunch): #167 still OPEN, not merged, head `fa179348`; 7/7 CI checks
+  pass (`license/cla` pending, the CLA bot); `origin/main` still `50565df2`; no comment, review or review comment on
+  #167 since the 07:08Z deliver record; no mail; no open decision. Still HOLDING for the merge; `--phase-complete`
+  is not run before it.
+- **MERGED.** stempeck merged #167 at 2027-01-01T15:36:54Z as `0f5ae474` (verified with `gh pr view 167`, not
+  only from the operator's web-console mail af-ea664037: "MERGED, no need to hold for medium post, proceed with
+  release"). `0f5ae474^{tree}` == `fa179348^{tree}` (`a16e9d09`), so the PR's green CI tested exactly this tree
+  and the tag is cut at once, without waiting for CI on main.
+- **RELEASED v0.9.0** at 15:38:40Z: https://github.com/stempeck/agentfactory/releases/tag/v0.9.0. Tag ->
+  `0f5ae474` == `origin/main`. Title: "v0.9.0 — an agent that improves your repository one proven pull request
+  at a time, agents can no longer stop your factory, answer a review question once on the pull request, new
+  factories dispatch at once". The notes are the CHANGELOG's `## v0.9.0 — 2027-01-01` section plus Downloads,
+  with soft wraps unwrapped (the word sequence is unchanged, checked by a diff) and relative links moved to
+  `blob/v0.9.0/` (all 5 targets exist at the tag).
+- Assets: `agentfactory_v0.9.0_linux_{amd64,arm64}.tar.gz` (`af` + `webui`, Go 1.27.5, `CGO_ENABLED=0`,
+  `-trimpath`) + `SHA256SUMS`. Verified: `gh release download` + `sha256sum -c` gives 2/2 OK; arm64
+  `af --version` gives `v0.9.0`; amd64 `af` is an x86-64 ELF; `body_html` has 0 `<br>`; Latest, not a draft or
+  prerelease.
+- Deviation: the step's `git checkout main && git pull` was not run. The release targets the merge commit SHA,
+  which is `origin/main`'s tip, because a checkout would move this worktree off the branch that holds this
+  cycle's uncommitted state.
+- Carried into Phase 5: the operator will post the approved Medium article later and asked not to hold for it.
+
+## STEP-18 PUBLISH SUPPORT
+
+- Channels for this cycle: Medium only. LinkedIn is SKIP (the operator approved "Medium draft only" on #166).
+- The paste vehicle `.marketing/cycle-af-d58272f2-paste.html` is NOT refreshed. Its only link is the repository
+  (stable), it has no placeholders, and on `main` it matches the approved revision 3 (the only edit since
+  `bf268eb7` is the decision form). Lint: 0 `**`, 0 `#` headings, 0 `](`, 0 backticks in the body text; 4/4 images;
+  7 h2.
+- Checklist: `.marketing/cycle-af-d58272f2-publish-checklist.md` (committed `2558f4ea`). Notify issue:
+  https://github.com/stempeck/agentfactory/issues/171.
+- The operator said (mail af-ea664037) "no need to hold for medium post". The gate's exit still needs a recorded
+  URL or SKIP for every piece, and the operator gave neither, so I do not write SKIP for them. The checklist
+  offers both: the URL when the article is live (Phase 6 check, homepage, ledger), or SKIP to close the cycle now.
+  **HOLD** for one of them.
+- Open note carried onto the checklist: the approved line "`fable-review` and `fable-increment` go over it before
+  I ever do." isn't true of #170 yet (OPEN, 0 reviews, no `pr-review-increment-workflow` label). The approved text
+  stands unless the operator edits it in Medium.
+- **GATE RESOLVED: Medium SKIP.** The operator's web-console mail af-7072fc49 (2027-01-01T17:14:50Z), verbatim:
+  "Not publishing to medium for now, wrap it up. Don't expect that to happen." It is recorded in the checklist's
+  Operator Record as `Medium URL: SKIP`; LinkedIn is SKIP from #166. Every piece now has a URL or SKIP. The homepage
+  is not changed (no article shipped); it stays on the cycle af-2c7791e3 article. #171 is closed with the record.
+
+## PHASE-6 (Step 19, 2027-01-01) — verify every published page
+
+Tier B URLs: none. The operator chose SKIP for Medium (mail af-7072fc49) and LinkedIn (#166), so no social page
+exists. The surfaces published this cycle are Tier A, so they are verified against the same checklist: the v0.9.0
+release page, and the README and `docs/agent-lifecycle.md` on `main`. Mode: full. Screenshots were taken with the
+bundled headless Chromium (`~/.cache/ms-playwright/chromium-1248`, with a `?cb=` cache-buster), together with a
+full-content fetch of GitHub's own rendered HTML from the API (`application/vnd.github.html`). Code spans and `<pre>`
+were excluded from the marker counts.
+
+URL: https://github.com/stempeck/agentfactory/releases/tag/v0.9.0
+1. Literal `##` / `**` / fences / raw `[text](url)`: none. Counts in `body_html`: heading markers 0, `**` 0,
+   fences 0, raw links 0, stray backticks 0, `<br>` 0; 6 `<h3>` sections, 21 list items. The screenshot
+   confirms it: every command renders as code, and no sentence breaks mid-line.
+2. Missing, duplicated or placeholder images, stray alt text: none. The notes carry no images. The API lists 3
+   uploaded assets (amd64 and arm64 tar.gz, SHA256SUMS), each once; the page shows "Assets 5" with the 2 source
+   archives. `gh release download` + `sha256sum -c` gives 2/2 OK. All 6 links return 200: blob/v0.9.0 CHANGELOG.md,
+   USING_LITELLM.md, ADR-021, ADR-030, ADR-033, and #165.
+3. Subtitle as body paragraph / stray leading `# `: none. The title is in the release title field with the Latest
+   badge; the tag reads `v0.9.0` -> `0f5ae47` with a verified check; the body opens with the summary paragraph.
+4. Repo checks: the homepageUrl is unchanged on purpose. It is still the cycle af-2c7791e3 article, because no
+   article shipped this cycle (Step 18 exit criterion). That article is live: curl gets 403 from Medium, as
+   expected, and the author RSS has 3 matches for `d4ebac7a9fee`. Topics include all 4 runbook primary topics
+   (claude-code, ai-agents, multi-agent-systems, agentic-ai; 18 topics in all), and
+   `search/repositories?q=topic:<t>+agentfactory` lists `stempeck/agentfactory` for each of the 4. The README's
+   shields release badge now reads v0.9.0. The `test` push run on `0f5ae474` is success.
+
+URL: https://github.com/stempeck/agentfactory#7-let-an-agent-improve-your-repository-one-proven-pull-request-at-a-time (README on `main`)
+1. Literal `##` / `**` / fences / raw `[text](url)`: none. The whole rendered README and the §7 slice both give 0 for
+   every marker and 0 `<br>`. §7 renders as an h3, with 4 bold-led list items and 2 `<pre>` blocks. The screenshots
+   (§7, and §2's new "The install fills `repos`" paragraph with its Dispatch link) confirm it. §6's new
+   "A code-review question is answered once" paragraph also renders with its `af decision reopen` and
+   `[agent: <role>]` code spans.
+2. Missing, duplicated or placeholder images, stray alt text: none. The README's 4 images are the badges
+   (test.yml, go-version, license, release), and all return 200. The links resolve:
+   `.claude/skills/singularity/SKILL.md` and `docs/formulas.md` exist on main, and the
+   `USING_AGENTFACTORY.md#dispatch-commands--configuration` and in-page `#creating-custom-agents-from-skills-the-real-value`
+   anchors exist (1 each).
+3. Subtitle as body paragraph / stray leading `# `: none. "### 7." renders as an h3 under Usage, numbered after §6.
+4. Repo checks: same repo-level results as above (homepage unchanged on purpose, 4/4 primary topics indexed).
+
+URL: https://github.com/stempeck/agentfactory/blob/main/docs/agent-lifecycle.md
+1. Literal `##` / `**` / fences / raw `[text](url)`: none. The rendered HTML gives 0 for every marker, with 8 h2,
+   11 list items and 6 `<pre>`. The screenshot shows the new teardown paragraph ("A stop acts only on the
+   sessions…", `.runtime/teardown.log` as code) and the `af down --all` comment "stop every agent of this factory,
+   and orphaned agent processes".
+2. Missing, duplicated or placeholder images, stray alt text: none (no images).
+3. Subtitle as body paragraph / stray leading `# `: none. The page title renders as the h1.
+4. Repo checks: same repo-level results as above.
+
+Findings to post on the publish issue: none, so no search/replace pairs were needed.
+Cleanup: deleted the diagnostic screenshots and fetch dumps (`agents/marketing-cycle/p6/`, `p6scan.py`), the release
+build and re-download directories (`release-v0.9.0/`, `verify-v0.9.0/`) and the notes intermediates. Removed the
+paste vehicle `.marketing/cycle-af-d58272f2-paste.html` with `git rm`; it can be regenerated from the approved
+draft with `fig-src/md2paste.py` if the operator later decides to publish the article.
+
+PHASE-6 VERDICT: PASS
+
+## PHASE-7 (Step 20, 2027-01-01) — ledger and report
+
+- Ledger `.marketing/announced-ledger.md`: 2 rows for #165 (the Tier A docs refresh on PR #167 -> `0f5ae474`, and
+  the v0.9.0 release). No social row, because Medium and LinkedIn are SKIP; a cycle note records both SKIPs verbatim
+  with their sources. The untold backlog is updated (`## Untold backlog (updated cycle af-d58272f2)`; the previous one
+  becomes `## Prior backlog (cycle af-2c7791e3)`). Top 3 for next cycle: singularity told with its score, agents
+  can no longer stop your factory, and the audit/pins or dogfooding story.
+- Report `.marketing/cycle-af-d58272f2-report.md`: shipped autonomously, published by the operator (nothing),
+  skipped and why, operator-click items (profile pins, social preview, #170 awaiting the operator, optional Medium),
+  voice and channel calibration, process notes, top 3, and the recrawl check for about 2027-01-15.
+- Runbook Standing Assets: a note that the four cycle-af-d58272f2 figures belong to an approved, unpublished draft
+  kept for reuse.
+- Persisted (Privacy-Decision: COMMITTED): #167 is already merged, so the state rides a short branch
+  `marketing/cycle-af-d58272f2-state` cut from `origin/main` (`0f5ae474`). It carries the `.marketing` changes
+  from `fa179348` (the merged PR head) to this branch's HEAD, and its PR is opened at once.
