@@ -556,3 +556,5 @@ PHASE-6 VERDICT: PASS
 - Persisted (Privacy-Decision: COMMITTED): #167 is already merged, so the state rides a short branch
   `marketing/cycle-af-d58272f2-state` cut from `origin/main` (`0f5ae474`). It carries the `.marketing` changes
   from `fa179348` (the merged PR head) to this branch's HEAD, and its PR is opened at once.
+- State PR: https://github.com/stempeck/agentfactory/pull/172 (`marketing/cycle-af-d58272f2-state`, base `main`),
+  opened at once. Its tree equals this branch's tree; nothing outside `.marketing/` changes.
