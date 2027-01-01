@@ -316,3 +316,37 @@ mail af-ec1f0e9c.) Not a Decision keyword: the gate stays held. Acted on it as t
 - Carried forward: "go ahead with finalizing and release" is the operator's release go-ahead for the deliver
   step (v0.9.0 proposed there); "I'll post to medium later" means Phase 5/6 wait for the operator's post.
 - Notify issue #168 closed with a signed comment.
+
+## SELF-REVIEW
+
+Reviewed `git diff origin/main...HEAD` and `git log --oneline origin/main..HEAD` at `e3360668` (11 commits;
+origin/main `50565df2` is an ancestor, so the branch is on current main). 14 files: README.md, CHANGELOG.md,
+docs/agent-lifecycle.md, internal/cmd/quickdocker_test.go, and this cycle's `.marketing/` records.
+
+1. **Stale claims reintroduced: none.** The public docs diff is unchanged since GATE-3 (`4144b910`); later commits
+   touch only `.marketing/` and `internal/cmd/quickdocker_test.go`. README counts stay "Twenty-nine formulas" and
+   "Fourteen skills" (recounted at GATE-3: 29, 14).
+2. **Broken relative links: none.** Every relative link on an added line is a tracked file (`git ls-files
+   --error-unmatch`): `.claude/skills/singularity/SKILL.md`, `USING_LITELLM.md`, `docs/formulas.md`,
+   ADR-021/030/033 at their exact paths. The anchor `USING_AGENTFACTORY.md#dispatch-commands--configuration` has
+   its heading at USING_AGENTFACTORY.md:187. No in-page anchor was added. The README has no table of contents, and
+   the numbered sections run 1-7 in order.
+3. **Markdown that renders differently on the host: none found.** The new README §7 uses plain bullets and fenced
+   `bash` blocks. `git diff --check` (excluding PNGs) → clean. The paste vehicle was checked in headless Chromium:
+   4 images load, 0 pending boxes.
+4. **Cruft: none.** No TODO/FIXME/XXX/debug lines on added lines. Watcher, renderers, pane saves and scratch figures
+   stay in the git-ignored agent dir (`.gitignore:64 .agentfactory/agents/**`). The four committed PNGs are the
+   article's declared figures (runbook Standing Assets). The untracked `.agentfactory/agents/singularity/` left from
+   the first, stopped sling is not in the diff; it is removed at cleanup (Step 21).
+5. **The code change:** `quickdocker_test.go` changes only the test's docker stand-in (one write per record,
+   `\x1d` for newline, restored in `readCalls`). Its comment says WHY: a workaround for a bash flush race. PR #167 CI
+   on `07384e85` is green (unit, web-unit, integration).
+6. **Privacy mode: COMMITTED** (runbook `Privacy-Decision: COMMITTED`). `.marketing/` cycle artifacts appear next to
+   the doc changes, as they should.
+7. **Finding, noted and not changed (approved Tier B copy):** the Medium article's "`fable-review` and
+   `fable-increment` go over it before I ever do" describes singularity with its review workflow configured (README
+   §7 states that requirement). In this run the operator chose no review label, so PR #170 has no reviews. A reader
+   who opens #170 will see that. The text is operator-approved (READY), so it is not edited. It is flagged to the
+   operator at the deliver step, with the option to add the label or adjust the line.
+
+SELF-REVIEW VERDICT: PASS
