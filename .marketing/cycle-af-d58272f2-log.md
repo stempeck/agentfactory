@@ -220,3 +220,30 @@ GATE-3 VERDICT: PASS
 - HOLD: `af done --phase-complete --gate` is not run until the medium draft's `## Operator Decision` form
   carries READY, EDITED-and-reconciled, or SKIP. Under the approved plan, READY also needs figures 2 and 3
   from a real singularity cycle, or the operator's "prove only".
+
+### GATE 4 — operator comment on #167 (2026-12-31T23:58:37Z, stempeck)
+
+Verbatim: "unit test failing. also, you won't have actual screenshots of singularity running unless you
+actually run it, take the screen shots you want along the way, and then put them in the article. I approve
+of you slinging it to let it run and whatever it comes up with we can just leave as an open pull request so
+that you can get screenshots along the way. make the additions and fix whatever broke the unit test."
+
+Not a Decision keyword: the gate stays held. It is the operator's instruction for the additions.
+
+- **Unit test:** `TestQuickdockerName_KR3_DerivedNameUnchanged/git@github.com:owner/repo.git/--web` failed in
+  run 53051020413. Cause: the docker stand-in appended each call with bash `printf`, which flushes at every
+  newline, so the bridge relay's multi-line `python3 -c` record went out in several writes and the
+  concurrent `docker inspect` record landed between them. Reproduced with 400 concurrent multi-line
+  records (12-33 corrupted old, 0 new, three rounds). Fix in `internal/cmd/quickdocker_test.go`: one line
+  per record (`\x1d` for newline, restored by `readCalls`).
+- **Singularity slung:** `af sling --agent singularity --bare` → instance af-e92c54da (18 steps). `--bare`
+  because the operator gave no direction. No review label created and `dispatch.json` untouched: its pull
+  request stays a plain open PR, per the operator.
+- Reply on #167: https://github.com/stempeck/agentfactory/pull/167#issuecomment-8268716309
+- **Singularity stopped, re-dispatch via manager:** slung from this session it shared wt-ec6488 (a
+  specialist caller shares its worktree, #188; `sling.go` worktree resolution), and its branch-setup step 6
+  runs `git checkout -B singularity-try origin/main` in its checkout. Stopped with `af down singularity` on
+  step 1, before any git operation; branch and working tree intact. Mailed the manager to run
+  `af sling --agent singularity --bare --reset` (own worktree; closes af-e92c54da's beads; `FindByAgent`
+  finds no worktree listing singularity, so wt-ec6488 is untouched). Correction posted on #167. Leftover
+  untracked `.agentfactory/agents/singularity/` in wt-ec6488, removed at cleanup.
