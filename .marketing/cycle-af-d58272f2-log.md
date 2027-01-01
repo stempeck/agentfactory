@@ -368,3 +368,54 @@ SELF-REVIEW VERDICT: PASS
     success (run 53086478884).
 - **`make build`: exit 0** ("Formulas in sync", "Skills in sync"). It says `-dirty` only for the factory's unstaged
   rewrite of the agent `CLAUDE.md`, which is never committed.
+
+## SELF-VERIFY
+
+Contract: the approved runbook `.marketing/approach.md` (`Runbook-Decision: APPROVED`); no design doc for this
+bead. Checked at `2801f4a5`.
+
+1. **Tier A: every STALE audit claim has a fix in the diff. PASS.** `grep -c -F` on `git diff origin/main...HEAD`,
+   one hit each: (1) "+Twenty-nine formulas" and the "Self-improvement | `singularity`" row; (2) "+Fourteen skills"
+   and the "`/singularity`" row; (3) the "`repos` of only one factory's" line removed and the verbatim
+   `jq '.start_dispatch = false' .agentfactory/startup.json | af config startup set` added; (4) "the watchdog and
+   the dispatcher" and "The install fills `repos`"; (5) docs/agent-lifecycle.md "stop every agent of this factory,
+   and orphaned agent processes"; (6) CHANGELOG "## Unreleased" (renamed at deliver if a release is cut).
+   **No unverified claim entered:** GATE-3 PASS covered every public command, count and URL; the public docs have
+   not changed since. Every Tier B claim added after it is verified in this log (Phase 4; revisions 2 and 3
+   against singularity's screen, `probe_fails_as_said`, and PR #170's body).
+2. **Tier B: every draft is operator-resolved; none self-approved. PASS.** Medium: `- Decision: READY`, from
+   stempeck's "APPROVE. I'll post to medium later, go ahead with finalizing and release." on #167 (05:46:56Z,
+   OWNER, unsigned, not via an app), recorded verbatim in the form. LinkedIn: SKIP, the operator-approved default
+   "Medium draft only" (#166 APPROVE); no LinkedIn draft exists (`ls .marketing | grep -c d58272f2-linkedin` → 0).
+   Story: `- Decision: APPROVE` (operator, #166).
+3. **Tier law: zero external posts by this agent. PASS.** My writes were all on the operator's own GitHub repository:
+   branch pushes, Tier A PR #167, notify issues #166 and #168 (signed; search count of signed issues since
+   2026-12-31 → 2), and signed comments on #166/#167/#168. Nothing on Medium, LinkedIn, social media or another
+   repository. No release yet (`gh release list` → latest v0.8.0, 2026-12-27). Singularity's issue #169 and PR
+   #170 were opened by singularity (dispatched by the manager, the operator approved it on #167) on the same
+   repository; I did not comment on, label, review or merge them. The Medium post is the operator's to make
+   ("I'll post to medium later").
+4. **Voice law: no EDITED drafts. PASS (not applicable).** The operator approved revision 3 with no edits (branch
+   head unchanged at approval, `bf268eb7`). There are no operator words to reconcile and no changes to enumerate.
+5. **Privacy mode: COMMITTED, and the diff matches. PASS.** `Privacy-Decision: COMMITTED`; `.marketing/`
+   artifacts appear in `git diff --stat origin/main...HEAD` next to README.md, CHANGELOG.md and
+   docs/agent-lifecycle.md. Agent-dir tooling and captures stay git-ignored.
+
+**Deviations, with justification:**
+- **Local `make test` red, CI green** (Step 15). The cause is host load (load average about 40 on 18 cores). The
+  failed tests pass on their own, and the whole `internal/cmd` package passes on its own (439 s). CI unit passes on
+  this code. No branch change touches those tests.
+- **Singularity was first slung from this session** (af-e92c54da) and shared this worktree. It was stopped on
+  step 1, before any git operation, and re-dispatched by the manager into its own worktree (af-dced6ce5,
+  wt-968924). No branch or file of PR #167 was affected. Recorded as a memory gotcha.
+- **The status-scoreboard figure was dropped.** That was the operator's choice ("either add them or remove the
+  placeholder") together with their instruction to leave singularity's PR open; a post-answer scoreboard cannot
+  exist this cycle. The judges figure was added in its place, from real PR #170.
+- **"APPROVE" recorded as READY.** The form's keywords are READY/EDITED/SKIP; "APPROVE" with no edits is READY
+  ("READY to approve for publishing"). The verbatim text is kept in the form.
+- **Decisions twin af-9c38e658** (GATE-2): `status: withdrawn` (the supervisor withdrew it on request).
+- **Open note for the operator (self-review item 7):** the approved article says `fable-review` and
+  `fable-increment` review singularity's PRs, but #170 has none, because the operator chose no review label for
+  this run. Raised at deliver; the approved text is not changed.
+
+SELF-VERIFY VERDICT: PASS
