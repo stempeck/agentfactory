@@ -282,3 +282,25 @@ mail af-ec1f0e9c.) Not a Decision keyword: the gate stays held. Acted on it as t
 - Paste vehicle re-rendered with `fig-src/md2paste.py`; headless-Chromium check: both `<img>` load (natural width
   1560 and 1760), one pending box (the PR figure), headings, code and links render.
 - Runbook Standing Assets: figure 2 declared.
+
+### GATE 4 — singularity's cycle finished; revision 3 of the Medium draft
+
+- Watcher `steps.log`: 14 steps from 02:15Z to 04:06Z (charter, floor, look, imagine, register claim, build, read,
+  be measured, be judged, verify honesty, keep or drop, get better, clean up and push, hand over), then
+  `singularity not running (status stopped)` at 04:06:56Z. Dispatched, so the session ended after one cycle
+  (formula: "Woken by the schedule or dispatched: the session ends here").
+- Its output: issue **#169** and PR **#170** "The ruler's proof test no longer fails when the host is slow"
+  (`singularity-s001` → `main`, 1 file `internal/cmd/singularity_test.go`, +9/-2, OPEN). Left open per the
+  operator. Nothing of it was touched: no comment, label or review from this agent.
+- **Figure 3** `cycle-af-d58272f2-screen-judges.png` (1624×928) and **figure 4** `cycle-af-d58272f2-screen-pr.png`
+  (1820×1144): clips of https://github.com/stempeck/agentfactory/pull/170 (public), unauthenticated headless
+  Chromium, light theme, 2×. Clip boxes were taken from the DOM (`h3` "How it was tested" to the end of the judges'
+  `li`; title to the end of "Problem", with the sidebar excluded).
+- New paragraphs, each verified against PR #170's body: "3 of 3 judges chose it … 1.67 of 10" ← "3 of 3 blind judges
+  chose it, worth 1.67 of 10"; "barely … could not reproduce the slow proof" ← the third judge; "One test file, 9
+  lines in and 2 out" ← `gh pr view 170` files/additions/deletions; "failed 3 of 3 before and passed 3 of 3 after" ←
+  How it was tested; "what I give up" ← What changes for you; "one of two failing tests on that host … may be
+  luck" ← Known and left.
+- The pull-request placeholder was replaced. No placeholder remains (`grep -c '\[FIGURE'` → 0). Paste vehicle
+  re-rendered; headless check: 4 `<img>` load (natural widths 1560, 1760, 1624, 1820), 0 pending boxes.
+- Runbook Standing Assets: figures 3 and 4 declared.

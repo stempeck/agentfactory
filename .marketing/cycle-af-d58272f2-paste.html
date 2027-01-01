@@ -37,11 +37,17 @@
 
 <p>Passing the ruler isn't enough. Three fresh sub-agents get the old version and the new one without being told which is new. Two of the three have to choose it, and none of them may find a blocker. Only then is it kept.</p>
 
+<img src="cycle-af-d58272f2-screen-judges.png" alt="The &quot;How it was tested&quot; section of singularity&#x27;s pull request #170: the probe &quot;failed 3 of 3 before and passed 3 of 3 after&quot;, then &quot;3 of 3 blind judges chose it, worth 1.67 of 10&quot;, and each judge&#x27;s own words, the last one: &quot;I chose B, barely, because I could not reproduce the slow proof it is meant to fix&quot;.">
+
+<p>Real run: 3 of 3 judges chose it - and valued it at 1.67 of 10. One chose it "barely", because it could not reproduce the slow proof. That goes in the pull request too, in their own words.</p>
+
 <h2>One change, one pull request</h2>
 
 <p>A kept version goes out as ONE issue and ONE pull request that closes it, cut from my default branch as it is that day. The pull request says what is better, how to see it yourself, what changes for me, and the ruler's evidence with the judges' own words. <code>fable-review</code> and <code>fable-increment</code> go over it before I ever do.</p>
 
-<p style="border:2px dashed #c33;padding:8px;color:#c33"><strong>FIGURE PENDING - do not paste this box:</strong> cycle-af-d58272f2-screen-pr.png waits for the real singularity cycle.</p>
+<img src="cycle-af-d58272f2-screen-pr.png" alt="Singularity&#x27;s first pull request on this repository, #170 &quot;The ruler&#x27;s proof test no longer fails when the host is slow&quot;, open from branch singularity-s001 into main: &quot;Closes #169&quot;, then its Objective and Problem sections.">
+
+<p>Its first one = #170. One test file, 9 lines in and 2 out. The probe failed 3 of 3 before and passed 3 of 3 after. It also tells me what I give up, and that it was one of two failing tests on that host - so a green <code>make test</code> there may be luck.</p>
 
 <h2>My merge is the score</h2>
 

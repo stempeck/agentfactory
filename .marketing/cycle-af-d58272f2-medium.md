@@ -1,5 +1,12 @@
 <!-- DRAFT — cycle af-d58272f2 flagship: singularity (#165, resolves #164).
      Long-form / Medium ONLY. LinkedIn is SKIP: you approved the default "Medium draft only" plan on #166.
+     REVISION 3 (2027-01-01). Singularity finished its cycle and opened pull request #170 (closes #169). Changes
+     from revision 2:
+       - Pull-request placeholder REPLACED by figure cycle-af-d58272f2-screen-pr.png: #170 captured read-only from
+         GitHub (headless Chromium, 2x): title, branches, "Closes #169", Objective, Problem. One new paragraph.
+       - NEW figure cycle-af-d58272f2-screen-judges.png under "Judged blind": #170's "How it was tested" section
+         with the three judges' words, captured the same way. One new paragraph.
+       - No placeholders remain.
      REVISION 2 (2027-01-01, your #167 comments: run singularity and take the screenshots along the way; "either
      add them or remove the placeholder"). Changes from revision 1:
        - NEW figure 2, cycle-af-d58272f2-screen-claim.png: singularity's own tmux screen (cycle af-dced6ce5) while
@@ -58,11 +65,17 @@ That's a real run = 92 of 92 known cases judged correctly, in under a minute, wi
 
 Passing the ruler isn't enough. Three fresh sub-agents get the old version and the new one without being told which is new. Two of the three have to choose it, and none of them may find a blocker. Only then is it kept.
 
+![The "How it was tested" section of singularity's pull request #170: the probe "failed 3 of 3 before and passed 3 of 3 after", then "3 of 3 blind judges chose it, worth 1.67 of 10", and each judge's own words, the last one: "I chose B, barely, because I could not reproduce the slow proof it is meant to fix".](cycle-af-d58272f2-screen-judges.png)
+
+Real run: 3 of 3 judges chose it - and valued it at 1.67 of 10. One chose it "barely", because it could not reproduce the slow proof. That goes in the pull request too, in their own words.
+
 ## One change, one pull request
 
 A kept version goes out as ONE issue and ONE pull request that closes it, cut from my default branch as it is that day. The pull request says what is better, how to see it yourself, what changes for me, and the ruler's evidence with the judges' own words. `fable-review` and `fable-increment` go over it before I ever do.
 
-[FIGURE: cycle-af-d58272f2-screen-pr.png — WAITS FOR SINGULARITY'S PULL REQUEST (cycle af-dced6ce5 is running now, building claim s001). The first pull request singularity opens on this repository: its "what is better / how to see it yourself / what changes for you" sections and the ruler's evidence with the judges' words. Captured read-only from GitHub once it exists. Not staged.]
+![Singularity's first pull request on this repository, #170 "The ruler's proof test no longer fails when the host is slow", open from branch singularity-s001 into main: "Closes #169", then its Objective and Problem sections.](cycle-af-d58272f2-screen-pr.png)
+
+Its first one = #170. One test file, 9 lines in and 2 out. The probe failed 3 of 3 before and passed 3 of 3 after. It also tells me what I give up, and that it was one of two failing tests on that host - so a green `make test` there may be luck.
 
 ## My merge is the score
 
