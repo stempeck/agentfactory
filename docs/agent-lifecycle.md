@@ -108,8 +108,13 @@ their formula completes.
 af attach <agent>          # attach to the live tmux session (watch or intervene)
 af agents list --json      # machine-readable status of every configured agent
 af down worker             # stop specific agents
-af down --all              # stop everything
+af down --all              # stop every agent of this factory, and orphaned agent processes
 ```
+
+A stop acts only on the sessions and processes of the factory it is run in; a same-named session of another
+factory on the machine is left running. Stopping the whole factory is yours: run from inside an agent's
+session, or from anything it started, it is refused and exits 3. Every stop appends one line to
+`.runtime/teardown.log` saying what ran it and what it stopped, left running or refused.
 
 ## Further reading
 

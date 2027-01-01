@@ -1052,7 +1052,10 @@ func adLoopedLockCopy(code, lock string) int {
 const qnStubDocker = `#!/bin/bash
 d="${QD_STUB_STATE:?QD_STUB_STATE unset}"
 m='docker'; for a in "$@"; do m+=$'\x1f'"$a"; done
-printf '%s\x1e' "$m" >> "$d/calls.rec"
+# bash flushes printf at every newline, so the bridge relay's multi-line python3 -c script would be
+# appended in several writes that the bridge's concurrent docker inspect can land between. One line
+# per record keeps each record a single write; readCalls turns \x1d back into newlines.
+printf '%s\x1e' "${m//$'\n'/$'\x1d'}" >> "$d/calls.rec"
 # Drain a piped stdin (echo "$GH_TOKEN" | docker …) but never a regular file: the recreate answer
 # reaches the script's read only from a file, and draining it would hide whether the N branch ran.
 [ -p /dev/stdin ] && cat >/dev/null 2>&1
@@ -1259,7 +1262,7 @@ func (r *qnRun) readCalls(t *testing.T) [][]string {
 		t.Fatal(err)
 	}
 	var calls [][]string
-	for _, rec := range strings.Split(string(data), "\x1e") {
+	for _, rec := range strings.Split(strings.ReplaceAll(string(data), "\x1d", "\n"), "\x1e") {
 		if rec != "" {
 			calls = append(calls, strings.Split(rec, "\x1f"))
 		}

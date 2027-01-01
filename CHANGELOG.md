@@ -3,6 +3,105 @@
 Notable changes to agentfactory. The project began 2026-05-01; snapshot tags `V001`–`V012`
 mark pre-release checkpoints. `v0.1.0` is the first formal release.
 
+## v0.9.0 — 2027-01-01
+
+A new agent improves your repository on its own and sends you only what it proved better; agents can
+no longer stop your factory; a code-review question is answered once, on the pull request; login shells
+stop paying for a LiteLLM import; and a new factory dispatches at once. (#165)
+
+### singularity: an agent that improves your repository, one proven pull request at a time
+
+- New `singularity` formula, agent and skill. Every other agent works on what you hand it; singularity
+  looks for something wrong or missing in the repository it lives in, and sends you only changes that
+  measured better and that judges who were not told which version is new preferred. `af install
+  --agents` generates it with every other agent. (#165)
+- Each cycle it registers one claim that is false today and a probe that fails today for a predicted
+  reason. In clean clones, a ruler script it does not own checks that the probe fails on the old version
+  and passes on the new one three runs of three, that every check that was green stays green, that no
+  existing test asks for less, and that the claims of versions you merged still hold. (#165)
+- Three fresh sub-agents compare the old and new versions without being told which is new. Two of the
+  three must choose it, and none may find a blocker. (#165)
+- A kept version goes out as one issue and one pull request that closes it, cut from your default branch,
+  with what is better, how to see it yourself, what changes for you, and the ruler's evidence with the
+  judges' own words. The dispatcher runs fable-review and fable-increment on it, and the next cycle waits
+  for that review, never for you. (#165)
+- Your answer is the score. A merge with nothing said scores 10; review findings, changes you ask for,
+  questions and closes cost points, and a finding you overrule costs nothing. When you keep taking what
+  it sends, it is asked for a less obvious idea, never a bigger change. After ten decided pull requests it
+  may change one of its own steps, and its scoreboard tells it to go back if the newer version of itself
+  does clearly worse. (#165)
+- It never comments on, labels, merges or closes its own pull requests. A change to what judges it (the
+  ruler, its own formula, the review and increment formulas, `dispatch.json`, CI) is neither measured nor
+  judged, and says so on its first line. (#165)
+- Run it with `af up singularity` (cycle after cycle, until `af down singularity`),
+  `af sling --agent singularity "<what matters now>"` (one cycle), or a `crons` entry in
+  `dispatch.json`. `singularity.py status` is the scoreboard and `singularity.py loop` shows which links
+  of its loop are open. It needs `gh` logged in, Python 3, and a `pr-review-increment-workflow` dispatch
+  workflow and label, run by exactly one dispatcher. Leave its pull requests to you, not to mergepatrol,
+  and keep remote-only delivery off. Every cycle spends tokens, whether or not it keeps anything. (#165)
+
+### Agents can no longer stop your factory, and every stop stays in its own factory
+
+- Any process that descends from an agent's session is recognised as an agent, so a factory-wide stop
+  run from inside an agent's session is refused. (#165)
+- Every stop and respawn acts only on the sessions and processes of the factory it is run in, for you as
+  well. A same-named session of another factory on the machine is left running, and the stop says so.
+  (#165)
+- A refused stop exits 3, and `agent-gen-all.sh` reads it: in an agent session it skips the stop and the
+  rebuild. Every stop appends one line to `.runtime/teardown.log`: the command, whether an agent or you
+  ran it, and what it stopped, left running or refused. The web console's launch guard declines inside an
+  agent's process lineage. (#165)
+- `make verify-teardown` (Linux) proves the stops against decoy factories on a private tmux server, first
+  with a build that only records what it would have killed, then live, and CI runs it on every
+  integration job. It is a guardrail against accidental stops, not a security boundary
+  ([ADR-021](docs/architecture/adrs/ADR-021-teardown-authority-guardrail.md)). (#165)
+
+### Answer a code-review question once, on the pull request
+
+- Reply on a review thread and that reply counts: the supervisor reads it on its next check and takes
+  the question off your list, and the Decisions page shows it as "Settled on the pull request", with the
+  reply and a link to it. An answer you give on the Decisions page or in the supervisor's chat outranks
+  it, `af decision reopen` undoes it, and answers you give on the Decisions page are still posted on the
+  pull request ([ADR-033](docs/architecture/adrs/ADR-033-pr-reply-settles-by-reference.md)). (#165)
+- Agents sign every comment they post on a pull request with an `[agent: <role>]` line, and the
+  containment hook refuses an agent's unsigned review-thread reply, so their replies are not taken for
+  yours. `af decision track` links a decision to the review comment that asked it, so one question gets
+  one record. fable-review, gpt-fable-review and ultra-review say that a reply answers a question and
+  resolving a thread does not. (#165)
+
+### A new factory dispatches at once
+
+- `af install --agents` writes your project's GitHub repository, taken from its `origin`, into `repos`
+  in `.agentfactory/dispatch.json`, so the first `af up` starts the dispatcher with nothing to edit.
+  When `af up` skips the dispatcher it says why, and it warns when the dispatcher would start before the
+  agents it maps to have been generated. To run more than one factory on one repository, turn the
+  dispatcher off in all but one (`jq '.start_dispatch = false' .agentfactory/startup.json | af config
+  startup set`). (#165)
+
+### Also (#165)
+
+- Login shells and Bash calls no longer pay for a LiteLLM import: the gateway and telemetry relaunch
+  scripts check whether the service is already running first, and exit. Before, a sub-agent fan-out
+  could hold a container at its CPU and memory limits. Every bootstrap run rewrites both scripts.
+  `af gateway auth status --json` reports the gateway's launch record again, and `af up` and the watchdog
+  wait at most 120 seconds for a gateway relaunch. (#165)
+- Codex CLI 0.180.0 (from 0.164.0). The shipped gateway files add `gpt-6.2-sol`, `gpt-6.1-terra` and
+  `gpt-6-luna` and route every `claude-*` alias to the newest model of its size family, and the shipped
+  `codex-subscription` profile moves to those models. The advisory audit reports `models-behind` when a
+  harness pin cannot use a model a newer advisory-free release adds ([ADR-030](docs/architecture/adrs/ADR-030-pins-move-to-the-lowest-advisory-free-version-and-hold-while-they-meet-the-bar.md)). (#165)
+- A test process's private tmux server ends with that process, however it ends, so test runs no longer
+  leave tmux servers piling up in a long-lived container. Test files that use only stubs and fakes run
+  once, in the unit job, instead of in both jobs. (#165)
+- `recovering` ends when the recovery stops counting; fable-implement's GATE 6 follows the test runner's
+  exit status; `af prime`'s pre-flight lists only real missing commands; fable-secure keeps its findings
+  at the factory root and out of git. fable-increment, fable-review, rapid-soldesign-engineer, design-v7,
+  mergepatrol and rapid-soldesign-plan are refined. (#165)
+- Upgrade: from your project root run `af install --agents` (add `--litellm` if you run the gateway),
+  then `af up`. Restart the supervisor so that it follows its new instructions (`af down supervisor`,
+  then `af up supervisor`). `repos` is filled in only when `dispatch.json` is created; if yours is still
+  empty, set it with `af config dispatch set`. Gateway files you already have are not rewritten
+  ([USING_LITELLM.md](USING_LITELLM.md)). (#165)
+
 ## v0.8.0 — 2026-12-27
 
 Every question your agents need you to answer is on one page in the web console, and the supervisor
