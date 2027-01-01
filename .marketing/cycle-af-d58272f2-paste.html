@@ -19,6 +19,10 @@
 
 <p>Each cycle starts with a claim. Before it writes a line, singularity registers one sentence that is false today and a probe that FAILS today, for a reason it predicts. Probe already passes? Refused. Fails for some other reason? Refused. No claim, no work.</p>
 
+<img src="cycle-af-d58272f2-screen-claim.png" alt="singularity&#x27;s own session registering claim s001: &quot;s001 registered against 50565df295be: The unit test that proves the ruler no longer fails when a correct proof takes longer than three minutes: it waits for as long as go test&#x27;s -timeout allows.&quot; The ruler ran the probe three times against today&#x27;s version, then the step closed and the next one opened: &quot;Build the smallest whole thing that makes it true&quot;.">
+
+<p>That's its first real cycle on my repo. It found that a correct proof can run past a test's fixed 3-minute deadline on a slow host, wrote a probe that makes that deadline fail, and waited for the ruler to see it fail three times against today's version before it built anything.</p>
+
 <h2>A ruler it can't touch</h2>
 
 <p>Then it builds one commit, and a ruler script it does not own measures it in clean clones. The probe has to fail on the old version and pass on the new one = three runs of three. Every check that was green stays green. No existing test gets to ask for less. And the claims of versions I already merged still have to hold.</p>
@@ -46,8 +50,6 @@
 <p>Keep taking what it sends (five answers averaging 9 or more)? It gets asked for a LESS OBVIOUS idea - never a bigger change. After ten decided pull requests it may change one of its own steps, and if the version of itself that comes next does clearly worse, its scoreboard tells it to go back.</p>
 
 <p>And it never comments on, labels, merges or closes its own pull requests. Merging stays with me, because my merge IS the score.</p>
-
-<p style="border:2px dashed #c33;padding:8px;color:#c33"><strong>FIGURE PENDING - do not paste this box:</strong> cycle-af-d58272f2-screen-status.png waits for the real singularity cycle.</p>
 
 <h2>Also landed with it</h2>
 

@@ -259,3 +259,26 @@ Not a Decision keyword: the gate stays held. It is the operator's instruction fo
   `af/marketing-cycle-ec6488`, clean against origin. Inputs: `direction` empty, `review_workflow`
   `pr-review-increment-workflow` (no such label exists, so no review workflow fires), `operator_handle` and
   `orchestrator` `manager`. Screenshot capture starts now, read-only.
+
+### GATE 4 — operator comment on #167 (2027-01-01T03:02:03Z, stempeck, OWNER, not via an app)
+
+Verbatim: "I don't see the screenshots in [file:///…/.marketing/cycle-af-d58272f2-paste.html], either add them or
+remove the placeholder and don't add them. I prefer we add them but they're not there." (Also pinged by web-console
+mail af-ec1f0e9c.) Not a Decision keyword: the gate stays held. Acted on it as the draft's additions:
+
+- **Watcher:** `sg-captures/watch.sh` (git-ignored agent dir) saves singularity's tmux pane (`capture-pane -e`) at
+  every step change, read-only. Steps seen by 03:02Z: charter → floor → look → imagine → register claim → build.
+- **Figure 2 added:** `cycle-af-d58272f2-screen-claim.png` (1560×1490), rows 351-380 of the step-5 save
+  `05-end-20270101T025903Z.ansi`, rendered by `fig-src/ansi2html.py` (the pane's own SGR colours) and
+  screenshotted at 2× in headless Chromium. It shows `s001 registered against 50565df295be: The unit test that
+  proves the ruler no longer fails when a correct proof takes longer than three minutes: it waits for as long as
+  go test's -timeout allows.` The new paragraph under it is verified: "first" ← claim id `s001`; 3-minute deadline
+  and slow host ← singularity's step-4 summary and the probe's name "slow-host probe"; "fail three times … before
+  it built anything" ← `probe_fails_as_said` (`PROBE_RUNS` runs, each must fail as predicted) and the
+  step-closed line.
+- **Status placeholder removed:** it needed the operator's answer on singularity's pull request, and the operator
+  asked for that pull request to stay open.
+- **PR figure still marked:** captured when singularity opens its pull request.
+- Paste vehicle re-rendered with `fig-src/md2paste.py`; headless-Chromium check: both `<img>` load (natural width
+  1560 and 1760), one pending box (the PR figure), headings, code and links render.
+- Runbook Standing Assets: figure 2 declared.

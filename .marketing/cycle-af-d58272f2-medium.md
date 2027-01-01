@@ -1,7 +1,14 @@
 <!-- DRAFT — cycle af-d58272f2 flagship: singularity (#165, resolves #164).
      Long-form / Medium ONLY. LinkedIn is SKIP: you approved the default "Medium draft only" plan on #166.
-     REVISION 1. Per your APPROVE on #166 the article WAITS for one real singularity cycle you start on this
-     repository: figure 1 is real now, figures 2 and 3 are marked and come from that cycle. Nothing is staged.
+     REVISION 2 (2027-01-01, your #167 comments: run singularity and take the screenshots along the way; "either
+     add them or remove the placeholder"). Changes from revision 1:
+       - NEW figure 2, cycle-af-d58272f2-screen-claim.png: singularity's own tmux screen (cycle af-dced6ce5) while
+         it registered claim s001, saved read-only at its step change and rendered verbatim (rows 351-380 of the
+         saved pane; its colours kept). One new paragraph under it says what the screen shows.
+       - REMOVED the status-scoreboard placeholder: it needed your answer on the pull request, and you asked for the
+         pull request to stay open, so that scoreboard will not exist this cycle.
+       - The pull-request figure is still marked: it is captured when singularity opens its pull request.
+     REVISION 1. Figure 1 real; figures 2 and 3 marked for a real singularity cycle. Nothing is staged.
      Voice calibrated against your newest finals: cycle-af-2c7791e3-medium.md revision 3 and the live article
      under your title "A factory of agents need you to decide things ALL the time", plus the cycle-1 LinkedIn
      hook. Rules held to: lead with what you DO and the outcome; tell the entire story with real state; no
@@ -33,6 +40,10 @@ So now there's `singularity`. It looks for what is wrong or missing in the repos
 
 Each cycle starts with a claim. Before it writes a line, singularity registers one sentence that is false today and a probe that FAILS today, for a reason it predicts. Probe already passes? Refused. Fails for some other reason? Refused. No claim, no work.
 
+![singularity's own session registering claim s001: "s001 registered against 50565df295be: The unit test that proves the ruler no longer fails when a correct proof takes longer than three minutes: it waits for as long as go test's -timeout allows." The ruler ran the probe three times against today's version, then the step closed and the next one opened: "Build the smallest whole thing that makes it true".](cycle-af-d58272f2-screen-claim.png)
+
+That's its first real cycle on my repo. It found that a correct proof can run past a test's fixed 3-minute deadline on a slow host, wrote a probe that makes that deadline fail, and waited for the ruler to see it fail three times against today's version before it built anything.
+
 ## A ruler it can't touch
 
 Then it builds one commit, and a ruler script it does not own measures it in clean clones. The probe has to fail on the old version and pass on the new one = three runs of three. Every check that was green stays green. No existing test gets to ask for less. And the claims of versions I already merged still have to hold.
@@ -51,7 +62,7 @@ Passing the ruler isn't enough. Three fresh sub-agents get the old version and t
 
 A kept version goes out as ONE issue and ONE pull request that closes it, cut from my default branch as it is that day. The pull request says what is better, how to see it yourself, what changes for me, and the ruler's evidence with the judges' own words. `fable-review` and `fable-increment` go over it before I ever do.
 
-[FIGURE: cycle-af-d58272f2-screen-pr.png — WAITS FOR THE REAL CYCLE YOU START. The first pull request singularity opens on this repository: its "what is better / how to see it yourself / what changes for you" sections and the ruler's evidence with the judges' words. Captured read-only from GitHub once it exists. Not staged.]
+[FIGURE: cycle-af-d58272f2-screen-pr.png — WAITS FOR SINGULARITY'S PULL REQUEST (cycle af-dced6ce5 is running now, building claim s001). The first pull request singularity opens on this repository: its "what is better / how to see it yourself / what changes for you" sections and the ruler's evidence with the judges' words. Captured read-only from GitHub once it exists. Not staged.]
 
 ## My merge is the score
 
@@ -60,8 +71,6 @@ What I do with that pull request is how it learns. A merge with nothing said = 1
 Keep taking what it sends (five answers averaging 9 or more)? It gets asked for a LESS OBVIOUS idea - never a bigger change. After ten decided pull requests it may change one of its own steps, and if the version of itself that comes next does clearly worse, its scoreboard tells it to go back.
 
 And it never comments on, labels, merges or closes its own pull requests. Merging stays with me, because my merge IS the score.
-
-[FIGURE: cycle-af-d58272f2-screen-status.png — WAITS FOR THE REAL CYCLE YOU START. The real `singularity.py status` scoreboard after you answer its first pull request: what you took, what it cost you, and what is due. Not staged.]
 
 ## Also landed with it
 
