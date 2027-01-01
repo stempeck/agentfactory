@@ -26,8 +26,15 @@ func runSingularity(t *testing.T, args ...string) (string, error) {
 	if _, err := os.ReadFile(script); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	defer cancel()
+	// The proof takes seconds alone and minutes under the suite's own parallel load, so only go test's
+	// -timeout bounds it. The tenth held back kills a hung proof and reports it before the binary
+	// panics and leaves it running, however short the -timeout.
+	ctx := context.Background()
+	if deadline, ok := t.Deadline(); ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, deadline.Add(-time.Until(deadline)/10))
+		defer cancel()
+	}
 	cmd := exec.CommandContext(ctx, py, append([]string{"-B", script}, args...)...)
 	home := t.TempDir()
 	cmd.Dir = home
