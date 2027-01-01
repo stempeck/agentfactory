@@ -3,7 +3,7 @@
 Notable changes to agentfactory. The project began 2026-05-01; snapshot tags `V001`–`V012`
 mark pre-release checkpoints. `v0.1.0` is the first formal release.
 
-## Unreleased
+## v0.9.0 — 2027-01-01
 
 A new agent improves your repository on its own and sends you only what it proved better; agents can
 no longer stop your factory; a code-review question is answered once, on the pull request; login shells
