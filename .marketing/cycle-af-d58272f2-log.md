@@ -558,3 +558,17 @@ PHASE-6 VERDICT: PASS
   from `fa179348` (the merged PR head) to this branch's HEAD, and its PR is opened at once.
 - State PR: https://github.com/stempeck/agentfactory/pull/172 (`marketing/cycle-af-d58272f2-state`, base `main`),
   opened at once. Its tree equals this branch's tree; nothing outside `.marketing/` changes.
+
+## Step 21 — Clean up workspace
+
+- Removed the leftover untracked `.agentfactory/agents/singularity/` from the first, stopped singularity instance
+  (af-e92c54da; its lock PID 429280 is dead and there is no singularity tmux session). The live re-dispatch ran in
+  its own worktree, wt-968924.
+- Restored the generated working-directory line in `.agentfactory/agents/marketing-cycle/CLAUDE.md`. It is
+  machine-specific and is not committed.
+- Deleted git-ignored diagnostics from the agent dir: test and prove logs, the `af-head` test build, gate and PR
+  body drafts, singularity's pane captures, the throwaway prove repo and its state, and the figure render
+  intermediates. The reusable scripts are kept (`fig-src/*.py|*.js`, the release scripts, the watchers).
+- `git status --porcelain` is empty. The one stash entry (`af/fable-increment-52363c`) belongs to another worktree's
+  session on the shared stash stack, so it is left alone. No `cycle-*-paste.html` remains.
+  MANIFEST: all files accounted for.
