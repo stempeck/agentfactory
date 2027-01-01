@@ -350,3 +350,21 @@ docs/agent-lifecycle.md, internal/cmd/quickdocker_test.go, and this cycle's `.ma
    operator at the deliver step, with the option to add the label or adjust the line.
 
 SELF-REVIEW VERDICT: PASS
+
+## Step 15 — Tests and build
+
+- **`make test` (runbook test command) on `6348815b`: exit 2.** 23 packages ok; `internal/cmd` FAIL, 602.6 s:
+  `TestSingularity_RulerCatchesKnownCheats` (199.90 s, "the ruler failed its own proof: signal: killed"),
+  `TestQuickstartWaiterKeysOnTerminalPhase/gives_up` (184.84 s, "_webui_waiter did not return within 3m0s"),
+  then "panic: test timed out after 10m0s" with `TestAdvisoryDecay_FailsOnFixtureAdvisory` subtests running.
+  Load average at the end 40.73 on 18 cores.
+- **Cause is host load, not this branch.** None of those tests is touched: the branch's only Go change is
+  `quickdocker_test.go`'s docker stand-in (`qnStubDocker`, `readCalls`), used only in that file. The first failure is
+  the one singularity's PR #170 fixes ("ran past 180 seconds and was killed … load average 28 to 60").
+  - The three failed tests on their own on this branch (`-count=1 -timeout 20m`, `make test`'s env): `ok … 66.622s`.
+  - The whole `internal/cmd` package on its own, default 10 m timeout: `ok … 439.162s`, exit 0.
+  - CI on `6348815b` (run 53097865574): unit, web-unit, regen, toml-conformance, supply-chain-lint, advisory-decay
+    success; integration in progress. CI on `bf268eb7` (same code; later commits are `.marketing/` only): all jobs
+    success (run 53086478884).
+- **`make build`: exit 0** ("Formulas in sync", "Skills in sync"). It says `-dirty` only for the factory's unstaged
+  rewrite of the agent `CLAUDE.md`, which is never committed.
