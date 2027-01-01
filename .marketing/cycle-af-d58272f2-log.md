@@ -252,3 +252,10 @@ Not a Decision keyword: the gate stays held. It is the operator's instruction fo
   keyword on #167 or #168. `singularity` is still `stopped` and the manager is idle. Worktree metas list no
   singularity (wt-754468 supervisor, wt-ec6488 marketing-cycle, wt-ef576b manager), so a `--reset` from the
   manager removes no worktree. Sent the manager a follow-up with the exact command and the operator's words.
+- **Singularity running (verified).** Manager mail af-8686c916: instance af-dced6ce5, slung with
+  `af sling --agent singularity --bare --reset`. Checked: `af agents list --json` → `running: true`, step
+  "Make the charter say what must never get worse (Poka-yoke)"; `git worktree list` → `wt-968924
+  [singularity-try]`, its own worktree; tmux `af-singularity` present; wt-ec6488 still on
+  `af/marketing-cycle-ec6488`, clean against origin. Inputs: `direction` empty, `review_workflow`
+  `pr-review-increment-workflow` (no such label exists, so no review workflow fires), `operator_handle` and
+  `orchestrator` `manager`. Screenshot capture starts now, read-only.
