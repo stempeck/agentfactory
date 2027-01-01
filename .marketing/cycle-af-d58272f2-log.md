@@ -247,3 +247,8 @@ Not a Decision keyword: the gate stays held. It is the operator's instruction fo
   `af sling --agent singularity --bare --reset` (own worktree; closes af-e92c54da's beads; `FindByAgent`
   finds no worktree listing singularity, so wt-ec6488 is untouched). Correction posted on #167. Leftover
   untracked `.agentfactory/agents/singularity/` in wt-ec6488, removed at cleanup.
+- **2027-01-01T02:15Z — still held.** PR #167 CI is green on `07384e85` (unit, web-unit, integration, regen,
+  toml-conformance, supply-chain-lint, advisory-decay pass; only `license/cla` pending). No operator Decision
+  keyword on #167 or #168. `singularity` is still `stopped` and the manager is idle. Worktree metas list no
+  singularity (wt-754468 supervisor, wt-ec6488 marketing-cycle, wt-ef576b manager), so a `--reset` from the
+  manager removes no worktree. Sent the manager a follow-up with the exact command and the operator's words.
