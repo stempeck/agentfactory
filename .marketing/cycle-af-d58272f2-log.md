@@ -304,3 +304,15 @@ mail af-ec1f0e9c.) Not a Decision keyword: the gate stays held. Acted on it as t
 - The pull-request placeholder was replaced. No placeholder remains (`grep -c '\[FIGURE'` → 0). Paste vehicle
   re-rendered; headless check: 4 `<img>` load (natural widths 1560, 1760, 1624, 1820), 0 pending boxes.
 - Runbook Standing Assets: figures 3 and 4 declared.
+
+### GATE 4 — resolved: READY (2027-01-01T05:46:56Z)
+
+- stempeck (OWNER, unsigned, not via an app) on #167,
+  https://github.com/stempeck/agentfactory/pull/167#issuecomment-8274237737. Verbatim: "APPROVE. I'll post to
+  medium later, go ahead with finalizing and release." Also pinged by web-console mail af-01dabf0c.
+- Mapped to **READY** ("READY to approve for publishing"): an unqualified approval of the draft with no edits.
+  Branch head unchanged (`bf268eb7`), so the approved copy is revision 3 and the paste vehicle stands.
+- Recorded in the medium draft's `## Operator Decision` form. LinkedIn stays SKIP (approved default, #166).
+- Carried forward: "go ahead with finalizing and release" is the operator's release go-ahead for the deliver
+  step (v0.9.0 proposed there); "I'll post to medium later" means Phase 5/6 wait for the operator's post.
+- Notify issue #168 closed with a signed comment.
